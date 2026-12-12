@@ -218,7 +218,8 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         for (i, (d, st)) in docks.iter().zip(per.iter_mut()).enumerate() {
             let edge = d.edge.unwrap_or(edge);
             let maximized = maximized_on(fg.as_ref(), d.monitor);
-            let mut full = (hide_full && should_hide_for(fg.as_ref(), d.monitor, d3d)) || (hide_max && maximized);
+            let fullscreen = should_hide_for(fg.as_ref(), d.monitor, d3d);
+            let mut full = (hide_full && fullscreen) || (hide_max && maximized);
             full |= gaming && (!keep_others || fg.as_ref().is_some_and(|f| f.monitor == d.monitor));
             if keep_others && docks.len() > 1 {
                 if full {
@@ -233,8 +234,9 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             }
             // Over a fullscreen app: a still cursor at the docked edge (no button down) shows the dock until the cursor
             // leaves it, then it hides again. Always in « Mode jeu »: with the Windows taskbar hidden too, a game in a
-            // window otherwise left no taskbar at all (reported: « gamemode hides my taskbar and i cant get it back »).
-            if full && (reveal || gaming) {
+            // window otherwise left no taskbar at all (reported: « gamemode hides my taskbar and i cant get it back »). Not
+            // over a fullscreen game: aiming low brought the bar up mid-game (#73).
+            if full && (reveal || (gaming && !fullscreen)) {
                 if let Some(c) = cursor {
                     let margin = (AUTO_HIDE_MARGIN * d.scale).round() as i32;
                     let at_edge = d.touches_reveal_edge(c, edge);
@@ -326,7 +328,7 @@ mod tests {
 
     fn fg(class: &str, rect: RECT, zoomed: bool) -> ForegroundInfo {
         let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-        ForegroundInfo { class: class.into(), own_process: false, zoomed, has_caption: true, has_thick_frame: true, rect, monitor, game: false }
+        ForegroundInfo { class: class.into(), own_process: false, zoomed, has_caption: true, has_thick_frame: true, rect, monitor, game: false, wallpaper: false }
     }
 
     #[test]

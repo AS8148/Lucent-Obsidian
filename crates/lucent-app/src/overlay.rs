@@ -257,7 +257,7 @@ pub fn set_focusable(hwnd: HWND, on: bool) {
 /// Windows refuses SetForegroundWindow when no click of ours came first (Start opened with the Windows key):
 /// the keys then go to the previous window, which beeps at each one. Sharing that window's input state for the
 /// call lets it through.
-fn take_foreground(hwnd: HWND) {
+pub fn take_foreground(hwnd: HWND) {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId};

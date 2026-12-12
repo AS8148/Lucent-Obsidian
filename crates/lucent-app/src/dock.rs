@@ -2871,6 +2871,7 @@ impl Dock {
             (Action::NewWindow, Some(a)) => a.launch_path.clone().map(Command::NewWindow),
             (Action::RunAsAdmin, Some(a)) => a.launch_path.clone().map(Command::RunAsAdmin),
             (Action::Close, Some(a)) => Some(Command::Close(a.windows.iter().map(|w| w.hwnd).collect())),
+            (Action::EndTask, Some(a)) => (!a.windows.is_empty()).then(|| Command::Kill(a.windows.iter().map(|w| w.hwnd).collect())),
             (Action::Pin, Some(a)) => a.launch_path.clone().map(|target| Command::Pin { target, name: a.name.clone(), icon_key: a.icon_key.clone() }),
             (Action::Unpin, Some(a)) => a.pinned_path.clone().map(Command::Unpin),
             (Action::UninstallConfirm, Some(a)) => a.launch_path.clone().map(|t| Command::Uninstall(t, a.name.clone())),
@@ -3197,7 +3198,7 @@ mod tests {
         let mut d = dock(Lang::En);
         assert_eq!({ let p = centre(&d, "c"); click(&mut d, Button::Right, p) }, None);
         let menu = d.menu.clone().expect("open");
-        assert_eq!(menu.entries.iter().map(|e| e.action).collect::<Vec<_>>(), [Action::NewWindow, Action::RunAsAdmin, Action::Close, Action::Unpin, Action::UnpinStart, Action::AppIcon, Action::Uninstall]);
+        assert_eq!(menu.entries.iter().map(|e| e.action).collect::<Vec<_>>(), [Action::NewWindow, Action::RunAsAdmin, Action::Close, Action::EndTask, Action::Unpin, Action::UnpinStart, Action::AppIcon, Action::Uninstall]);
         let row = menu.rows[2];
         assert_eq!(click(&mut d, Button::Left, (row[0] + 10.0, row[1] + 10.0)), Some(Command::Close(vec![8, 9])));
         assert!(d.menu.is_none());

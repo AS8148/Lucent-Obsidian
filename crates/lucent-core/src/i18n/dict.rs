@@ -99,6 +99,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("menu.pinStart", "Pin to Start menu", "Épingler au menu Démarrer"),
     ("settings.hideMaximized", "Also hide over maximized windows", "Masquer aussi devant les fenêtres agrandies"),
     ("menu.runAsAdmin", "Run as administrator", "Exécuter en tant qu'administrateur"),
+    ("menu.endTask", "End task", "Fin de tâche"),
     ("prayer.jakimZone", "JAKIM zone", "Zone JAKIM"),
     ("prayer.jakimZoneHint", "Official times from JAKIM e-Solat for your zone", "Horaires officiels JAKIM e-Solat de votre zone"),
     ("widget.wifi.name", "Wi-Fi", "Wi-Fi"),

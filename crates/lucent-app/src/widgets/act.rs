@@ -263,7 +263,8 @@ fn fetch(need: Need, host: &HostRef) -> Value {
         Need::Recent => value(&recent::list(12)),
         Need::Games => value(&games::launcher(host.db())),
         Need::KeyboardLayouts => value(&telemetry::keyboard_layouts()),
-        Need::Wifi => wifi::list(false).map(|l| value(&l)).unwrap_or_else(|e| serde_json::json!({ "error": e })),
+        // The list is read while someone looks at it: a fresh scan at most every 20 s (results land a few seconds later).
+        Need::Wifi => wifi::list(wifi::scan_due()).map(|l| value(&l)).unwrap_or_else(|e| serde_json::json!({ "error": e })),
         Need::Bluetooth => bluetooth::devices().map(|l| value(&l)).unwrap_or_else(|e| serde_json::json!({ "error": e })),
         Need::Batteries => {
             // A device that tells no charge is listed too (`battery` null): the flyout says so.

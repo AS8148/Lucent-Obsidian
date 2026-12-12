@@ -75,6 +75,12 @@ An unsigned installer is sometimes flagged by one or two antivirus heuristics. T
 
 The app never reads or writes another program's memory and injects no code.
 
+## Contributors
+
+Code in Lucent Obsidian came from these people, through pull requests:
+
+[levox00](https://github.com/levox00) · [Torfiy](https://github.com/Torfiy) · [74benet](https://github.com/74benet) · [xzcrpw](https://github.com/xzcrpw) · [Rutra09](https://github.com/Rutra09) · [gomeslxy](https://github.com/gomeslxy) · [QJChen-CN](https://github.com/QJChen-CN)
+
 ## Thanks
 
 To everyone who reported bugs and tested fixes on GitHub:

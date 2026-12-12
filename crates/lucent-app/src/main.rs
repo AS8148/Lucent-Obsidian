@@ -3750,6 +3750,11 @@ impl ApplicationHandler<UserEvent> for App {
                 let p = bar.cursor_local();
                 match state {
                     ElementState::Pressed => {
+                        // A click back into an open search after a click elsewhere: the keys must come here again, or the
+                        // window that kept them (the desktop's icon list) beeps at every letter (#53).
+                        if bar.focused {
+                            overlay::take_foreground(bar.hwnd);
+                        }
                         bar.dock.pointer_down(button, p);
                         // A click that will minimize starts the genie snapshot on the press (< 8 ms to the first frame).
                         if self.settings.macos_window_animation {
@@ -4294,6 +4299,10 @@ fn main() {
         drop(instance);
         if let Err(e) = lucent_core::updater::launch_installer(&path) {
             lucent_core::win32::exit_log(&format!("lucent-obsidian: update installer failed to start: {e}"));
+            // Smart App Control or an antivirus refused it: start this version again rather than leave no bar at all.
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).spawn();
+            }
         }
         return;
     }

@@ -199,7 +199,8 @@ impl DockWidget for Volume {
                 if ui.icon_button([ui.at(inner, 0.0, 24.0), by - 12.0, 24.0, 24.0], speaker(lvl, app_muted), 14.0, if app_muted { RED } else { text_c }, None) {
                     sends.push(Act::AppMute(pid, !app_muted));
                 }
-                let sw = inner[2] - 30.0;
+                // The 14 px knob overhangs the track by 7 px: the scroll view clips at the card edge, so leave it room.
+                let sw = inner[2] - 38.0;
                 if let Some(v) = ui.slider(100 + pid as u64, [ui.at(inner, 30.0, sw), by - 2.0, sw, 4.0], shown as f32 / 100.0, accent, cx.rtl, 0.02) {
                     let v = (v * 100.0).round() as f64;
                     self.apps.insert(pid, Pending { value: v, at: Instant::now() });

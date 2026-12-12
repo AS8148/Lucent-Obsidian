@@ -112,6 +112,8 @@ pub struct ForegroundInfo {
     pub monitor: RECT,
     /// The window belongs to a game (`is_game_path`), windowed or not.
     pub game: bool,
+    /// A live wallpaper (Wallpaper Engine, Lively): it covers the screen but is the desktop, never a fullscreen app.
+    pub wallpaper: bool,
 }
 
 /// Pure decision: hide the dock **only** while the *current* foreground window is a fullscreen
@@ -121,7 +123,7 @@ pub struct ForegroundInfo {
 /// window that already covers the dock's monitor.
 pub fn should_hide_for(fg: Option<&ForegroundInfo>, dock_monitor: RECT, d3d_fullscreen: bool) -> bool {
     let Some(fg) = fg else { return false };
-    if fg.own_process || SHELL_CLASSES.contains(&fg.class.as_str()) || fg.monitor != dock_monitor {
+    if fg.own_process || fg.wallpaper || SHELL_CLASSES.contains(&fg.class.as_str()) || fg.monitor != dock_monitor {
         return false;
     }
     let covers = fg.rect.left <= fg.monitor.left
@@ -162,7 +164,8 @@ pub fn foreground_info(hwnd: HWND) -> Option<ForegroundInfo> {
             has_thick_frame: style & WS_THICKFRAME.0 != 0,
             rect,
             monitor: monitor_rect_of(hwnd)?,
-            game: game_pid(pid),
+            game: kind_pid(pid).0,
+            wallpaper: kind_pid(pid).1,
         })
     }
 }
@@ -196,20 +199,29 @@ pub fn is_game_path(path: &str) -> bool {
     GAME_DIRS.iter().any(|d| p.contains(d)) && !NOT_GAMES.contains(&exe) && !p.contains("\\wallpaper_engine\\")
 }
 
-/// `is_game_path` for a process, remembered per pid (the foreground poll runs every 150 ms).
-fn game_pid(pid: u32) -> bool {
+/// Live wallpaper engines: their window fills the screen behind (or, once clicked, in front of) the desktop icons.
+pub fn is_wallpaper_path(path: &str) -> bool {
+    let p = path.to_lowercase().replace('/', "\\");
+    let exe = p.rsplit('\\').next().unwrap_or("");
+    matches!(exe, "wallpaper32.exe" | "wallpaper64.exe" | "webwallpaper32.exe" | "lively.exe" | "livelywpf.exe" | "livelycefsharp.exe" | "livelywebview2.exe")
+        || p.contains("\\wallpaper_engine\\")
+        || p.contains("\\lively wallpaper\\")
+}
+
+/// (`is_game_path`, `is_wallpaper_path`) for a process, remembered per pid (the foreground poll runs every 150 ms).
+fn kind_pid(pid: u32) -> (bool, bool) {
     use std::sync::Mutex;
-    static LAST: Mutex<(u32, bool)> = Mutex::new((0, false));
+    static LAST: Mutex<(u32, (bool, bool))> = Mutex::new((0, (false, false)));
     if let Ok(l) = LAST.lock() {
         if l.0 == pid && pid != 0 {
             return l.1;
         }
     }
-    let game = super::apps_enum::process_image_path(pid).is_some_and(|p| is_game_path(&p));
+    let kind = super::apps_enum::process_image_path(pid).map_or((false, false), |p| (is_game_path(&p), is_wallpaper_path(&p)));
     if let Ok(mut l) = LAST.lock() {
-        *l = (pid, game);
+        *l = (pid, kind);
     }
-    game
+    kind
 }
 
 pub fn d3d_fullscreen() -> bool {
@@ -472,9 +484,21 @@ mod game_tests {
 mod fullscreen_tests {
     use super::*;
 
+    #[test]
+    fn a_live_wallpaper_is_never_a_fullscreen_app() {
+        assert!(is_wallpaper_path(r"D:\SteamLibrary\steamapps\common\wallpaper_engine\bin\webwallpaper32.exe"));
+        assert!(is_wallpaper_path(r"C:\Program Files\Lively Wallpaper\Lively.exe"));
+        assert!(!is_wallpaper_path(r"C:\Games\Valorant.exe"));
+        let m = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let mut w = win(m, false, false, false);
+        assert!(should_hide_for(Some(&w), m, false));
+        w.wallpaper = true;
+        assert!(!should_hide_for(Some(&w), m, true));
+    }
+
     fn win(rect: RECT, zoomed: bool, caption: bool, frame: bool) -> ForegroundInfo {
         let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-        ForegroundInfo { class: "App".into(), own_process: false, zoomed, has_caption: caption, has_thick_frame: frame, rect, monitor, game: false }
+        ForegroundInfo { class: "App".into(), own_process: false, zoomed, has_caption: caption, has_thick_frame: frame, rect, monitor, game: false, wallpaper: false }
     }
 
     #[test]

@@ -111,6 +111,18 @@ pub fn merge(raw: Vec<WifiNetwork>) -> Vec<WifiNetwork> {
     out
 }
 
+/// A new adapter scan is due: none yet, or the last one is 20 s old. Windows only refreshes its list on its own
+/// schedule, so a menu that never asked showed the connected network alone until Wi-Fi was turned off and on.
+pub fn scan_due() -> bool {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let due = last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(20));
+    if due {
+        *last = Some(std::time::Instant::now());
+    }
+    due
+}
+
 /// Nearby networks. `rescan` asks the adapter for a fresh scan (results land a few seconds later; the UI
 /// lists again then).
 pub fn list(rescan: bool) -> Result<Vec<WifiNetwork>, String> {
