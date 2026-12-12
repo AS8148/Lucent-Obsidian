@@ -1228,7 +1228,9 @@ impl Dock {
 
     /// The theme the tiles take over the cover backdrop (the floating widgets too); None = no backdrop playing.
     pub fn music_theme(&self) -> Option<Theme> {
-        self.backdrop_thumb()?;
+        if !self.has_music_backdrop() {
+            return None;
+        }
         let mut t = self.theme.clone();
         {
             let t = &mut t;
@@ -1317,10 +1319,13 @@ impl Dock {
     }
 
     /// The playing cover, when Â« Ambiance Musique Â» paints it behind a solid / matte theme's capsule.
+    pub fn has_music_backdrop(&self) -> bool {
+        self.ambient.is_some() && !matches!(self.theme.id.as_str(), "liquid-glass" | "matte-glass" | "transparent")
+    }
+
     pub fn backdrop_thumb(&self) -> Option<String> {
-        let solid = !matches!(self.theme.id.as_str(), "liquid-glass" | "matte-glass" | "transparent");
-        let thumb = self.widgets.data.get("media:state").get("thumbnail").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-        (solid && self.ambient.is_some() && !thumb.is_empty()).then_some(thumb)
+        let thumb = widgets::data::text(self.widgets.data.get("media:state"), "thumbnail");
+        (self.has_music_backdrop() && !thumb.is_empty()).then(|| thumb.to_string())
     }
 
     fn frame_inner(&mut self, dt: f32, m: &mut dyn Measure, s: f32) -> Frame {

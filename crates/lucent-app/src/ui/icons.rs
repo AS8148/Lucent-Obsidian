@@ -285,8 +285,8 @@ pub fn load_media(bytes: &[u8], max_h: u32) -> Option<Media> {
 
 /// « Ambiance Musique »: three colours of a cover, most present first (linear 0..1 sRGB). Pixels are binned by hue
 /// (12 bins) weighted by saturation x value, so a vivid accent beats a large grey area; a grey cover gives its mean.
-pub fn cover_palette(bytes: &[u8]) -> Option<[[f32; 3]; 3]> {
-    let img = image::load_from_memory(bytes).ok()?.thumbnail(32, 32).to_rgb8();
+pub fn cover_palette(image: &image::DynamicImage) -> Option<[[f32; 3]; 3]> {
+    let img = image.thumbnail(32, 32).to_rgb8();
     let mut bins = [([0.0f32; 3], 0.0f32); 12];
     let (mut mean, mut n) = ([0.0f32; 3], 0.0f32);
     for px in img.pixels() {
@@ -335,10 +335,10 @@ mod tests {
         }
         let mut bytes = Vec::new();
         img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
-        let p = cover_palette(&bytes).expect("palette");
+        let p = cover_palette(&image::load_from_memory(&bytes).unwrap()).expect("palette");
         assert!(p[0][0] > 0.7 && p[0][1] < 0.3, "{p:?}");
         // All grey: the mean colour three times.
-        let grey = cover_palette(&png(8, 8, [100, 100, 100, 255])).expect("palette");
+        let grey = cover_palette(&image::load_from_memory(&png(8, 8, [100, 100, 100, 255])).unwrap()).expect("palette");
         assert!((grey[0][0] - 100.0 / 255.0).abs() < 0.02 && grey[0] == grey[2]);
     }
 
