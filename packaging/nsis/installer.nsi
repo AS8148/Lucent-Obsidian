@@ -82,6 +82,7 @@ Var DesktopLnk
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "Dutch"
 !insertmacro MUI_LANGUAGE "Farsi"
+!insertmacro MUI_LANGUAGE "Polish"
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -89,7 +90,7 @@ Function .onInit
     MessageBox MB_ICONSTOP "${NAME} needs 64-bit Windows 10 or later." /SD IDOK
     Abort
   ${EndIf}
-  ; The pages follow Windows' display language (one of the 14 above, else English): no language prompt.
+  ; The pages follow Windows' display language (one of the 15 above, else English): no language prompt.
   SetRegView 64
   StrCpy $Relaunch 0
   ${GetParameters} $0

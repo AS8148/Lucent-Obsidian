@@ -227,6 +227,7 @@ fn screens_text(lang: Lang, which: usize) -> &'static str {
         Lang::Zh => ["每个屏幕的栏", "每个屏幕使用不同的栏", "所有栏", "屏幕"],
         Lang::Nl => ["Balken per scherm", "Een andere balk op elk scherm", "Alle balken", "Scherm"],
         Lang::Fa => ["نوار برای هر صفحه", "نواری متفاوت روی هر صفحه", "همهٔ نوارها", "صفحه"],
+        Lang::Pl => ["Paski na ekran", "Inny pasek na każdym ekranie", "Wszystkie paski", "Ekran"],
         _ => ["Bars per screen", "A different bar on each screen", "All bars", "Screen"],
     };
     t[which]
@@ -250,6 +251,7 @@ fn discord_label(lang: Lang) -> &'static str {
         Lang::Zh => "Discord · 视频中的所有壁纸",
         Lang::Nl => "Discord · alle achtergronden uit de video",
         Lang::Fa => "دیسکورد · همهٔ تصاویر پس‌زمینهٔ ویدیو",
+        Lang::Pl => "Discord · wszystkie tapety z filmu",
     }
 }
 
@@ -438,7 +440,7 @@ fn pct(lang: Lang, v: f64) -> String {
     format::percent(lang, v * 100.0)
 }
 
-const LANG_CODES: [&str; 15] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "uk", "ko", "zh", "nl", "fa"];
+const LANG_CODES: [&str; 16] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "uk", "ko", "zh", "nl", "fa", "pl"];
 
 /// Each language in its own name (`LANGUAGES` in translations.ts).
 fn lang_name(code: &str) -> &'static str {
@@ -458,6 +460,7 @@ fn lang_name(code: &str) -> &'static str {
         "zh" => "简体中文",
         "nl" => "Nederlands",
         "fa" => "فارسی",
+        "pl" => "Polski",
         _ => "",
     }
 }

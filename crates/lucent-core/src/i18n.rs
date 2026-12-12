@@ -1,4 +1,4 @@
-//! Backend-side strings (tray menu, window titles, native toasts) in the 14 UI languages. Everything
+//! Backend-side strings (tray menu, window titles, native toasts) in the 15 UI languages. Everything
 //! else is localized in the webviews (`src/i18n/translations.ts`); keep the two in sync when wording
 //! changes. The table is `[[&str; TEXTS]; LANGS]`: a missing translation does not compile.
 
@@ -19,11 +19,12 @@ pub enum Lang {
     Nl,
     Fa,
     Uk,
+    Pl,
 }
 
 /// Settings codes (`Settings.language`), same order as `Lang`.
-const CODES: [&str; 15] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa", "uk"];
-const LANGS: [Lang; 15] = [Lang::Fr, Lang::En, Lang::Es, Lang::De, Lang::Tr, Lang::Ar, Lang::Ja, Lang::Pt, Lang::It, Lang::Ru, Lang::Ko, Lang::Zh, Lang::Nl, Lang::Fa, Lang::Uk];
+const CODES: [&str; 16] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa", "uk", "pl"];
+const LANGS: [Lang; 16] = [Lang::Fr, Lang::En, Lang::Es, Lang::De, Lang::Tr, Lang::Ar, Lang::Ja, Lang::Pt, Lang::It, Lang::Ru, Lang::Ko, Lang::Zh, Lang::Nl, Lang::Fa, Lang::Uk, Lang::Pl];
 
 impl Lang {
     /// Case-insensitive like the UI's `normalizeLang`; French for anything unknown.
@@ -69,7 +70,7 @@ pub enum Text {
 }
 
 /// One row per `Lang`, one column per `Text`, in declaration order.
-const TABLE: [[&str; 29]; 15] = [
+const TABLE: [[&str; 29]; 16] = [
     // fr
     [
         "Paramètres…",
@@ -550,6 +551,38 @@ const TABLE: [[&str; 29]; 15] = [
         "Нещодавні помилки",
         "Відтворення",
     ],
+    // pl
+    [
+        "Ustawienia…",
+        "Dodaj widżety…",
+        "Przywróć pasek zadań Windows",
+        "Przywróć pasek zadań Windows i wyjdź",
+        "Dodaj widżety",
+        "Ustawienia Lucent",
+        "Przywrócono pasek zadań Windows",
+        "Ctrl + Alt + Shift + R · Lucent działa dalej",
+        "Wszystkie aplikacje",
+        "Dokumenty",
+        "Obrazy",
+        "Skróty klawiszowe",
+        "Przycisk Start",
+        "Szerokość",
+        "O programie",
+        "Podziękowania",
+        "Aktualizacje",
+        "Sprawdzanie…",
+        "Nie opublikowano jeszcze żadnej wersji Lucent Obsidian",
+        "Dostępna jest wersja {version}",
+        "Pobierz i zweryfikuj",
+        "SHA-256 i podpis zweryfikowane",
+        "Zainstaluj i uruchom ponownie",
+        "Diagnostyka",
+        "Eksportuj diagnostykę",
+        "Ekrany",
+        "Użycie pamięci",
+        "Ostatnie błędy",
+        "Renderowanie",
+    ],
 ];
 
 pub fn tr(lang: Lang, text: Text) -> &'static str {
@@ -578,7 +611,7 @@ pub enum Dock {
 /// The src/i18n/translations.ts key of each Dock string.
 pub const DOCK_KEYS: [&str; 12] = ["apps.open", "apps.newWindow", "apps.pin", "apps.unpin", "apps.closeWindow", "apps.closeWindows", "apps.none", "menu.settings", "menu.quit", "dock.showDesktop", "sysmenu.button", "preview.minimized"];
 
-const DOCK_TABLE: [[&str; 12]; 15] = [
+const DOCK_TABLE: [[&str; 12]; 16] = [
     // fr
     [
         "Ouvrir",
@@ -804,6 +837,21 @@ const DOCK_TABLE: [[&str; 12]; 15] = [
         "Пуск і система",
         "Згорнуто",
     ],
+    // pl
+    [
+        "Otwórz",
+        "Nowe okno",
+        "Przypnij do Lucent",
+        "Odepnij z Lucent",
+        "Zamknij okno",
+        "Zamknij wszystkie okna",
+        "Brak aplikacji",
+        "Ustawienia",
+        "Przywróć pasek zadań Windows i wyjdź",
+        "Pokaż pulpit",
+        "Start i system",
+        "Zminimalizowane",
+    ],
 ];
 
 pub fn dock(lang: Lang, text: Dock) -> &'static str {
@@ -919,6 +967,7 @@ mod tests {
             ("nl", pairs(include_str!("../i18n/locales/nl.ts"), "= {")),
             ("fa", pairs(include_str!("../i18n/locales/fa.ts"), "= {")),
             ("uk", pairs(include_str!("../i18n/locales/uk.ts"), "= {")),
+            ("pl", pairs(include_str!("../i18n/locales/pl.ts"), "= {")),
         ];
         assert_eq!(locales.len() + 1, CODES.len(), "a UI language has no dictionary here");
         let en_map: std::collections::HashMap<_, _> = en.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -955,6 +1004,7 @@ mod tests {
             ("nl", pairs(include_str!("../i18n/locales/nl.ts"), "= {")),
             ("fa", pairs(include_str!("../i18n/locales/fa.ts"), "= {")),
             ("uk", pairs(include_str!("../i18n/locales/uk.ts"), "= {")),
+            ("pl", pairs(include_str!("../i18n/locales/pl.ts"), "= {")),
         ];
         let texts = [Dock::Open, Dock::NewWindow, Dock::Pin, Dock::Unpin, Dock::CloseWindow, Dock::CloseWindows, Dock::NoApps, Dock::Settings, Dock::RestoreQuit, Dock::ShowDesktop, Dock::StartButton, Dock::Minimized];
         for (code, dict) in &dicts {
