@@ -1,0 +1,81 @@
+name: Bug report
+description: Something in Lucent Obsidian does not work as expected.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A report with the diagnostics file is fixed much faster: it already holds the version, the screens, the GPU and the last errors, with your user name, paths and tokens masked.
+
+        **A security problem does not belong in a public issue.** Use the [Security tab](https://github.com/Ayoub-Yone/Lucent-Obsidian/security) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Settings, About, the first line, or the installer's file name.
+      placeholder: "3.0.2"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+      description: Run `winver` and copy the version and the build.
+      placeholder: "Windows 11 24H2, build 26100.2314"
+    validations:
+      required: true
+  - type: dropdown
+    id: taskbar
+    attributes:
+      label: Taskbar mode
+      options:
+        - Lucent replaces the Windows taskbar
+        - The Windows taskbar is kept
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: displays
+    attributes:
+      label: Displays
+      options:
+        - One screen
+        - Two or more screens, same scaling
+        - Mixed scaling or DPI
+    validations:
+      required: false
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you see, and what you expected instead.
+      placeholder: "The dock stops answering clicks after I open Start. Expected: it keeps working."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Only if you found a sequence that brings it back.
+      placeholder: "1. Open…\n2. Click…\n3. The bar disappears."
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics file
+      description: |
+        Settings, About, Diagnostics, then export the file and drag it here. It is a JSON written by Lucent itself: paths, user name, keys and tokens are masked, and nothing is sent anywhere until you post it.
+        The bar gone and no way to open Settings: press Ctrl + Alt + Shift + R first, the Windows taskbar comes back.
+      placeholder: lucent-obsidian-diagnostics-20261211-103000.json
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before posting
+      options:
+        - label: I searched the open and closed issues for the same problem.
+          required: true
+        - label: This is not a security problem (those are reported privately).
+          required: true

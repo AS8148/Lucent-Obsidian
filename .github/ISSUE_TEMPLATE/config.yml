@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Discord
+    url: https://discord.gg/y2U57CQ5CC
+    about: Quick questions, a beta build to try, other users' setups.
+  - name: Security problem
+    url: https://github.com/Ayoub-Yone/Lucent-Obsidian/security
+    about: Report a vulnerability privately, never in a public issue.
