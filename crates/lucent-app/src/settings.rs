@@ -222,6 +222,7 @@ fn screens_text(lang: Lang, which: usize) -> &'static str {
         Lang::Pt => ["Barras por ecrã", "Uma barra diferente em cada ecrã", "Todas as barras", "Ecrã"],
         Lang::It => ["Barre per schermo", "Una barra diversa su ogni schermo", "Tutte le barre", "Schermo"],
         Lang::Ru => ["Панели по экранам", "Своя панель на каждом экране", "Все панели", "Экран"],
+        Lang::Uk => ["Панелі за екранами", "Окрема панель на кожному екрані", "Усі панелі", "Екран"],
         Lang::Ko => ["화면별 바", "화면마다 다른 바", "모든 바", "화면"],
         Lang::Zh => ["每个屏幕的栏", "每个屏幕使用不同的栏", "所有栏", "屏幕"],
         Lang::Nl => ["Balken per scherm", "Een andere balk op elk scherm", "Alle balken", "Scherm"],
@@ -244,6 +245,7 @@ fn discord_label(lang: Lang) -> &'static str {
         Lang::Pt => "Discord · todos os papéis de parede do vídeo",
         Lang::It => "Discord · tutti gli sfondi del video",
         Lang::Ru => "Discord · все обои из видео",
+        Lang::Uk => "Discord · усі шпалери з відео",
         Lang::Ko => "Discord · 영상 속 모든 배경화면",
         Lang::Zh => "Discord · 视频中的所有壁纸",
         Lang::Nl => "Discord · alle achtergronden uit de video",
@@ -436,7 +438,7 @@ fn pct(lang: Lang, v: f64) -> String {
     format::percent(lang, v * 100.0)
 }
 
-const LANG_CODES: [&str; 14] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa"];
+const LANG_CODES: [&str; 15] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "uk", "ko", "zh", "nl", "fa"];
 
 /// Each language in its own name (`LANGUAGES` in translations.ts).
 fn lang_name(code: &str) -> &'static str {
@@ -451,6 +453,7 @@ fn lang_name(code: &str) -> &'static str {
         "pt" => "Português",
         "it" => "Italiano",
         "ru" => "Русский",
+        "uk" => "Українська",
         "ko" => "한국어",
         "zh" => "简体中文",
         "nl" => "Nederlands",

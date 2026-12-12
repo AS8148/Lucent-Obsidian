@@ -18,11 +18,12 @@ pub enum Lang {
     Zh,
     Nl,
     Fa,
+    Uk,
 }
 
 /// Settings codes (`Settings.language`), same order as `Lang`.
-const CODES: [&str; 14] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa"];
-const LANGS: [Lang; 14] = [Lang::Fr, Lang::En, Lang::Es, Lang::De, Lang::Tr, Lang::Ar, Lang::Ja, Lang::Pt, Lang::It, Lang::Ru, Lang::Ko, Lang::Zh, Lang::Nl, Lang::Fa];
+const CODES: [&str; 15] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa", "uk"];
+const LANGS: [Lang; 15] = [Lang::Fr, Lang::En, Lang::Es, Lang::De, Lang::Tr, Lang::Ar, Lang::Ja, Lang::Pt, Lang::It, Lang::Ru, Lang::Ko, Lang::Zh, Lang::Nl, Lang::Fa, Lang::Uk];
 
 impl Lang {
     /// Case-insensitive like the UI's `normalizeLang`; French for anything unknown.
@@ -68,7 +69,7 @@ pub enum Text {
 }
 
 /// One row per `Lang`, one column per `Text`, in declaration order.
-const TABLE: [[&str; 29]; 14] = [
+const TABLE: [[&str; 29]; 15] = [
     // fr
     [
         "Paramètres…",
@@ -517,6 +518,38 @@ const TABLE: [[&str; 29]; 14] = [
         "خطاهای اخیر",
         "رندر",
     ],
+    // uk
+    [
+        "Параметри…",
+        "Додати віджети…",
+        "Відновити панель завдань",
+        "Відновити панель завдань і вийти",
+        "Додати віджети",
+        "Параметри Lucent",
+        "Панель завдань Windows відновлено",
+        "Ctrl + Alt + Shift + R · Lucent працює далі",
+        "Усі застосунки",
+        "Документи",
+        "Зображення",
+        "Сполучення клавіш",
+        "Кнопка «Пуск»",
+        "Ширина",
+        "Про програму",
+        "Подяки",
+        "Оновлення",
+        "Перевірка…",
+        "Випусків Lucent Obsidian поки немає",
+        "Доступна версія {version}",
+        "Завантажити й перевірити",
+        "SHA-256 і підпис перевірено",
+        "Установити й перезапустити",
+        "Діагностика",
+        "Експорт діагностики",
+        "Екрани",
+        "Використання пам'яті",
+        "Нещодавні помилки",
+        "Відтворення",
+    ],
 ];
 
 pub fn tr(lang: Lang, text: Text) -> &'static str {
@@ -545,7 +578,7 @@ pub enum Dock {
 /// The src/i18n/translations.ts key of each Dock string.
 pub const DOCK_KEYS: [&str; 12] = ["apps.open", "apps.newWindow", "apps.pin", "apps.unpin", "apps.closeWindow", "apps.closeWindows", "apps.none", "menu.settings", "menu.quit", "dock.showDesktop", "sysmenu.button", "preview.minimized"];
 
-const DOCK_TABLE: [[&str; 12]; 14] = [
+const DOCK_TABLE: [[&str; 12]; 15] = [
     // fr
     [
         "Ouvrir",
@@ -756,6 +789,21 @@ const DOCK_TABLE: [[&str; 12]; 14] = [
         "شروع و سیستم",
         "کوچک‌شده",
     ],
+    // uk
+    [
+        "Відкрити",
+        "Нове вікно",
+        "Закріпити в Lucent",
+        "Відкріпити від Lucent",
+        "Закрити вікно",
+        "Закрити всі вікна",
+        "Немає застосунків",
+        "Налаштування",
+        "Повернути панель завдань і вийти",
+        "Показати робочий стіл",
+        "Пуск і система",
+        "Згорнуто",
+    ],
 ];
 
 pub fn dock(lang: Lang, text: Dock) -> &'static str {
@@ -870,6 +918,7 @@ mod tests {
             ("zh", pairs(include_str!("../i18n/locales/zh.ts"), "= {")),
             ("nl", pairs(include_str!("../i18n/locales/nl.ts"), "= {")),
             ("fa", pairs(include_str!("../i18n/locales/fa.ts"), "= {")),
+            ("uk", pairs(include_str!("../i18n/locales/uk.ts"), "= {")),
         ];
         assert_eq!(locales.len() + 1, CODES.len(), "a UI language has no dictionary here");
         let en_map: std::collections::HashMap<_, _> = en.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -905,6 +954,7 @@ mod tests {
             ("zh", pairs(include_str!("../i18n/locales/zh.ts"), "= {")),
             ("nl", pairs(include_str!("../i18n/locales/nl.ts"), "= {")),
             ("fa", pairs(include_str!("../i18n/locales/fa.ts"), "= {")),
+            ("uk", pairs(include_str!("../i18n/locales/uk.ts"), "= {")),
         ];
         let texts = [Dock::Open, Dock::NewWindow, Dock::Pin, Dock::Unpin, Dock::CloseWindow, Dock::CloseWindows, Dock::NoApps, Dock::Settings, Dock::RestoreQuit, Dock::ShowDesktop, Dock::StartButton, Dock::Minimized];
         for (code, dict) in &dicts {

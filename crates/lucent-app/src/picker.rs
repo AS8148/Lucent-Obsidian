@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn every_widget_and_category_is_translated() {
-        let langs = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa"].map(|c| Lang::parse(c));
+        let langs = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa", "uk"].map(|c| Lang::parse(c));
         for l in langs {
             for d in CATALOG.iter().filter(|d| d.id != "folder") {
                 for k in [format!("widget.{}.name", d.id), format!("widget.{}.desc", d.id), format!("category.{}", d.category)] {

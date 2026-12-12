@@ -21,6 +21,7 @@ pub fn locale(lang: Lang) -> &'static str {
         Lang::Pt => "pt-BR",
         Lang::It => "it-IT",
         Lang::Ru => "ru-RU",
+        Lang::Uk => "uk-UA",
         Lang::Ko => "ko-KR",
         Lang::Zh => "zh-CN",
         Lang::Nl => "nl-NL",
@@ -30,7 +31,7 @@ pub fn locale(lang: Lang) -> &'static str {
 
 /// Languages that write `3,5` rather than `3.5`.
 fn comma(lang: Lang) -> bool {
-    matches!(lang, Lang::Fr | Lang::Es | Lang::De | Lang::Tr | Lang::Pt | Lang::It | Lang::Ru | Lang::Nl)
+    matches!(lang, Lang::Fr | Lang::Es | Lang::De | Lang::Tr | Lang::Pt | Lang::It | Lang::Ru | Lang::Uk | Lang::Nl)
 }
 
 /// `v` with exactly `digits` decimals, locale separator.
@@ -91,7 +92,7 @@ pub fn int(lang: Lang, v: f64) -> String {
     let digits = n.unsigned_abs().to_string();
     let sep = match lang {
         Lang::Fr => "\u{202F}",
-        Lang::Ru => "\u{00A0}",
+        Lang::Ru | Lang::Uk => "\u{00A0}",
         Lang::De | Lang::Es | Lang::It | Lang::Pt | Lang::Nl | Lang::Tr => ".",
         _ => ",",
     };
@@ -398,7 +399,7 @@ fn ordered(lang: Lang, d: NaiveDate, wd: String, mo: String) -> String {
         Lang::De => format!("{wd}, {day}. {mo}"),
         Lang::Es => format!("{wd}, {day} de {mo}"),
         Lang::Pt => format!("{wd}, {day} de {mo}"),
-        Lang::Ru => format!("{wd}, {day} {mo}"),
+        Lang::Ru | Lang::Uk => format!("{wd}, {day} {mo}"),
         Lang::Tr => format!("{day} {mo} {wd}"),
         Lang::Ja | Lang::Zh => format!("{m}月{day}日{wd}"),
         Lang::Ko => format!("{m}월 {day}일 {wd}"),
