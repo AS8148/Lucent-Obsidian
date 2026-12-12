@@ -270,7 +270,9 @@ impl DockWidget for Folder {
                 }
             }
         }
-        ui.quad(Quad::new(r[0], r[1], r[2], r[3], [0.0; 4]).radius(radius).border(1.0, [1.0, 1.0, 1.0, 0.14]));
+        if shown {
+            ui.quad(Quad::new(r[0], r[1], r[2], r[3], [0.0; 4]).radius(radius).border(1.0, cx.theme.border));
+        }
     }
 
     fn flyout_width(&self, _cx: &Cx) -> Option<f32> {

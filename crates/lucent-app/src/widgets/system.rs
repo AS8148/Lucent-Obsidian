@@ -511,7 +511,7 @@ impl DockWidget for Top {
             let w3 = (w * 0.4).min(text_w(ui.m, name, small, 400).max(text_w(ui.m, v, small, 400)) + 9.0);
             let x3 = ui.at(r, r[2] - pad - w3, w3);
             let line = if cx.rtl { x3 + w3 - 1.0 } else { x3 };
-            ui.quad(lucent_render::Quad::new(line, cy - crate::widgets::ls(12.0), 1.0, 24.0, [1.0, 1.0, 1.0, 0.12]));
+            ui.quad(lucent_render::Quad::new(line, cy - crate::widgets::ls(12.0), 1.0, 24.0, cx.theme.track));
             let inner = if cx.rtl { x3 } else { x3 + 8.0 };
             ui.label(name, small, 400, inner, w3 - 8.0, cy - small * 0.6, Align::Start, muted);
             ui.label_ltr(v, small, 400, ui.at([inner, 0.0, w3 - 8.0, 0.0], 0.0, w3 - 8.0), w3 - 8.0, cy + small * 0.6, if cx.rtl { Align::End } else { Align::Start }, muted);

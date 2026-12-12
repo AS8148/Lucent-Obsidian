@@ -213,7 +213,7 @@ impl DockWidget for Prayer {
         let small = cx.size.small;
         let pw = ui.measure(&left, small, 600) + 16.0;
         let pill = [ui.at(r, r[2] - 10.0 - pw, pw), cy - (small + 6.0) / 2.0, pw, small + 6.0];
-        ui.quad(Quad::new(pill[0], pill[1], pill[2], pill[3], [1.0, 1.0, 1.0, 0.12]).radius(pill[3] / 2.0));
+        ui.quad(Quad::new(pill[0], pill[1], pill[2], pill[3], cx.theme.track).radius(pill[3] / 2.0));
         ui.label_ltr(&left, small, 600, pill[0], pill[2], cy, Align::Center, if minutes <= 10 { AMBER } else { text_c });
         let w = r[2] - x - pw - 18.0;
         ui.label(&format!("{name} · {at}"), cx.size.font, 600, ui.at(r, x, w), w, cy - crate::widgets::ls(7.0), Align::Start, text_c);

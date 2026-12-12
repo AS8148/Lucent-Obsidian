@@ -132,7 +132,7 @@ impl AiUsage {
 
 /// `TierRow`: label, bar, pace warning, reset (or balance), percent.
 #[allow(clippy::too_many_arguments)]
-fn tier_row(ui: &mut Ui, r: [f32; 4], x: f32, w: f32, cy: f32, t: &Tier, now: i64, long: bool, balance: Option<&str>) {
+fn tier_row(ui: &mut Ui, r: [f32; 4], x: f32, w: f32, cy: f32, t: &Tier, now: i64, long: bool, balance: Option<&str>, base: Rgba) {
     let cx = ui.cx;
     let small = cx.size.small;
     let (muted, faint, text_c) = (cx.theme.muted, cx.theme.faint, cx.theme.text);
@@ -157,7 +157,7 @@ fn tier_row(ui: &mut Ui, r: [f32; 4], x: f32, w: f32, cy: f32, t: &Tier, now: i6
         end -= 4.0;
     }
     let bw = (end - 50.0).max(14.0);
-    ui.progress([ui.at(row, 50.0, bw), cy - crate::widgets::ls(2.0), bw, 4.0], (t.percent / 100.0) as f32, usage_color(t.percent, GREEN));
+    ui.progress([ui.at(row, 50.0, bw), cy - crate::widgets::ls(2.0), bw, 4.0], (t.percent / 100.0) as f32, usage_color(t.percent, base));
 }
 
 /// A dashed line from `a` to `b`: `on` px dashes, `off` px gaps.
@@ -173,9 +173,14 @@ fn dashed(ui: &mut Ui, a: (f32, f32), b: (f32, f32), w: f32, on: f32, off: f32, 
 }
 
 impl AiUsage {
+    fn usage_accent(&self, cx: &Cx) -> Rgba {
+        if self.id == "chatgpt" { cx.theme.accent } else { GREEN }
+    }
+
     /// `BurnChart` in `[x, y, w, 104]`; returns its height with the caption.
     fn burn_chart(&self, ui: &mut Ui, x: f32, y: f32, w: f32, t: &Tier, now: i64) -> f32 {
         let cx = ui.cx;
+        let accent = self.usage_accent(cx);
         let Some(p) = projection(t, now) else { return 0.0 };
         let h = 104.0;
         // Time runs left to right in every language.
@@ -200,17 +205,17 @@ impl AiUsage {
             let f = if b.0 > a.0 { (ms - a.0) as f64 / (b.0 - a.0) as f64 } else { 1.0 };
             let top = py(a.1 + (b.1 - a.1) * f.clamp(0.0, 1.0));
             let cw = 2.0_f32.min(x1 - cxp);
-            ui.quad(Quad::new(cxp, top, cw, y + h - top, with_alpha(GREEN, 0.32)).ramp(0.0, [0.0, 0.5, 1.0], [with_alpha(GREEN, 0.32), with_alpha(GREEN, 0.14), with_alpha(GREEN, 0.0)]));
+            ui.quad(Quad::new(cxp, top, cw, y + h - top, with_alpha(accent, 0.32)).ramp(0.0, [0.0, 0.5, 1.0], [with_alpha(accent, 0.32), with_alpha(accent, 0.14), with_alpha(accent, 0.0)]));
             cxp += 2.0;
         }
         let line: Vec<(f32, f32)> = pts.iter().map(|&(ts, pct)| (px(ts), py(pct))).collect();
-        brand::polyline(ui, &line, 2.2, GREEN);
+        brand::polyline(ui, &line, 2.2, accent);
         let end_pct = if p.out_at.is_some() { 100.0 } else { t.percent + p.pace * (p.end - now) as f64 };
         let end_x = px(p.out_at.unwrap_or(p.end));
         dashed(ui, (px(now), py(t.percent)), (end_x, py(end_pct)), 2.0, 4.0, 4.0, if p.out_at.is_some() { CORAL } else { cx.theme.muted });
         let (nx, ny) = (px(now), py(t.percent));
-        ui.quad(Quad::new(nx - 8.0, ny - 8.0, 16.0, 16.0, with_alpha(GREEN, 0.22)).radius(8.0));
-        ui.quad(Quad::new(nx - 3.6, ny - 3.6, 7.2, 7.2, GREEN).radius(3.6));
+        ui.quad(Quad::new(nx - 8.0, ny - 8.0, 16.0, 16.0, with_alpha(accent, 0.22)).radius(8.0));
+        ui.quad(Quad::new(nx - 3.6, ny - 3.6, 7.2, 7.2, accent).radius(3.6));
         let cy = y + h + 12.0;
         let start = when(cx, p.start);
         let sw = ui.measure(&start, 11.0, 400) + 4.0;
@@ -262,7 +267,8 @@ impl DockWidget for AiUsage {
         if one {
             let top = all.iter().max_by(|a, b| a.percent.partial_cmp(&b.percent).unwrap_or(std::cmp::Ordering::Equal));
             let big = top.map_or_else(|| "–".to_string(), |t| format::percent(cx.lang, t.percent));
-            let c = top.map_or(text_c, |t| usage_color(t.percent, text_c));
+            let healthy = if self.id == "chatgpt" { cx.theme.accent } else { text_c };
+            let c = top.map_or(text_c, |t| usage_color(t.percent, healthy));
             ui.label_ltr(&big, cx.size.font + 5.0, 700, ui.at(r, x, w), w, cy - crate::widgets::ls(6.0), if cx.rtl { Align::End } else { Align::Start }, c);
             let sub = top.map_or(self.name, |t| tier_label(cx, t));
             ui.label(sub, small, 400, ui.at(r, x, w), w, cy + crate::widgets::ls(9.0), Align::Start, muted);
@@ -292,7 +298,7 @@ impl DockWidget for AiUsage {
         }
         for t in shown {
             let b = (t.key == "credits").then_some(balance.as_deref()).flatten();
-            tier_row(ui, r, x, w, ry, t, now, long, b);
+            tier_row(ui, r, x, w, ry, t, now, long, b, self.usage_accent(cx));
             ry += pitch;
         }
     }
@@ -358,7 +364,7 @@ impl DockWidget for AiUsage {
             let room = r[2] - lw - 38.0 - 16.0;
             let c = if p.as_ref().is_some_and(|p| p.out_at.is_some()) { AMBER } else { muted };
             ui.label(&note, 11.5, 400, ui.at(r, lw + 8.0, room), room, rcy, Align::End, c);
-            ui.progress([r[0], y + 18.0, r[2], 6.0], (t.percent / 100.0) as f32, usage_color(t.percent, GREEN));
+            ui.progress([r[0], y + 18.0, r[2], 6.0], (t.percent / 100.0) as f32, usage_color(t.percent, self.usage_accent(cx)));
             y += 18.0 + 6.0 + 10.0;
         }
         y += 2.0;

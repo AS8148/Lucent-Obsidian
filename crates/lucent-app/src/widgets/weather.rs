@@ -1,20 +1,20 @@
-//! Weather (WeatherWidget.tsx): Open-Meteo through the `weather` provider. Sky-gradient tile with the condition,
+//! Weather (WeatherWidget.tsx): Open-Meteo through the `weather` provider. A themed tile with the condition,
 //! city and temperature; the flyout has the hourly strip and the 7-day forecast.
 //
 // shortcut: the inline city search (Open-Meteo geocoding + a settings write) is not ported; the city is set in the
 // Tauri app's Settings until the native Settings window lands (Step 3b).
 
 use chrono::{NaiveDate, NaiveDateTime};
-use lucent_render::{Quad, Rgba};
+use lucent_render::Quad;
 use serde_json::Value;
 
 use super::data::{list, num, text};
 use super::format;
 use super::provider::{Mark, state_tile, view};
-use super::ui::{AMBER, Ui, glyph};
+use super::ui::{Ui, glyph};
 use super::{DockWidget, Need, Span};
 use crate::ui::paint::Align;
-use crate::ui::theme::{oklch, rgba};
+use crate::ui::theme::oklch;
 
 pub fn make(id: &str) -> Option<Box<dyn DockWidget>> {
     (id == "weather").then(|| Box::new(Weather) as Box<dyn DockWidget>)
@@ -47,39 +47,39 @@ fn code(v: &Value) -> Option<i64> {
 }
 
 /// The condition drawn from Segoe Fluent's sun / moon / cloud plus marks under the cloud (rain streaks, snow dots,
-/// a bolt, fog lines). Sun-tinted when the sky is clear-ish by day, soft white otherwise.
+/// a bolt, fog lines). Use the dock's foreground for neutral icons and adapt the warm sun to light themes.
 fn weather_glyph(ui: &mut Ui, code: Option<i64>, is_day: bool, cx: f32, cy: f32, size: f32) {
-    let white: Rgba = [1.0, 1.0, 1.0, 0.92];
-    let sun = oklch(0.86, 0.15, 85.0, 1.0);
+    let ink = ui.t().text;
+    let sun = oklch(if ink[0] > 0.5 { 0.86 } else { 0.52 }, 0.15, 85.0, 1.0);
     let c = code.unwrap_or(3);
     match c {
-        0 => ui.glyph(if is_day { glyph::SUN } else { glyph::MOON }, size, cx, cy, if is_day { sun } else { white }),
+        0 => ui.glyph(if is_day { glyph::SUN } else { glyph::MOON }, size, cx, cy, if is_day { sun } else { ink }),
         1 | 2 => {
-            ui.glyph(if is_day { glyph::SUN } else { glyph::MOON }, size * 0.72, cx - size * 0.18, cy - size * 0.16, if is_day { sun } else { white });
-            ui.glyph(glyph::CLOUD, size * 0.82, cx + size * 0.08, cy + size * 0.1, white);
+            ui.glyph(if is_day { glyph::SUN } else { glyph::MOON }, size * 0.72, cx - size * 0.18, cy - size * 0.16, if is_day { sun } else { ink });
+            ui.glyph(glyph::CLOUD, size * 0.82, cx + size * 0.08, cy + size * 0.1, ink);
         }
         _ => {
             let wet = !matches!(c, 3 | 45 | 48);
             let (gy, gs) = if wet || matches!(c, 45 | 48) { (cy - size * 0.16, size * 0.85) } else { (cy, size) };
-            ui.glyph(glyph::CLOUD, gs, cx, gy, white);
+            ui.glyph(glyph::CLOUD, gs, cx, gy, ink);
             let base = cy + size * 0.3;
             let unit = (size / 10.0).max(1.0);
             match c {
                 45 | 48 => {
                     for k in 0..2 {
-                        ui.quad(Quad::new(cx - size * 0.32, base + k as f32 * unit * 1.8, size * 0.64, unit, white).radius(unit / 2.0));
+                        ui.quad(Quad::new(cx - size * 0.32, base + k as f32 * unit * 1.8, size * 0.64, unit, ink).radius(unit / 2.0));
                     }
                 }
                 51..=57 | 71..=77 | 85 | 86 => {
                     let r = if matches!(c, 51..=57) { unit * 0.9 } else { unit * 1.3 };
                     for k in -1..=1 {
-                        ui.quad(Quad::new(cx + k as f32 * size * 0.24 - r / 2.0, base - r / 2.0 + (k as f32).abs() * unit, r, r, white).radius(r / 2.0));
+                        ui.quad(Quad::new(cx + k as f32 * size * 0.24 - r / 2.0, base - r / 2.0 + (k as f32).abs() * unit, r, r, ink).radius(r / 2.0));
                     }
                 }
-                95.. => ui.glyph(glyph::BOLT, size * 0.5, cx, base + unit, AMBER),
+                95.. => ui.glyph(glyph::BOLT, size * 0.5, cx, base + unit, sun),
                 _ => {
                     for k in -1..=1 {
-                        ui.quad(Quad::new(cx + k as f32 * size * 0.24 - unit / 2.0, base - unit, unit, unit * 2.6, white).radius(unit / 2.0));
+                        ui.quad(Quad::new(cx + k as f32 * size * 0.24 - unit / 2.0, base - unit, unit, unit * 2.6, ink).radius(unit / 2.0));
                     }
                 }
             }
@@ -100,13 +100,7 @@ impl DockWidget for Weather {
         if ui.card(r, true) {
             ui.toggle_flyout = true;
         }
-        // Azure by day, deep indigo at night (135deg, OKLCH-interpolated in the WebView; a 3-stop ramp here).
         let is_day = d.get("isDay").and_then(Value::as_bool).unwrap_or(true);
-        let (a, b) = if is_day { (rgba(0x25, 0x75, 0xD6, 1.0), rgba(0x4E, 0xA4, 0xF5, 1.0)) } else { (rgba(0x1B, 0x24, 0x50, 1.0), rgba(0x3A, 0x3F, 0x86, 1.0)) };
-        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0, 1.0];
-        let radius = cx.card_radius;
-        ui.quad(Quad::new(r[0], r[1], r[2], r[3], a).radius(radius).ramp(2.0, [0.0, 0.5, 1.0], [a, mid, b]).border(1.0, [1.0, 1.0, 1.0, 0.12]));
-        ui.quad(Quad::new(r[0] + radius / 2.0, r[1], r[2] - radius, 1.0, [1.0, 1.0, 1.0, 0.35]));
         let cy = r[1] + r[3] / 2.0;
         let c = code(d);
         let temp = deg(num(d, "current"));
@@ -116,17 +110,17 @@ impl DockWidget for Weather {
             let w = 20.0 + 6.0 + tw;
             let x0 = r[0] + (r[2] - w) / 2.0;
             weather_glyph(ui, c, is_day, x0 + 10.0, cy, 20.0);
-            ui.label_ltr(&temp, big, 300, x0 + 26.0, tw + 1.0, cy, Align::Start, [1.0; 4]);
+            ui.label_ltr(&temp, big, 300, x0 + 26.0, tw + 1.0, cy, Align::Start, cx.theme.text);
             return;
         }
         let gs = if span == Span::Three { 26.0 } else { 22.0 };
         let big = big + 4.0;
         let tw = ui.measure(&temp, big, 300);
         weather_glyph(ui, c, is_day, ui.at(r, r[2] - 10.0 - gs, gs) + gs / 2.0, cy, gs);
-        ui.label_ltr(&temp, big, 300, ui.at(r, r[2] - 10.0 - gs - 8.0 - tw, tw), tw + 1.0, cy, Align::Start, [1.0; 4]);
+        ui.label_ltr(&temp, big, 300, ui.at(r, r[2] - 10.0 - gs - 8.0 - tw, tw), tw + 1.0, cy, Align::Start, cx.theme.text);
         let w = r[2] - 10.0 - gs - 8.0 - tw - 8.0 - 10.0;
-        ui.label(cx.t(condition_key(c)), cx.size.font, 600, ui.at(r, 10.0, w), w, cy - crate::widgets::ls(7.0), Align::Start, [1.0; 4]);
-        ui.label(text(d, "city"), cx.size.small, 400, ui.at(r, 10.0, w), w, cy + crate::widgets::ls(8.0), Align::Start, [1.0, 1.0, 1.0, 0.78]);
+        ui.label(cx.t(condition_key(c)), cx.size.font, 600, ui.at(r, 10.0, w), w, cy - crate::widgets::ls(7.0), Align::Start, cx.theme.text);
+        ui.label(text(d, "city"), cx.size.small, 400, ui.at(r, 10.0, w), w, cy + crate::widgets::ls(8.0), Align::Start, cx.theme.muted);
     }
 
     fn flyout_width(&self, cx: &super::Cx) -> Option<f32> {

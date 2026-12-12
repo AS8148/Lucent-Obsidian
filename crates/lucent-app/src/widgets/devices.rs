@@ -64,7 +64,7 @@ impl Devices {
         let r = (d - w) / 2.0;
         // The glass disc inside the ring.
         let inner = r - w / 2.0 - 1.0;
-        ui.quad(Quad::new(c.0 - inner, c.1 - inner, 2.0 * inner, 2.0 * inner, [1.0, 1.0, 1.0, 0.06]).radius(inner).border(1.0, [1.0, 1.0, 1.0, 0.1]));
+        ui.quad(Quad::new(c.0 - inner, c.1 - inner, 2.0 * inner, 2.0 * inner, t.card).radius(inner).border(1.0, t.border));
         // Track.
         ui.quad(Quad::new(c.0 - r - w / 2.0, c.1 - r - w / 2.0, 2.0 * r + w, 2.0 * r + w, [0.0; 4]).radius(r + w / 2.0).border(w, t.track));
         let pct = dev.and_then(|v| num(v, "battery")).unwrap_or(0.0).clamp(0.0, 100.0);

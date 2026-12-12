@@ -2919,6 +2919,23 @@ mod tests {
     }
 
     #[test]
+    fn weather_follows_the_dock_palette_when_switching_themes() {
+        let mut d = dock(Lang::En);
+        d.set_layout(vec![Item { instance: "weather".into(), widget: "weather".into(), span: Span::Two }]);
+        d.widgets.data.apply("provider:update", serde_json::json!({
+            "id": "weather", "status": "ok", "data": {"current": 23, "city": "Oslo", "isDay": true}
+        }));
+        for theme in ["frost", "obsidian", "liquid-glass"] {
+            d.apply_settings(Settings { theme: theme.into(), ..d.settings.clone() }, Lang::En);
+            let frame = d.frame(1.0, &mut Fixed, 1.0);
+            for (label, color) in [("23°", d.theme.text), ("Oslo", d.theme.muted)] {
+                let t = frame.texts.iter().find(|t| t.text.contains(label)).expect("weather label");
+                assert_eq!(&t.color[..3], &color[..3], "{theme} {label}");
+            }
+        }
+    }
+
+    #[test]
     fn the_capsule_shape_is_rounded() {
         let r = [0.0, 0.0, 200.0, 48.0];
         assert!(in_capsule(r, 24.0, (100.0, 24.0)));

@@ -875,7 +875,7 @@ impl StartMenu {
         let cy = y + 16.0;
         if let Some((old, name)) = self.profile_renaming.clone() {
             let f = [r[0] + 6.0, y + 2.0, r[2] - 12.0, 28.0];
-            ui.quad(lucent_render::Quad::new(f[0] - 6.0, f[1], f[2] + 12.0, f[3], [1.0, 1.0, 1.0, 0.08]).radius(8.0).border(1.0, with_alpha(cx.theme.accent, 0.7)));
+            ui.quad(lucent_render::Quad::new(f[0] - 6.0, f[1], f[2] + 12.0, f[3], cx.theme.track).radius(8.0).border(1.0, with_alpha(cx.theme.accent, 0.7)));
             ui.edit_line(f, &name, &old, Some(&mut self.profile_caret), 13.0);
             return y + 40.0;
         }
@@ -948,7 +948,7 @@ impl StartMenu {
         let radius = CELL_RADIUS + (20.0 - CELL_RADIUS) * e.clamp(0.0, 1.0);
         let saved = ui.alpha;
         ui.alpha = saved * t.clamp(0.0, 1.0).sqrt();
-        ui.quad(lucent_render::Quad::new(p[0], p[1], p[2], p[3], cx.theme.track).radius(radius).border(1.0, [1.0, 1.0, 1.0, 0.08]));
+        ui.quad(lucent_render::Quad::new(p[0], p[1], p[2], p[3], cx.theme.track).radius(radius).border(1.0, cx.theme.border));
         // The contents fade in over the second half and ride up a little.
         let c = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
         ui.alpha = saved * c;
@@ -961,11 +961,11 @@ impl StartMenu {
         let nw = inner[2] / 2.0;
         let name_r = [ui.at(inner, 0.0, nw), cy - crate::widgets::ls(14.0), nw, 28.0];
         if let Some(name) = self.renaming.clone() {
-            ui.quad(lucent_render::Quad::new(name_r[0] - 6.0, name_r[1], name_r[2] + 12.0, name_r[3], [1.0, 1.0, 1.0, 0.08]).radius(8.0).border(1.0, with_alpha(cx.theme.accent, 0.7)));
+            ui.quad(lucent_render::Quad::new(name_r[0] - 6.0, name_r[1], name_r[2] + 12.0, name_r[3], cx.theme.track).radius(8.0).border(1.0, with_alpha(cx.theme.accent, 0.7)));
             ui.edit_line(name_r, &name, "", Some(&mut self.name_caret), 14.0);
         } else {
             if ui.hovered(name_r) {
-                ui.quad(lucent_render::Quad::new(name_r[0] - 6.0, name_r[1], name_r[2] + 12.0, name_r[3], [1.0, 1.0, 1.0, 0.05]).radius(8.0));
+                ui.quad(lucent_render::Quad::new(name_r[0] - 6.0, name_r[1], name_r[2] + 12.0, name_r[3], cx.theme.card_hover).radius(8.0));
             }
             ui.label(&g.name, 14.0, 600, name_r[0], nw, cy, Align::Start, cx.theme.text);
             if ui.clicked(name_r) {
@@ -1142,10 +1142,8 @@ impl StartMenu {
                 Opt::Flag(_, v) => v,
                 Opt::Link(_) => false,
             };
-            ui.quad(lucent_render::Quad::new(b[0], b[1], b[2], b[3], [1.0, 1.0, 1.0, 0.05]).radius(12.0).border(1.0, [1.0, 1.0, 1.0, 0.07]));
-            if ui.hovered(b) {
-                ui.quad(lucent_render::Quad::new(b[0], b[1], b[2], b[3], [1.0, 1.0, 1.0, 0.04]).radius(12.0));
-            }
+            let fill = if ui.hovered(b) { cx.theme.card_hover } else { cx.theme.card };
+            ui.quad(lucent_render::Quad::new(b[0], b[1], b[2], b[3], fill).radius(cx.card_radius.min(12.0)).border(1.0, cx.theme.border));
             ui.glyph(g, 14.0, ui.at(b, 12.0, 16.0) + 8.0, cy, if on { cx.theme.accent } else { cx.theme.muted });
             let more = matches!(opt, Opt::Radio(_));
             let tw = w - 40.0 - 48.0 - if more { 26.0 } else { 0.0 };
@@ -1184,8 +1182,8 @@ impl StartMenu {
         // The footer band: the account at the start, Lucent settings and power at the end.
         let h = 52.0;
         let band = [r[0] - 12.0, y, r[2] + 24.0, h];
-        ui.quad(lucent_render::Quad::new(band[0], band[1], band[2], band[3], [0.0, 0.0, 0.0, 0.2]).radius(14.0));
-        ui.quad(lucent_render::Quad::new(band[0] + 14.0, band[1], band[2] - 28.0, 1.0, [1.0, 1.0, 1.0, 0.08]));
+        ui.quad(lucent_render::Quad::new(band[0], band[1], band[2], band[3], cx.theme.card).radius(cx.card_radius.min(14.0)));
+        ui.hairline(band[0] + 14.0, band[1], band[2] - 28.0);
         let cy = y + h / 2.0;
         let user = std::env::var("USERNAME").unwrap_or_default();
         let aw = (ui.measure(&user, 13.0, 500) + 52.0).min(r[2] / 2.0);
@@ -1196,8 +1194,8 @@ impl StartMenu {
             ui.close_flyout = true;
         }
         let ax = ui.at(acc, 6.0, 28.0);
-        ui.quad(lucent_render::Quad::new(ax, cy - crate::widgets::ls(14.0), 28.0, 28.0, [1.0, 1.0, 1.0, 0.92]).radius(14.0));
-        ui.glyph('', 13.0, ax + 14.0, cy, [0.1, 0.1, 0.12, 1.0]);
+        ui.quad(lucent_render::Quad::new(ax, cy - crate::widgets::ls(14.0), 28.0, 28.0, cx.theme.track).radius(14.0));
+        ui.glyph('', 13.0, ax + 14.0, cy, cx.theme.text);
         ui.label(&user, 13.0, 500, ui.at(acc, 42.0, aw - 48.0), aw - 48.0, cy, Align::Start, cx.theme.text);
         let p = [ui.at(r, r[2] - QUICK, QUICK), cy - QUICK / 2.0, QUICK, QUICK];
         let lit = (self.power_open || self.armed.is_some()).then_some(cx.theme.card_hover);
@@ -1250,7 +1248,8 @@ impl StartMenu {
 
 /// A folder's icon: a frosted rounded square with its first four apps in a 2 x 2 grid.
 fn folder_icon(ui: &mut Ui, g: &Group, f: [f32; 4]) {
-    ui.quad(lucent_render::Quad::new(f[0], f[1], f[2], f[3], [1.0, 1.0, 1.0, 0.14]).radius(f[2] * 0.3).border(1.0, [1.0, 1.0, 1.0, 0.12]));
+    let theme = ui.t();
+    ui.quad(lucent_render::Quad::new(f[0], f[1], f[2], f[3], theme.track).radius(f[2] * 0.3).border(1.0, theme.border));
     let pad = f[2] * 0.12;
     let gap = f[2] * 0.07;
     let s = (f[2] - 2.0 * pad - gap) / 2.0;

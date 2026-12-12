@@ -379,7 +379,13 @@ impl Island {
             // The track on screen, cover included (the poller leaves an unchanged cover out of its reports).
             let mut big_data = data.clone();
             big_data.apply("media:state", m.clone());
-            let mut out = self.panel.draw(style, &big_data, |ui, r| {
+            let mut theme = style.theme.clone();
+            if !live && (pal.is_some() || !cover.is_empty()) {
+                theme.text = [1.0; 4];
+                theme.muted = [1.0, 1.0, 1.0, 0.62];
+            }
+            let style = Style { theme: &theme, ..*style };
+            let mut out = self.panel.draw(&style, &big_data, |ui, r| {
                 // The small player's background: the cover's colours, then the blurred, darkened cover with a sheen.
                 if let Some(p) = pal.filter(|_| !live) {
                     let c = |c: [f32; 3]| [c[0] * 0.55 + 0.06, c[1] * 0.55 + 0.06, c[2] * 0.55 + 0.06, 1.0];
@@ -518,7 +524,7 @@ impl Island {
             ] {
                 let b = [ui.at(r, x, BTN), cy - BTN / 2.0, BTN, BTN];
                 let size = if cmd == MediaCommand::TogglePlayPause { 16.0 } else { 13.0 };
-                if ui.icon_button(b, g, size, if can { ui.media_ink() } else { muted }, None) && can {
+                if ui.icon_button(b, g, size, if can { ui.media_ink(white) } else { muted }, None) && can {
                     match cmd {
                         MediaCommand::Next => skipped = Some(1.0),
                         MediaCommand::Previous => skipped = Some(-1.0),

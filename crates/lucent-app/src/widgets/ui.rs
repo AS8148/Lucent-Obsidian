@@ -11,7 +11,7 @@ use super::{Act, Cx};
 use crate::dock::{Button, Measure};
 use crate::ui::menu;
 use crate::ui::paint::{Align, Painter};
-use crate::ui::theme::{Theme, rgba, with_alpha};
+use crate::ui::theme::{Body, Theme, lighten, rgba, with_alpha};
 
 /// `--lb-green / amber / red / purple` (dark themes).
 pub const GREEN: Rgba = rgba(0x30, 0xD1, 0x58, 1.0);
@@ -590,14 +590,14 @@ impl<'a> Ui<'a> {
         let hover = clickable && self.hovered(r);
         let (card, card_hover, radius) = (t.card, t.card_hover, self.cx.card_radius);
         let fill = if hover { card_hover } else { card };
-        if t.text[0] > 0.5 {
-            // Inset glass (`.lb-pill .lb-card`): a 1 px white top lip and a 5 % hairline ring, dark themes only.
+        if t.body == Body::Live {
+            // Inset glass: a 1 px white top lip and a faint hairline ring.
             let lip = (1.5 / r[3].max(1.0)).min(0.5);
             let w = |a: f32| [1.0, 1.0, 1.0, a];
             self.quad(Quad::new(r[0], r[1], r[2], r[3], fill).radius(radius).border(1.0, w(0.05)));
             self.quad(Quad::new(r[0], r[1], r[2], r[3], [1.0; 4]).radius(radius).ramp(0.0, [0.0, lip, 1.0], [w(0.1), w(0.0), w(0.0)]));
         } else {
-            self.quad(Quad::new(r[0], r[1], r[2], r[3], fill).radius(radius));
+            self.quad(Quad::new(r[0], r[1], r[2], r[3], fill).radius(radius).border(1.0, t.border));
         }
         clickable && self.clicked(r)
     }
@@ -647,22 +647,26 @@ impl<'a> Ui<'a> {
 
     /// Switch, 34 x 20 (`x` = its start). True on a click. Same look as `glass_toggle`.
     pub fn toggle(&mut self, x: f32, cy: f32, on: bool) -> bool {
-        self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on)
+        self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on, Self::SILVER_TRACK)
     }
 
     /// The Settings window's larger switch, 46 x 26 (`x` = its start).
     pub fn toggle_large(&mut self, x: f32, cy: f32, on: bool) -> bool {
-        self.lens_switch([x, cy - crate::widgets::ls(13.0), 46.0, 26.0], on)
+        self.lens_switch([x, cy - crate::widgets::ls(13.0), 46.0, 26.0], on, Self::SILVER_TRACK)
     }
 
     /// The Start menu's switch, 36 x 20.
     pub fn glass_toggle(&mut self, x: f32, cy: f32, on: bool) -> bool {
-        self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on)
+        let track = self.t().track;
+        let off = [lighten(track, 0.06), track, lighten(track, -0.05)];
+        self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on, off)
     }
+
+    const SILVER_TRACK: [Rgba; 3] = [[0.93, 0.94, 0.96, 0.96], [0.84, 0.85, 0.88, 0.95], [0.76, 0.77, 0.81, 0.95]];
 
     /// Every switch: a smoky glass pill and a clear glass lens, taller than the pill, that slides over it and lights
     /// a glowing core when on (accent underglow beneath). The lens eases across in ~0.2 s.
-    fn lens_switch(&mut self, r: [f32; 4], on: bool) -> bool {
+    fn lens_switch(&mut self, r: [f32; 4], on: bool, off: [Rgba; 3]) -> bool {
         // Keyed by place: a scrolled switch gets a new key and simply starts at rest.
         let key = self.id_base ^ ((r[0].round() as i64 as u64) << 32) ^ (r[1].round() as i64 as u64) ^ 0x5717_c400;
         let target = if on { 1.0 } else { 0.0 };
@@ -691,10 +695,10 @@ impl<'a> Ui<'a> {
         }
         // Soft shadow under the whole switch.
         self.quad(Quad::new(r[0] + 2.0, r[1] + 5.0, r[2] - 4.0, r[3], [0.0, 0.0, 0.0, 0.32]).radius(rad).soft(6.0));
-        // Pill: silver off, near-black on (the reference video's Light -> Dark), lit from above.
-        let top = mix([0.93, 0.94, 0.96, 0.96], shade(1.0, 0.96));
-        let mid = mix([0.84, 0.85, 0.88, 0.95], shade(0.78, 0.96));
-        let bot = mix([0.76, 0.77, 0.81, 0.95], shade(0.58, 0.96));
+        // The track follows its resting colours before blending into the accent.
+        let top = mix(off[0], shade(1.0, 0.96));
+        let mid = mix(off[1], shade(0.78, 0.96));
+        let bot = mix(off[2], shade(0.58, 0.96));
         self.quad(
             Quad::new(r[0], r[1], r[2], r[3], [0.0; 4])
                 .radius(rad)
@@ -768,13 +772,13 @@ impl<'a> Ui<'a> {
         let kx = if flip { r[0] + r[2] - fw } else { r[0] + fw };
         let k = 14.0;
         self.quad(Quad::new(kx - k / 2.0, cy - k / 2.0 + 1.0, k, k, [0.0, 0.0, 0.0, 0.3]).radius(k / 2.0).soft(3.0));
-        self.quad(Quad::new(kx - k / 2.0, cy - k / 2.0, k, k, [1.0; 4]).radius(k / 2.0));
+        self.quad(Quad::new(kx - k / 2.0, cy - k / 2.0, k, k, self.t().text).radius(k / 2.0));
         out.filter(|o| (o - value).abs() > 1e-4)
     }
 
-    /// The media transport colour: white, or the accent when « accent_controls » is on.
-    pub fn media_ink(&self) -> Rgba {
-        if self.cx.settings.accent_controls { self.t().accent } else { [1.0; 4] }
+    /// The media transport colour, with an accent override when « accent_controls » is on.
+    pub fn media_ink(&self, foreground: Rgba) -> Rgba {
+        if self.cx.settings.accent_controls { self.t().accent } else { foreground }
     }
 
     /// A round icon button (`lb-icon-btn`). True on a click.

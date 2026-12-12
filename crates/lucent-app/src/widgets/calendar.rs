@@ -12,11 +12,10 @@ use super::caret::Caret;
 use super::ui::{KeyIn, RED, Ui, glyph};
 use super::{Act, Cx, DockWidget, Need, Span, format};
 use crate::ui::paint::Align;
-use crate::ui::theme::{rgba, with_alpha};
+use crate::ui::theme::{ink_on, lighten, rgba, with_alpha};
 
 pub const EVENT_BLUE: Rgba = rgba(0x3B, 0x82, 0xF6, 1.0);
 const ALL_DAY_PURPLE: Rgba = rgba(0x8B, 0x5C, 0xF6, 1.0);
-const SELECTED: Rgba = rgba(0x25, 0x63, 0xEB, 1.0);
 /// The backend loads feeds for this many days ahead (ical_parser.rs).
 const LOADED_DAYS: i64 = 14;
 
@@ -328,16 +327,16 @@ impl DockWidget for Calendar {
             let bg = if !in_month { if hover { t.card } else { [0.0; 4] } } else if hover { t.card_hover } else { t.card };
             let mut q = Quad::new(c[0], c[1], cw, 38.0, bg).radius(8.0);
             if is_sel {
-                q = q.border(1.5, EVENT_BLUE);
+                q = q.border(1.5, accent);
             }
             ui.quad(q);
             let n = day.day().to_string();
             let nw = (ui.measure(&n, 11.0, 700) + 6.0).max(18.0);
             let chip = [c[0] + (cw - nw) / 2.0, c[1] + 3.0, nw, 18.0];
             if is_sel {
-                ui.quad(Quad::new(chip[0], chip[1], nw, 18.0, SELECTED).radius(9.0));
+                ui.quad(Quad::new(chip[0], chip[1], nw, 18.0, accent).radius(9.0));
             }
-            let color = if is_sel { [1.0; 4] } else if is_today { EVENT_BLUE } else if in_month { text_c } else { faint };
+            let color = if is_sel { ink_on(accent) } else if is_today { accent } else if in_month { text_c } else { faint };
             ui.label_ltr(&n, 11.0, if is_sel || is_today { 700 } else { 500 }, chip[0], nw, chip[1] + 9.0, Align::Center, color);
             let on = events_on(&shown, *day);
             if !on.is_empty() {
@@ -416,9 +415,9 @@ impl DockWidget for Calendar {
             let pw = ui.measure(label, 11.5, 600) + 20.0;
             if end_off - pw > start_off + 4.0 {
                 let p = [ui.at(right, end_off - pw, pw), y + 2.0, pw, 24.0];
-                let fill = if ui.hovered(p) { SELECTED } else { EVENT_BLUE };
+                let fill = if ui.hovered(p) { lighten(accent, -0.07) } else { accent };
                 ui.quad(Quad::new(p[0], p[1], pw, 24.0, fill).radius(12.0));
-                ui.label(label, 11.5, 600, p[0], pw, cy, Align::Center, [1.0; 4]);
+                ui.label(label, 11.5, 600, p[0], pw, cy, Align::Center, ink_on(fill));
                 if ui.clicked(p) {
                     self.select(today);
                 }
