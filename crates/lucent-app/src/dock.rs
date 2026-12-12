@@ -1842,7 +1842,7 @@ impl Dock {
             let size = self.size.icon * mo.scale * press;
             let (icx, icy) = (r[0] + r[2] / 2.0, if self.top() { pill_cy - mo.lift } else { pill_cy + mo.lift });
             let all_min = !app.windows.is_empty() && app.windows.iter().all(|w| w.is_minimized);
-            let icon = Quad::new(icx - size / 2.0, icy - size / 2.0, size, size, [0.0; 4]).opacity(a * if all_min { 0.72 } else { 1.0 });
+            let icon = Quad::new(icx - size / 2.0, icy - size / 2.0, size, size, [0.0; 4]).opacity(a * if all_min && self.settings.dim_minimized { self.settings.minimized_opacity as f32 } else { 1.0 });
             let layers = self.icons.peek(&app.icon_key);
             quads.push(match layers {
                 Some(layer) => icon.icon(layer),

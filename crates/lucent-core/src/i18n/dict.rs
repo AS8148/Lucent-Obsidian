@@ -188,6 +188,9 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("settings.taskbarRestore", "Show the Windows taskbar", "Afficher la barre des tâches Windows"),
     ("settings.iconMagnify", "Icons grow on hover", "Les icônes grossissent au survol"),
     ("settings.iconMagnifyHint", "Off: the icons stay in place under the cursor, the bubble effect still follows it.", "Désactivé : les icônes restent en place sous le curseur, l'effet de bulle le suit toujours."),
+    ("settings.dimMinimized", "Dim minimized apps", "Atténuer les applications réduites"),
+    ("settings.dimMinimizedHint", "An app whose windows are all minimized shows a fainter icon.", "Une application dont toutes les fenêtres sont réduites affiche une icône plus pâle."),
+    ("settings.minimizedOpacity", "Visibility of minimized apps", "Visibilité des applications réduites"),
 ];
 
 /// Values are leaked: a dictionary lives for the whole process (one per language used, about 100 KB).

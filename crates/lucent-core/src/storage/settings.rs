@@ -170,6 +170,8 @@ impl Default for PrayerConfig {
 
 /// Default « Clair ↔ Givré » level: clear enough for the desktop to read through the glass.
 pub const DEFAULT_FROST_LEVEL: f64 = 0.2;
+/// Opacity of the dock icon of an app whose windows are all minimized, on the Settings slider's 4 % grid.
+pub const DEFAULT_MINIMIZED_OPACITY: f64 = 0.72;
 /// The dock's distance from its screen edge until the user moves it (`window_manager::EDGE_MARGIN`).
 pub const DEFAULT_DOCK_OFFSET: f64 = 10.0;
 pub const MAX_DOCK_OFFSET: f64 = 48.0;
@@ -272,6 +274,10 @@ pub struct Settings {
     pub glass_bulge: bool,
     /// App icons grow and make room under the cursor (macOS magnification). Off: they stay put, the bubble remains.
     pub icon_magnify: bool,
+    /// An app whose windows are all minimized has its dock icon faded to `minimized_opacity`.
+    pub dim_minimized: bool,
+    /// 0.2..=1.0, clamped on load.
+    pub minimized_opacity: f64,
     /// « Visible dans les captures »: liquid glass refracts a still snapshot of the desktop so the dock
     /// can drop WDA_EXCLUDEFROMCAPTURE and show up in screenshots / streams.
     pub capture_visible: bool,
@@ -399,6 +405,8 @@ impl Default for Settings {
             show_lyrics: false,
             glass_bulge: true,
             icon_magnify: true,
+            dim_minimized: true,
+            minimized_opacity: DEFAULT_MINIMIZED_OPACITY,
             capture_visible: false,
             disabled_modules: Vec::new(),
             apps_scope: "all".into(),
@@ -530,6 +538,7 @@ impl Settings {
         settings.glass_frost_level = if settings.glass_frost_level.is_finite() { settings.glass_frost_level.clamp(0.0, 1.0) } else { DEFAULT_FROST_LEVEL };
         settings.dock_radius = if settings.dock_radius.is_finite() { settings.dock_radius.clamp(8.0, 34.0) } else { 22.0 };
         settings.glass_refraction = if settings.glass_refraction.is_finite() { settings.glass_refraction.clamp(0.5, 2.0) } else { 1.0 };
+        settings.minimized_opacity = if settings.minimized_opacity.is_finite() { settings.minimized_opacity.clamp(0.2, 1.0) } else { DEFAULT_MINIMIZED_OPACITY };
         settings.cap_custom_css();
         settings.dock_offset = if settings.dock_offset.is_finite() { settings.dock_offset.clamp(0.0, MAX_DRAG_OFFSET) } else { DEFAULT_DOCK_OFFSET };
         if !matches!(settings.time_format.as_str(), "12h" | "24h") {
@@ -658,7 +667,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_FROST_LEVEL, MAX_CUSTOM_CSS, Settings};
+    use super::{DEFAULT_FROST_LEVEL, DEFAULT_MINIMIZED_OPACITY, MAX_CUSTOM_CSS, Settings};
 
     #[test]
     fn the_start_button_picture_is_only_ever_one_of_our_media_files() {
@@ -705,6 +714,20 @@ mod tests {
         assert_eq!(s.time_format, "24h");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"25h"}"#);
         assert_eq!((s.time_format.as_str(), d.time_format.as_str()), ("auto", "auto"));
+    }
+
+    #[test]
+    fn minimized_apps_fade_by_default_and_the_opacity_is_clamped() {
+        let d = Settings::default();
+        assert_eq!((d.dim_minimized, d.minimized_opacity), (true, DEFAULT_MINIMIZED_OPACITY));
+        let (s, _) = Settings::parse(r#"{"schema":8}"#);
+        assert_eq!((s.dim_minimized, s.minimized_opacity), (true, DEFAULT_MINIMIZED_OPACITY), "a file without the keys keeps the fade");
+        let (s, _) = Settings::parse(r#"{"schema":8,"dimMinimized":false,"minimizedOpacity":0.4}"#);
+        assert_eq!((s.dim_minimized, s.minimized_opacity), (false, 0.4));
+        assert_eq!(Settings::parse(r#"{"schema":8,"minimizedOpacity":0}"#).0.minimized_opacity, 0.2);
+        assert_eq!(Settings::parse(r#"{"schema":8,"minimizedOpacity":5}"#).0.minimized_opacity, 1.0);
+        // The Settings slider snaps to multiples of 0.04: the default is one of them, so it can be picked again.
+        assert_eq!((DEFAULT_MINIMIZED_OPACITY / 0.04).round() * 0.04, DEFAULT_MINIMIZED_OPACITY);
     }
 
     #[test]
