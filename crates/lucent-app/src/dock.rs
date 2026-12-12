@@ -2874,6 +2874,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sideways_drag_lets_go_when_the_widget_is_pulled_off_the_bar() {
+        let mut d = dock(Lang::En);
+        // The default layout is all auto-width; make the first tile a widget that can stand alone.
+        d.widgets.items[0].span = Span::One;
+        d.frame(1.0 / 60.0, &mut Fixed, 1.0);
+        let k = 0;
+        let p = d.target_pill();
+        let at = (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+        d.press = Some(Press { key: Some(Key::Widget(k)), at, button: Button::Left });
+        // Along the bar first, then up and out: the pull takes over from the sideways drag.
+        d.pointer_move((at.0 + 40.0, at.1));
+        assert!(d.wdrag.is_some(), "the sideways drag starts");
+        d.pointer_move((at.0 + 40.0, at.1 - 100.0));
+        assert!(d.pull.is_some(), "dragging up pulls the widget off");
+        d.pointer_move((at.0 + 40.0, at.1 - 400.0));
+        assert!(d.pull.as_ref().is_some_and(|pl| pl.out), "past the rim it leaves the bar");
+        assert!(d.tear_off().is_some(), "the widget floats");
+        assert!(d.wdrag.is_none(), "the sideways drag went with it, it cannot keep the next widget");
+        assert!(!d.holds_pointer(), "nothing holds the bar open");
+    }
+
+    #[test]
     fn the_stone_covers_the_button_without_stretching() {
         for aspect in [1.0, 2.5, 20.0, 30.0] {
             let [u0, v0, u1, v1] = stone_uv(aspect);
