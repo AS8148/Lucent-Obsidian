@@ -55,6 +55,10 @@ static CURRENT_MODE: AtomicI64 = AtomicI64::new(0);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn state_file() -> Option<PathBuf> {
+    Some(crate::storage::db::data_dir().join("taskbar_state.json"))
+}
+
+fn legacy_state_file() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("lucent").join("taskbar_state.json"))
 }
 
@@ -73,11 +77,15 @@ fn clear_persisted() {
     if let Some(path) = state_file() {
         let _ = std::fs::remove_file(path);
     }
+    if let Some(legacy) = legacy_state_file().filter(|p| state_file().as_ref() != Some(p)) {
+        let _ = std::fs::remove_file(legacy);
+    }
 }
 
 fn read_persisted() -> Option<u32> {
-    let path = state_file()?;
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = state_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| legacy_state_file().and_then(|p| std::fs::read_to_string(p).ok()))?;
     serde_json::from_str::<PersistedState>(&text).ok().map(|p| p.original_state)
 }
 

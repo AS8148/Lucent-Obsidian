@@ -128,9 +128,11 @@ fn clear_foreign_blur(hwnd: HWND) {
             let mut accent = [0u32; 4];
             let _ = set(hwnd, &mut Attribute { id: WCA_ACCENT_POLICY, data: accent.as_mut_ptr().cast(), size: std::mem::size_of_val(&accent) });
         }
-        // Refused before Windows 11 22H2, which has no such backdrop.
-        let none = DWMSBT_NONE;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const none).cast(), std::mem::size_of_val(&none) as u32);
+        // Refused before Windows 11 22H2 (build 22621), which has no such backdrop.
+        if lucent_core::win32::os::version().build >= 22621 {
+            let none = DWMSBT_NONE;
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const none).cast(), std::mem::size_of_val(&none) as u32);
+        }
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
         let _ = DwmEnableBlurBehindWindow(hwnd, &DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE, ..Default::default() });
     }

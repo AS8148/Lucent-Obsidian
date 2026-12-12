@@ -1453,7 +1453,7 @@ impl App {
         // extra dock's capture thread sets its own exclusion before its first read.
         overlay::prepare(hwnd, index == 0 && body == Body::Live && !self.snapshot());
 
-        let instance = lucent_render::instance();
+        let instance = self.gpus.first().map(|g| g.instance.clone()).unwrap_or_else(lucent_render::instance);
         let surface = instance.create_surface(window.clone()).map_err(|e| format!("create_surface: {e}"))?;
         // The GPU scanning out this monitor, not the power-saving one: on an APU + discrete card the iGPU cost a
         // cross-adapter copy per present (measured 33 % of its 3D engine while hovering). One device per adapter.
@@ -1468,7 +1468,15 @@ impl App {
                 g
             }
         };
-        if !self.genie_installed && !self.options.cpu_genie {
+        let body = if gpu.is_software && body == Body::Live {
+            Body::Solid
+        } else {
+            body
+        };
+        if gpu.is_software && self.body == Body::Live {
+            self.body = Body::Solid;
+        }
+        if !self.genie_installed && !self.options.cpu_genie && !gpu.is_software {
             self.genie_installed = true;
             genie_gpu::install(&gpu);
         }
@@ -4039,11 +4047,15 @@ fn main() {
     }
     // Own settings / layout / db, apart from the Tauri Lucent's.
     lucent_core::storage::db::set_data_folder("lucent-obsidian");
+    lucent_core::win32::install_exception_handler();
     overlay::start_float_keeper();
-    // Every panic reaches exit.log, also when Lucent (Tauri) owns the taskbar and the crash guards are not armed.
+    // Every panic reaches exit.log & crash.log with a backtrace and restores the taskbar immediately.
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
         lucent_core::win32::exit_log(&format!("lucent-obsidian: panic: {info}"));
+        lucent_core::win32::crash_log(&format!("panic: {info}\n{bt}"));
+        lucent_core::win32::taskbar::restore();
         previous(info);
     }));
     // The guardian copy of this exe (`--lucent-guardian <pid>`) only waits and repairs.
@@ -4071,7 +4083,10 @@ fn main() {
         }
     };
     // A second launch leaves before touching anything.
-    let _ = lucent_render::ERROR_LOG.set(|line| lucent_core::win32::exit_log(line));
+    let _ = lucent_render::ERROR_LOG.set(|line| {
+        lucent_core::win32::exit_log(line);
+        lucent_core::win32::crash_log(line);
+    });
     let Some(instance) = shell::single_instance() else {
         eprintln!("lucent-obsidian: already running");
         return;
