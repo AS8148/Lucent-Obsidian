@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::answer::{self, Answer};
 use super::data::{flag, list, text};
-use super::caret::Caret;
+use super::caret::{self, Caret};
 use super::say::{self, Say};
 use super::ui::{KeyIn, RED, Ui, glyph};
 use super::{Act, Cx, DockWidget, Need, Span, span_width};
@@ -320,13 +320,41 @@ impl DockWidget for Search {
                 let cx0 = ui.at(r, x, 1.5);
                 ui.quad(lucent_render::Quad::new(cx0, cy - font * 0.6, 1.5, font * 1.2, accent));
             }
-        } else {
-            let tw = ui.label(&self.query, font, 400, ui.at(r, x, w), w, cy, Align::Start, text_c);
+            return;
+        }
+        // The tile is the field: the caret sits where the keys put it and the selection shows, as in every other
+        // field. Drawing it pinned to the end of the text made arrows and Ctrl+A look broken.
+        self.caret.sync(&self.query);
+        let full = ui.measure(&self.query, font, 400);
+        let left = if ui.rtl() { r[0] + x + w - full } else { r[0] + x };
+        let text_at = self.query.clone();
+        let off = |ui: &mut Ui, i: usize| -> f32 {
+            if i == 0 {
+                0.0
+            } else {
+                ui.measure(&text_at[..caret::byte(&text_at, i)], font, 400)
+            }
+        };
+        let x_of = |ui: &mut Ui, i: usize| -> f32 {
+            if caret::is_rtl(&text_at) {
+                left + full - off(ui, i)
+            } else {
+                left + off(ui, i)
+            }
+        };
+        let h = (font * 1.3).min(r[3]);
+        let (at, sel) = (self.caret.at, self.caret.selection());
+        ui.clipped([r[0] + x, r[1], w, r[3]], |ui| {
+            if let Some((a, b)) = sel {
+                let (xa, xb) = (x_of(ui, a), x_of(ui, b));
+                ui.quad(lucent_render::Quad::new(xa.min(xb), cy - h / 2.0, (xa - xb).abs(), h, with_alpha(accent, 0.35)).radius(2.0));
+            }
+            ui.text(&text_at, font, 400, left, cy, text_c);
             if ui.open {
-                let cx0 = if ui.rtl() { r[0] + r[2] - x - tw - 2.0 } else { r[0] + x + tw + 1.0 };
+                let cx0 = x_of(ui, at).clamp(r[0] + x, r[0] + x + w - 1.5);
                 ui.quad(lucent_render::Quad::new(cx0, cy - font * 0.6, 1.5, font * 1.2, accent));
             }
-        }
+        });
     }
 
     fn flyout_width(&self, _cx: &Cx) -> Option<f32> {
@@ -348,6 +376,9 @@ impl DockWidget for Search {
                 if q != self.query {
                     self.set_query(ui, q);
                 }
+                // The tile drew this frame with the caret it had before the key: ask for the next frame now, or
+                // the bar shows the previous position until another key arrives (the caret looks one step behind).
+                ui.wake_in(0.0);
                 continue;
             }
             match k {

@@ -86,7 +86,17 @@ pub fn dismiss(id: u32) -> Result<(), String> {
 }
 
 pub fn clear() -> Result<(), String> {
-    with_com(|| UserNotificationListener::Current()?.ClearNotifications())
+    // `ClearNotifications()` fails with 0x80070490 («Element not found») on Windows 11 26300 even with
+    // notification access granted, while `RemoveNotification` on the same listener works: remove them one by one.
+    with_com(|| {
+        let l = UserNotificationListener::Current()?;
+        for n in l.GetNotificationsAsync(NotificationKinds::Toast)?.join()?.into_iter() {
+            if let Ok(id) = n.Id() {
+                let _ = l.RemoveNotification(id);
+            }
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Hidden icons (HiddenTrayButton.tsx) and USB Eject (UsbEjectWidget.tsx).
 //!
-//! Hidden icons: a chevron tile; its card is a grid of compact 28 px tiles of the notification-area apps (lucent-core
+//! Hidden icons: a chevron tile; its card is a grid of compact tiles of the notification-area apps (lucent-core
 //! `tray_icons`, never the Windows tray itself). Click = Open, right click = Lucent's own Open / Settings / Quit menu,
 //! hover = the app's name. Icons kept on the bar (`tray_pinned`) sit before the chevron and answer like on Windows'
 //! taskbar: click, double click, the app's own right-click menu. An icon is what the app shows now (`tray:icon:<exe>`). Plugged USB drives are listed under the grid. Icons are PNG data URLs, decoded into the
@@ -27,8 +27,25 @@ pub fn make(id: &str) -> Option<Box<dyn DockWidget>> {
 }
 
 const COLUMNS: usize = 5;
-const CELL: f32 = 28.0;
-const GAP: f32 = 10.0;
+
+/// The card follows the bar instead of a fixed 28 / 10 px: at the medium preset (icon 30) a cell is
+/// 28 px with a 7.5 px gap, and a bar dragged down to 30 px gives 20 px cells with a 4.7 px gap.
+fn cell(size: &Size) -> f32 {
+    (size.icon * 0.933).clamp(20.0, 44.0)
+}
+
+fn gap(size: &Size) -> f32 {
+    (size.icon * 0.25).clamp(4.0, 10.0)
+}
+
+/// Paddings and row heights of the card, as a multiplier on the medium preset (icon 30).
+fn unit(size: &Size) -> f32 {
+    (size.icon / 30.0).clamp(0.72, 1.4)
+}
+
+fn grid_w(size: &Size) -> f32 {
+    COLUMNS as f32 * cell(size) + (COLUMNS as f32 - 1.0) * gap(size)
+}
 
 /// The tile's width: the icon size + 10 px (`calc(var(--lb-icon) + 10px)`), the USB pill the same.
 fn chevron_width(size: &Size) -> f32 {
@@ -180,8 +197,9 @@ impl DockWidget for Tray {
         ui.glyph(glyph::UP, 13.0, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0 - 1.0, muted);
     }
 
-    fn flyout_width(&self, _cx: &Cx) -> Option<f32> {
-        Some(COLUMNS as f32 * CELL + (COLUMNS as f32 - 1.0) * GAP + 2.0 * 16.0 + 24.0)
+    fn flyout_width(&self, cx: &Cx) -> Option<f32> {
+        let u = unit(&cx.size);
+        Some(grid_w(&cx.size) + 2.0 * 16.0 * u + 24.0 * u)
     }
 
     fn opened(&mut self, _acts: &mut Vec<Act>) {
@@ -198,24 +216,25 @@ impl DockWidget for Tray {
         let icons: Vec<&Value> =
             tray.as_array().into_iter().flatten().filter(|i| !flag(i, "isSelf") && !quitting.iter().any(|(q, _)| q == text(i, "id"))).collect();
         let mut y = r[1];
+        let (cell, gap, u) = (cell(&cx.size), gap(&cx.size), unit(&cx.size));
         if icons.is_empty() {
-            ui.label(cx.t(if tray.is_null() { "tray.loading" } else { "tray.none" }), cx.size.small, 400, r[0], r[2], y + 10.0, Align::Center, muted_c);
-            y += 24.0;
+            ui.label(cx.t(if tray.is_null() { "tray.loading" } else { "tray.none" }), cx.size.small, 400, r[0], r[2], y + 10.0 * u, Align::Center, muted_c);
+            y += 24.0 * u;
         }
-        let grid_w = COLUMNS as f32 * CELL + (COLUMNS as f32 - 1.0) * GAP;
+        let grid_w = COLUMNS as f32 * cell + (COLUMNS as f32 - 1.0) * gap;
         let gx = r[0] + (r[2] - grid_w) / 2.0;
         let mut tip: Option<([f32; 4], String)> = None;
         for (i, icon) in icons.iter().enumerate() {
             let (col, row) = (i % COLUMNS, i / COLUMNS);
             // Reading order: the first icon at the reading start.
             let col = if cx.rtl { COLUMNS - 1 - col } else { col };
-            let b = [gx + col as f32 * (CELL + GAP), y + row as f32 * (CELL + GAP), CELL, CELL];
+            let b = [gx + col as f32 * (cell + gap), y + row as f32 * (cell + gap), cell, cell];
             let id = text(icon, "id").to_string();
             let hovered = ui.hovered(b);
             if hovered || self.menu.as_deref() == Some(&id) {
-                ui.quad(Quad::new(b[0] - 3.0, b[1] - 3.0, b[2] + 6.0, b[3] + 6.0, hover_c).radius(8.0));
+                ui.quad(Quad::new(b[0] - 3.0 * u, b[1] - 3.0 * u, b[2] + 6.0 * u, b[3] + 6.0 * u, hover_c).radius(8.0 * u));
             }
-            let inner = [b[0] + 3.0, b[1] + 3.0, CELL - 6.0, CELL - 6.0];
+            let inner = [b[0] + 3.0 * u, b[1] + 3.0 * u, cell - 6.0 * u, cell - 6.0 * u];
             draw_icon(ui, icon, inner);
             if hovered {
                 tip = Some((b, text(icon, "name").to_string()));
@@ -229,29 +248,30 @@ impl DockWidget for Tray {
             }
         }
         if !icons.is_empty() {
-            y += icons.len().div_ceil(COLUMNS) as f32 * (CELL + GAP) - GAP;
+            y += icons.len().div_ceil(COLUMNS) as f32 * (cell + gap) - gap;
         }
         // The app's own menu (Open · Settings · Quit), under the grid.
+        let row_h = 30.0 * u;
         if let Some(id) = self.menu.clone() {
             if let Some(icon) = icons.iter().find(|i| text(i, "id") == id) {
-                y += 10.0;
+                y += 10.0 * u;
                 ui.hairline(r[0], y, r[2]);
-                y += 6.0;
-                ui.label(text(icon, "name"), cx.size.small, 600, r[0] + 4.0, r[2] - 8.0, y + 10.0, Align::Start, text_c);
-                y += 22.0;
+                y += 6.0 * u;
+                ui.label(text(icon, "name"), cx.size.small, 600, r[0] + 4.0 * u, r[2] - 8.0 * u, y + 10.0 * u, Align::Start, text_c);
+                y += 22.0 * u;
                 let pin = pin_name(icon);
                 let on = cx.settings.tray_pinned.contains(&pin);
-                let b = [r[0], y, r[2], 30.0];
+                let b = [r[0], y, r[2], row_h];
                 if ui.row(b) {
                     ui.act(Act::TrayPin(pin, !on));
                     self.menu = None;
                 }
-                ui.glyph(if on { glyph::UNPIN } else { glyph::PIN }, 13.0, ui.at(b, 10.0, 14.0) + 7.0, y + 15.0, with_alpha(text_c, 0.8));
-                ui.label(cx.t(if on { "tray.unpin" } else { "tray.pin" }), cx.size.small, 500, ui.at(b, 32.0, b[2] - 40.0), b[2] - 40.0, y + 15.0, Align::Start, text_c);
-                y += 30.0;
+                ui.glyph(if on { glyph::UNPIN } else { glyph::PIN }, 13.0 * u, ui.at(b, 10.0 * u, 14.0 * u) + 7.0 * u, y + row_h / 2.0, with_alpha(text_c, 0.8));
+                ui.label(cx.t(if on { "tray.unpin" } else { "tray.pin" }), cx.size.small, 500, ui.at(b, 32.0 * u, b[2] - 40.0 * u), b[2] - 40.0 * u, y + row_h / 2.0, Align::Start, text_c);
+                y += row_h;
                 let own = flag(icon, "hasMenu").then_some((Action::Menu, "tray.appMenu", glyph::LIST, false));
                 for (action, key, g, danger) in own.into_iter().chain([(Action::Open, "tray.open", glyph::OPEN, false), (Action::Settings, "tray.settings", glyph::SETTINGS, false), (Action::Quit, "tray.quit", glyph::POWER, true)]) {
-                    let b = [r[0], y, r[2], 30.0];
+                    let b = [r[0], y, r[2], row_h];
                     let c = if danger { RED } else { text_c };
                     if ui.row(b) {
                         ui.act(Act::Tray(id.clone(), action));
@@ -263,9 +283,9 @@ impl DockWidget for Tray {
                             ui.close_flyout = true;
                         }
                     }
-                    ui.glyph(g, 13.0, ui.at(b, 10.0, 14.0) + 7.0, y + 15.0, with_alpha(c, 0.8));
-                    ui.label(cx.t(key), cx.size.small, 500, ui.at(b, 32.0, b[2] - 40.0), b[2] - 40.0, y + 15.0, Align::Start, c);
-                    y += 30.0;
+                    ui.glyph(g, 13.0 * u, ui.at(b, 10.0 * u, 14.0 * u) + 7.0 * u, y + row_h / 2.0, with_alpha(c, 0.8));
+                    ui.label(cx.t(key), cx.size.small, 500, ui.at(b, 32.0 * u, b[2] - 40.0 * u), b[2] - 40.0 * u, y + row_h / 2.0, Align::Start, c);
+                    y += row_h;
                 }
             } else {
                 self.menu = None;
@@ -273,9 +293,9 @@ impl DockWidget for Tray {
         }
         let usb = drives(cx);
         if !usb.is_empty() {
-            y += 12.0;
-            ui.label(cx.t("widget.usb.name"), 11.0, 600, r[0], r[2], y + 6.0, Align::Start, muted_c);
-            y += 16.0;
+            y += 12.0 * u;
+            ui.label(cx.t("widget.usb.name"), 11.0, 600, r[0], r[2], y + 6.0 * u, Align::Start, muted_c);
+            y += 16.0 * u;
             y += drive_rows(ui, r, y, &usb);
             y += eject_status(ui, r, y);
         }
@@ -356,5 +376,27 @@ impl DockWidget for Usb {
 
     fn needs(&self, _open: bool) -> Vec<Need> {
         vec![Need::Usb]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::size;
+
+    #[test]
+    fn the_card_follows_the_bar_instead_of_fixed_pixels() {
+        let medium = size("medium");
+        assert!((cell(&medium) - 28.0).abs() < 0.5, "medium keeps the 28 px cell: {}", cell(&medium));
+        assert!((gap(&medium) - 7.5).abs() < 0.2, "medium gap: {}", gap(&medium));
+
+        let short = size("30");
+        assert!(cell(&short) < cell(&medium), "a shorter bar gives smaller cells");
+        assert!((cell(&short) - 20.0).abs() < 0.01, "a 30 px bar sits on the 20 px floor: {}", cell(&short));
+        assert!(grid_w(&short) < grid_w(&medium) - 40.0, "the whole card narrows: {} vs {}", grid_w(&short), grid_w(&medium));
+
+        let tall = size("large");
+        assert!(cell(&tall) > cell(&medium), "a taller bar gives bigger cells");
+        assert!(unit(&tall) > 1.0 && unit(&short) < 1.0, "paddings follow the bar too");
     }
 }
