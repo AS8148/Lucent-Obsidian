@@ -83,8 +83,25 @@ impl Caret {
             KeyIn::SelEnd => self.go(n, true),
             KeyIn::WordLeft | KeyIn::WordRight | KeyIn::SelWordLeft | KeyIn::SelWordRight => {
                 let to_back = matches!(k, KeyIn::WordLeft | KeyIn::SelWordLeft) != rtl;
-                let to = if to_back { word_back(text, self.at) } else { word_forward(text, self.at) };
-                self.go(to, matches!(k, KeyIn::SelWordLeft | KeyIn::SelWordRight));
+                let selecting = matches!(k, KeyIn::SelWordLeft | KeyIn::SelWordRight);
+                let to = match self.selection().filter(|_| !selecting) {
+                    // Without Shift the jump collapses a selection to the edge it points at, as a plain arrow does.
+                    Some((a, b)) => {
+                        if to_back {
+                            a
+                        } else {
+                            b
+                        }
+                    }
+                    None => {
+                        if to_back {
+                            word_back(text, self.at)
+                        } else {
+                            word_forward(text, self.at)
+                        }
+                    }
+                };
+                self.go(to, selecting);
             }
             KeyIn::DeleteWordBack | KeyIn::DeleteWordForward => {
                 if self.selection().is_none() {
@@ -273,6 +290,25 @@ mod tests {
         // An arrow collapses the selection to its side.
         let (_, c) = run("hello", &[KeyIn::SelectAll, KeyIn::Left]);
         assert_eq!((c.at, c.selection()), (0, None));
+        // So does Ctrl+arrow: it collapses to the selection's edge instead of jumping from the caret's end.
+        let sel_2_to_8 = [
+            KeyIn::Home,
+            KeyIn::Right,
+            KeyIn::Right,
+            KeyIn::SelRight,
+            KeyIn::SelRight,
+            KeyIn::SelRight,
+            KeyIn::SelRight,
+            KeyIn::SelRight,
+            KeyIn::SelRight,
+        ];
+        let (_, c) = run("open file now", &[sel_2_to_8.as_slice(), &[KeyIn::WordLeft]].concat());
+        assert_eq!((c.at, c.selection()), (2, None));
+        let (_, c) = run("open file now", &[sel_2_to_8.as_slice(), &[KeyIn::WordRight]].concat());
+        assert_eq!((c.at, c.selection()), (8, None));
+        // Shift keeps the selection and grows it by a word.
+        let (_, c) = run("open file now", &[KeyIn::Home, KeyIn::Right, KeyIn::Right, KeyIn::SelWordRight]);
+        assert_eq!((c.at, c.selection()), (4, Some((2, 4))));
     }
 
     #[test]
