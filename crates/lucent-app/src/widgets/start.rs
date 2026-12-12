@@ -29,7 +29,11 @@ pub fn make() -> Box<dyn DockWidget> {
 const WIDTH: f32 = 600.0;
 const COLS: usize = 6;
 const ROWS: usize = 3;
+/// The open folder's card: three columns, like Windows.
+const CARD_COLS: usize = 3;
 const CELL_H: f32 = 86.0;
+/// How long the cursor must rest on a tile's edge before the grid makes room for the dragged item.
+const SHIFT_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
 /// A typed command's row: two of them take one line of the grid.
 const CMD_H: f32 = 40.0;
 /// App icon in a grid cell, and the cell's hover tile radius.
@@ -109,6 +113,8 @@ struct Drag {
     live: bool,
     /// Where it would land among the other items (the grid shows it there), and the app or folder it would join.
     ins: Option<usize>,
+    /// A wanted `ins` and when it was first wanted: the grid only makes room after the cursor has rested.
+    ins_at: Option<(usize, Instant)>,
     merge: Option<Item>,
 }
 
@@ -166,13 +172,21 @@ fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 /// Moves `app` out of folder `from` (if any) and into folder `to`, or into a new folder with `onto`.
 /// The source folder is dropped once empty. Returns the folders afterwards.
 fn regroup(mut groups: Vec<Group>, app: &App, from: Option<usize>, to: Option<usize>, onto: Option<&App>, new_name: &str) -> Vec<Group> {
+    // The destination is remembered by id: taking the source folder away shifts the indices.
+    let to_id = to.and_then(|t| groups.get(t)).map(|g| g.id);
     if let Some(f) = from.filter(|&f| f < groups.len()) {
         groups[f].apps.retain(|a| !a.target.eq_ignore_ascii_case(&app.target));
+        // Windows dissolves a folder that has no icon left in it.
+        if groups[f].apps.is_empty() {
+            groups.remove(f);
+        }
     }
-    match (to, onto) {
-        (Some(t), _) if t < groups.len() => {
-            if !groups[t].apps.iter().any(|a| a.target.eq_ignore_ascii_case(&app.target)) {
-                groups[t].apps.push(app.clone());
+    match (to_id, onto) {
+        (Some(id), _) => {
+            if let Some(t) = groups.iter_mut().find(|g| g.id == id) {
+                if !t.apps.iter().any(|a| a.target.eq_ignore_ascii_case(&app.target)) {
+                    t.apps.push(app.clone());
+                }
             }
         }
         (_, Some(o)) if !o.target.eq_ignore_ascii_case(&app.target) => {
@@ -180,9 +194,6 @@ fn regroup(mut groups: Vec<Group>, app: &App, from: Option<usize>, to: Option<us
             groups.push(Group { name: new_name.into(), apps: vec![o.clone(), app.clone()], id });
         }
         _ => {}
-    }
-    if let Some(f) = from.filter(|&f| f < groups.len() && groups[f].apps.is_empty()) {
-        groups.remove(f);
     }
     groups
 }
@@ -383,9 +394,16 @@ impl StartMenu {
         let text = serde_json::to_string(&groups).unwrap_or_else(|_| "[]".into());
         ui.act(Act::NoteSave(NOTE.into(), text.clone()));
         self.raw = Some(text);
+        // The open folder is followed by its id: taking a folder away shifts every index under it.
+        let open = self.fold.and_then(|f| self.groups.get(f)).map(|g| g.id);
         self.groups = groups;
-        if self.fold.is_some_and(|f| f >= self.groups.len()) {
-            self.fold = None;
+        self.fold = match (self.fold, open) {
+            (Some(_), Some(id)) => self.groups.iter().position(|g| g.id == id),
+            (f, _) => f.filter(|&f| f < self.groups.len()),
+        };
+        // Its folder is gone (emptied, deleted): nothing left to show.
+        if self.fold.is_none() {
+            self.fold_open = false;
             self.fold_t = 0.0;
         }
     }
@@ -742,7 +760,7 @@ impl StartMenu {
                     Item::App(a, f) => (Some(a.clone()), *f),
                     Item::Folder(_) => (None, None),
                 };
-                self.drag = Some(Drag { item: item.clone(), app, from, live: false, ins: None, merge: None });
+                self.drag = Some(Drag { item: item.clone(), app, from, live: false, ins: None, ins_at: None, merge: None });
             }
         }
         let is_source = |d: &Option<Drag>, a: &App| d.as_ref().is_some_and(|d| d.live && d.app.as_ref().is_some_and(|x| x.target == a.target));
@@ -791,7 +809,8 @@ impl StartMenu {
 
     /// Starts a drag once the press moved 6 px, draws the dragged icon under the cursor, and on release drops it:
     /// onto a folder (moves it in), onto another app (a new folder with both), elsewhere out of its folder.
-    fn drag_step(&mut self, ui: &mut Ui, shown: &[Item]) {
+    /// `card` is the open folder's rect: a release outside it takes the app out of that folder.
+    fn drag_step(&mut self, ui: &mut Ui, shown: &[Item], card: Option<[f32; 4]>) {
         let Some(d) = self.drag.clone() else { return };
         let (cx_, cy_) = ui.input.cursor;
         if !d.live {
@@ -829,7 +848,13 @@ impl StartMenu {
             }
             return;
         };
-        match d.merge {
+        // The card sits on the folder's own cell, so « just outside it » still hovers that cell: dropping there
+        // must not count as putting the app back where it came from, or pulling an app out does nothing.
+        let merge = match &d.merge {
+            Some(Item::Folder(j)) if d.from == Some(*j) => None,
+            other => other.clone(),
+        };
+        match merge {
             Some(Item::Folder(j)) => {
                 let g = regroup(self.groups.clone(), &app, d.from, Some(j), None, name);
                 self.save(ui, g);
@@ -838,10 +863,19 @@ impl StartMenu {
                 // The new folder takes the place of the app it was dropped on.
                 let at = key(&Item::App(o.clone(), None), &self.groups);
                 let g = regroup(self.groups.clone(), &app, d.from, None, Some(&o), name);
-                let fkey = format!("folder:{}", g.last().map_or(0, |x| x.id));
+                // regroup gives the fresh folder the highest id: that is the one to name.
+                let fresh = g.iter().map(|x| x.id).max().unwrap_or(0);
+                let fkey = format!("folder:{fresh}");
                 self.save(ui, g);
                 let keys: Vec<String> = shown.iter().map(|it| key(it, &self.groups)).map(|k| if k == at { fkey.clone() } else { k }).collect();
                 self.save_order(ui, new_order(&keys, &self.order));
+                // Windows opens the name field on a folder it just made: type the name, Enter keeps it,
+                // Esc leaves « Folder ». No trip through the right-click menu.
+                if let Some(j) = self.groups.iter().position(|x| x.id == fresh) {
+                    self.open_folder(ui, j, [cx_ - 24.0, cy_ - 24.0, 48.0, 48.0]);
+                    self.name_caret = Caret::default();
+                    self.renaming = Some(String::new());
+                }
             }
             _ if d.ins.is_some() => {
                 // Out of its folder (if it was in one) and into its new place.
@@ -855,7 +889,8 @@ impl StartMenu {
                 }).collect();
                 self.save_order(ui, new_order(&keys, &self.order));
             }
-            _ if d.from.is_some() && !self.fold_open => {
+            _ if d.from.is_some() && !card.is_some_and(|c| inside(c, (cx_, cy_))) => {
+                // Released outside the folder it was in: it goes back to the grid.
                 let g = regroup(self.groups.clone(), &app, d.from, None, None, name);
                 self.save(ui, g);
             }
@@ -938,13 +973,34 @@ impl StartMenu {
         y + 40.0 + line
     }
 
-    /// The open folder: a panel grown from its cell over the grid area, with its apps.
+    /// The rect the open folder's card occupies: the grid skips the cells it covers (labels draw over quads,
+    /// so a cell under the card would bleed through it).
+    fn folder_card(&self, area: [f32; 4]) -> Option<[f32; 4]> {
+        let g = self.groups.get(self.fold?)?;
+        let n = g.apps.len();
+        let cols = n.clamp(1, CARD_COLS);
+        let rows = n.saturating_sub(1) / CARD_COLS + 1;
+        let cell = ((area[2] - 24.0) / COLS as f32).min(96.0);
+        let w = (cols as f32 * cell + 24.0).min(area[2]);
+        let h = (38.0 + rows as f32 * CELL_H + 12.0).min(area[3]);
+        // Anchored on the cell it grew from, but never past the edge of the grid.
+        let x = self.fold_from[0].min(area[0] + area[2] - w).max(area[0]);
+        let y0 = self.fold_from[1].min(area[1] + area[3] - h).max(area[1]);
+        Some([x, y0, w, h])
+    }
+
+    /// The open folder: a card the size of its contents, grown from its cell (Windows' own folder popup, not
+    /// a panel over the whole grid — so there is still room around it to drag an app back out).
     fn folder_panel(&mut self, ui: &mut Ui, area: [f32; 4], t: f32) -> Option<[f32; 4]> {
         let fi = self.fold?;
         let g = self.groups.get(fi)?.clone();
         let cx = ui.cx;
+        let n = g.apps.len();
+        let cols = n.clamp(1, CARD_COLS);
+        let rows = n.saturating_sub(1) / CARD_COLS + 1;
+        let card = self.folder_card(area)?;
         let e = if self.fold_open { ease_out_back(t) } else { t * t * (3.0 - 2.0 * t) };
-        let p = lerp4(self.fold_from, area, e);
+        let p = lerp4(self.fold_from, card, e);
         let radius = CELL_RADIUS + (20.0 - CELL_RADIUS) * e.clamp(0.0, 1.0);
         let saved = ui.alpha;
         ui.alpha = saved * t.clamp(0.0, 1.0).sqrt();
@@ -955,8 +1011,8 @@ impl StartMenu {
         let enabled = ui.enabled;
         ui.enabled = enabled && t > 0.9 && self.fold_open;
         let rise = (1.0 - c) * 10.0;
-        let cy = area[1] + 18.0 + rise;
-        let inner = [area[0] + 12.0, area[1], area[2] - 24.0, area[3]];
+        let cy = p[1] + 18.0 + rise;
+        let inner = [p[0] + 12.0, p[1], p[2] - 24.0, p[3]];
         // The name: click it to rename (a field with a caret), Enter or a click elsewhere keeps it.
         let nw = inner[2] / 2.0;
         let name_r = [ui.at(inner, 0.0, nw), cy - crate::widgets::ls(14.0), nw, 28.0];
@@ -975,10 +1031,10 @@ impl StartMenu {
         }
         let close = [ui.at(inner, inner[2] - 24.0, 24.0), cy - crate::widgets::ls(12.0), 24.0, 24.0];
         let mut closing = ui.icon_button(close, glyph::CLOSE, 10.0, cx.theme.muted, None);
-        let cw = inner[2] / COLS as f32;
-        let top = area[1] + 38.0 + rise;
-        let rects: Vec<[f32; 4]> = (0..g.apps.len().min(COLS * 2))
-            .map(|k| [ui.at(inner, (k % COLS) as f32 * cw, cw), top + (k / COLS) as f32 * CELL_H, cw - 4.0, CELL_H - 4.0])
+        let cw = inner[2] / cols as f32;
+        let top = p[1] + 38.0 + rise;
+        let rects: Vec<[f32; 4]> = (0..n.min(cols * rows))
+            .map(|k| [ui.at(inner, (k % cols) as f32 * cw, cw), top + (k / cols) as f32 * CELL_H, cw - 4.0, CELL_H - 4.0])
             .collect();
         let dragging = self.drag.as_ref().is_some_and(|d| d.live);
         let target = if dragging { None } else { rects.iter().copied().find(|b| ui.hovered(*b)) };
@@ -990,11 +1046,11 @@ impl StartMenu {
         }
         if g.apps.is_empty() {
             let msg = super::folder::s(cx.lang, "Glissez des apps sur ce dossier", "Drag apps onto this folder");
-            ui.label(msg, 12.0, 400, inner[0], inner[2], area[1] + area[3] / 2.0, Align::Center, cx.theme.muted);
+            ui.label(msg, 12.0, 400, inner[0], inner[2], p[1] + p[3] / 2.0, Align::Center, cx.theme.muted);
         }
-        // A click on an empty spot of the panel ends a rename, or else closes the folder.
+        // A click on an empty spot of the card ends a rename, or else closes the folder.
         let on_app = rects.iter().any(|b| inside(*b, ui.input.cursor));
-        if ui.clicked(area) && !on_app && !inside(name_r, ui.input.cursor) && !inside(close, ui.input.cursor) {
+        if ui.clicked(p) && !on_app && !inside(name_r, ui.input.cursor) && !inside(close, ui.input.cursor) {
             if self.renaming.is_some() {
                 self.finish_rename(ui, true);
             } else {
@@ -1392,14 +1448,31 @@ impl DockWidget for StartMenu {
                     d.merge = None;
                     if !is_self {
                         if centre && d.app.is_some() {
+                            // A tile under the middle of the cursor is the join target, straight away.
                             d.merge = Some(it.clone());
+                            d.ins_at = None;
                         } else if let Some(j) = base.iter().position(|x| key(x, &groups) == key(&it, &groups)) {
                             let after = (c.0 > b[0] + b[2] / 2.0) != ui.cx.rtl;
-                            d.ins = Some(if after { j + 1 } else { j });
+                            let want = if after { j + 1 } else { j };
+                            // The tiles only make room once the cursor has rested on this edge: crossing the grid
+                            // to reach a tile must not shuffle that tile away from under the cursor.
+                            let rested = d.ins_at.is_some_and(|(w, at)| w == want && at.elapsed() >= SHIFT_DELAY);
+                            if d.ins == Some(want) {
+                                d.ins_at = None;
+                            } else if rested {
+                                d.ins = Some(want);
+                                d.ins_at = None;
+                            } else {
+                                if d.ins_at.map(|(w, _)| w) != Some(want) {
+                                    d.ins_at = Some((want, Instant::now()));
+                                }
+                                ui.wake_in(SHIFT_DELAY.as_secs_f32());
+                            }
                         }
                     }
                 } else if let Some(d) = self.drag.as_mut() {
                     d.merge = None;
+                    d.ins_at = None;
                 }
                 shown = shown_of(&self.drag);
             }
@@ -1424,11 +1497,12 @@ impl DockWidget for StartMenu {
             self.pos.retain(|k, _| shown.iter().any(|it| key(it, &groups) == *k));
             let grid = shown.clone();
             let merge_rect = self.drag.as_ref().and_then(|d| d.merge.as_ref()).and_then(|m| grid.iter().position(|it| it == m)).map(|k| rects[k]);
-            // The grid fades out under an opening folder (labels draw over quads, so it is not drawn once open).
-            if t < 0.999 {
+            // The grid stays drawn under an open folder (Windows keeps the rest of Start visible). Only the cells
+            // the card lies on are skipped: labels draw over quads, so they would bleed through the card.
+            {
                 let saved = ui.alpha;
                 let enabled = ui.enabled;
-                ui.alpha = saved * (1.0 - t);
+                let card = self.folder_card([r[0], y, r[2], area]);
                 ui.enabled = enabled && t == 0.0;
                 let target = if live {
                     merge_rect
@@ -1438,9 +1512,13 @@ impl DockWidget for StartMenu {
                 let mut glow = std::mem::take(&mut self.glow);
                 glow.draw(ui, target);
                 self.glow = glow;
+                let covered = |b: [f32; 4]| card.is_some_and(|c| c[0] < b[0] + b[2] && b[0] < c[0] + c[2] && c[1] < b[1] + b[3] && b[1] < c[1] + c[3]);
                 for (item, b) in grid.iter().zip(&rects) {
                     // The dragged item's own slot stays empty: it rides under the cursor.
                     if live && Some(key(item, &groups)) == dkey {
+                        continue;
+                    }
+                    if covered(*b) {
                         continue;
                     }
                     self.cell(ui, item, *b);
@@ -1453,7 +1531,7 @@ impl DockWidget for StartMenu {
             if live && self.fold_open && panel.is_some_and(|p| !inside(p, ui.input.cursor)) {
                 self.close_folder(ui);
             }
-            self.drag_step(ui, &shown);
+            self.drag_step(ui, &shown, panel);
             y += area;
         }
         y += 14.0;
@@ -1519,8 +1597,18 @@ mod tests {
         assert_eq!(g, [Group { name: "F".into(), apps: vec![a("a"), a("b")], id: 1 }]);
         let g = regroup(g, &a("c"), None, Some(0), None, "F");
         assert_eq!(g[0].apps.len(), 3);
+        // Down to two: the folder stays.
         let g = regroup(g, &a("c"), Some(0), None, None, "F");
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].apps.len(), 2);
+        // Down to one: still a folder, with its one app.
         let g = regroup(g, &a("b"), Some(0), None, None, "F");
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].apps, [a("a")]);
+        // No icon left: the folder dissolves on its own.
+        let g = regroup(g, &a("a"), Some(0), None, None, "F");
+        assert!(g.is_empty());
+        // Nothing left to take out of.
         let g = regroup(g, &a("a"), Some(0), None, None, "F");
         assert!(g.is_empty());
     }
