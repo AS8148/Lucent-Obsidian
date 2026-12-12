@@ -475,6 +475,13 @@ impl<'a> Ui<'a> {
         }
     }
 
+    pub fn native_png_icon(&mut self, key: &str, r: [f32; 4]) -> bool {
+        let Some(edge) = crate::ui::icons::png_max_edge(key) else { return false };
+        let rect = crate::ui::icons::native_icon_rect(r, edge, self.p.s);
+        self.app_icon(key, rect);
+        true
+    }
+
     /// The icon layer `key` in `r` if it is loaded (asked of the loader either way). False: draw a stand-in.
     pub fn loaded_icon(&mut self, key: &str, r: [f32; 4]) -> bool {
         self.icons.push(key.to_string());

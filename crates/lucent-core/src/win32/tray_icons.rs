@@ -508,7 +508,7 @@ fn window_icon_of(pids: &HashSet<u32>) -> Option<String> {
     windows_of(pids)
         .into_iter()
         .filter(|w| w.main_like)
-        .find_map(|w| apps_enum::icon_data_url(&format!("hwnd:{}", w.hwnd.0 as isize)))
+        .find_map(|w| apps_enum::tray_icon_data_url(&format!("hwnd:{}", w.hwnd.0 as isize)))
 }
 
 pub fn list() -> Vec<TrayIcon> {
@@ -536,7 +536,7 @@ pub fn list() -> Vec<TrayIcon> {
             .unwrap_or_else(|| candidates_for(&e.exe, &e.tooltip).into_iter().next().unwrap_or_default());
         let icon_png = tray_host::icon_of(&lower).or_else(|| {
             icon_order(has_own_icon(&lower)).iter().find_map(|source| match source {
-                IconSource::Exe => apps_enum::icon_data_url(&e.exe),
+                IconSource::Exe => apps_enum::tray_icon_data_url(&e.exe),
                 IconSource::Window => window_icon_of(&pids(&lower)),
                 IconSource::Snapshot => e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))),
             })

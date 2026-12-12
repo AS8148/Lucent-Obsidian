@@ -776,20 +776,21 @@ struct DibCanvas {
     bitmap: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
-    size: i32,
+    len: usize,
 }
 
 impl DibCanvas {
-    unsafe fn new(size: i32) -> Option<DibCanvas> {
+    unsafe fn new(width: i32, height: i32) -> Option<DibCanvas> {
         unsafe {
+            let len = (width * height * 4) as usize;
             let screen = GetDC(None);
             let dc = CreateCompatibleDC(Some(screen));
             ReleaseDC(None, screen);
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size,
-                    biHeight: -size,
+                    biWidth: width,
+                    biHeight: -height,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -806,13 +807,13 @@ impl DibCanvas {
                 }
             };
             let old = SelectObject(dc, bitmap.into());
-            std::ptr::write_bytes(bits as *mut u8, 0, (size * size * 4) as usize);
-            Some(DibCanvas { dc, bitmap, old, bits: bits as *mut u8, size })
+            std::ptr::write_bytes(bits as *mut u8, 0, len);
+            Some(DibCanvas { dc, bitmap, old, bits: bits as *mut u8, len })
         }
     }
 
     fn pixels(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.bits, (self.size * self.size * 4) as usize) }
+        unsafe { std::slice::from_raw_parts(self.bits, self.len) }
     }
 }
 
@@ -826,46 +827,54 @@ impl Drop for DibCanvas {
     }
 }
 
-/// Native icon size from GetIconInfo (falls back to 32).
-fn icon_size(icon: HICON) -> i32 {
+/// Raster size before Windows draws the icon into a requested box.
+fn icon_dimensions(icon: HICON) -> Option<(i32, i32)> {
     unsafe {
         let mut info = ICONINFO::default();
-        if GetIconInfo(icon, &mut info).is_err() {
-            return 32;
-        }
-        let source = if !info.hbmColor.is_invalid() { info.hbmColor } else { info.hbmMask };
+        GetIconInfo(icon, &mut info).ok()?;
+        let monochrome = info.hbmColor.is_invalid();
+        let source = if monochrome { info.hbmMask } else { info.hbmColor };
         let mut bm = BITMAP::default();
         let got = GetObjectW(source.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
-        let mut size = if got > 0 { bm.bmWidth } else { 32 };
-        if info.hbmColor.is_invalid() {
-            // Monochrome icon: mask holds AND + XOR halves stacked vertically.
-            size = bm.bmWidth;
-        }
-        if !info.hbmColor.is_invalid() {
+        if !monochrome {
             let _ = DeleteObject(info.hbmColor.into());
         }
         if !info.hbmMask.is_invalid() {
             let _ = DeleteObject(info.hbmMask.into());
         }
-        size.clamp(16, 256)
+        // A monochrome bitmap holds the AND and XOR masks stacked vertically.
+        let height = bm.bmHeight.checked_abs()? / if monochrome { 2 } else { 1 };
+        (got > 0 && bm.bmWidth > 0 && height > 0).then_some((bm.bmWidth, height))
     }
 }
 
+fn hicon_to_png(icon: HICON) -> Option<Vec<u8>> {
+    let size = icon_dimensions(icon).map_or(32, |(width, _)| width.clamp(32, 64));
+    draw_icon_png(icon, size, size)
+}
+
+/// Keep the tray bitmap at its supplied dimensions, downsampling exceptionally large icons only.
+pub fn native_icon_png(icon: HICON) -> Option<Vec<u8>> {
+    let (width, height) = icon_dimensions(icon)?;
+    let largest = width.max(height).max(256) as i64;
+    let fit = |edge: i32| (i64::from(edge) * 256 / largest).max(1) as i32;
+    draw_icon_png(icon, fit(width), fit(height))
+}
+
 /// Render an HICON into straight-alpha RGBA and encode as PNG.
-pub fn hicon_to_png(icon: HICON) -> Option<Vec<u8>> {
-    let size = icon_size(icon).min(64).max(32);
+fn draw_icon_png(icon: HICON, width: i32, height: i32) -> Option<Vec<u8>> {
     unsafe {
-        let color = DibCanvas::new(size)?;
-        DrawIconEx(color.dc, 0, 0, icon, size, size, 0, None, DI_NORMAL).ok()?;
-        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        let color = DibCanvas::new(width, height)?;
+        DrawIconEx(color.dc, 0, 0, icon, width, height, 0, None, DI_NORMAL).ok()?;
         let px = color.pixels();
+        let mut rgba = Vec::with_capacity(px.len());
         let has_alpha = px.chunks_exact(4).any(|p| p[3] != 0);
 
         let mask_pixels = if has_alpha {
             None
         } else {
-            let mask = DibCanvas::new(size)?;
-            DrawIconEx(mask.dc, 0, 0, icon, size, size, 0, None, DI_MASK).ok()?;
+            let mask = DibCanvas::new(width, height)?;
+            DrawIconEx(mask.dc, 0, 0, icon, width, height, 0, None, DI_MASK).ok()?;
             Some(mask.pixels().to_vec())
         };
 
@@ -885,7 +894,7 @@ pub fn hicon_to_png(icon: HICON) -> Option<Vec<u8>> {
             }
         }
 
-        let img = image::RgbaImage::from_raw(size as u32, size as u32, rgba)?;
+        let img = image::RgbaImage::from_raw(width as u32, height as u32, rgba)?;
         let mut png = Vec::new();
         img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
         Some(png)
@@ -1066,6 +1075,29 @@ pub fn icon_data_url(key: &str) -> Option<String> {
     }
     let url = icon_png(key).map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))?;
     ICON_CACHE.lock().insert(key.to_string(), url.clone());
+    Some(url)
+}
+
+/// Tray fallbacks use the bitmap Windows supplied and a separate cache from the app launcher.
+pub fn tray_icon_data_url(key: &str) -> Option<String> {
+    let cache_key = format!("tray:{key}");
+    if let Some(hit) = ICON_CACHE.lock().get(&cache_key) {
+        return Some(hit);
+    }
+    let png = if let Some(raw) = key.strip_prefix("hwnd:") {
+        let raw: isize = raw.parse().ok()?;
+        window_icon(HWND(raw as *mut _)).and_then(native_icon_png)
+    } else {
+        let path = key.to_owned();
+        with_com(move || {
+            let icon = file_icon(&path)?;
+            let png = native_icon_png(icon);
+            let _ = unsafe { DestroyIcon(icon) };
+            png
+        }).flatten()
+    }?;
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(png));
+    ICON_CACHE.lock().insert(cache_key, url.clone());
     Some(url)
 }
 
@@ -1682,6 +1714,19 @@ fn shell_exec(verb: &str, target: &str, args: Option<&str>, show: SHOW_WINDOW_CM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_png_preserves_small_rectangular_icon_dimensions() {
+        use windows::Win32::UI::WindowsAndMessaging::CreateIcon;
+        // 16-bit-wide monochrome rows, 24 rows in each mask.
+        let and = [0xffu8; 48];
+        let xor = [0u8; 48];
+        let icon = unsafe { CreateIcon(None, 16, 24, 1, 1, and.as_ptr(), xor.as_ptr()) }.unwrap();
+        let bytes = native_icon_png(icon);
+        let _ = unsafe { DestroyIcon(icon) };
+        let raster = image::load_from_memory(&bytes.unwrap()).unwrap();
+        assert_eq!((raster.width(), raster.height()), (16, 24));
+    }
 
     #[test]
     fn explorer_pins_accept_only_launchers_and_folders() {
