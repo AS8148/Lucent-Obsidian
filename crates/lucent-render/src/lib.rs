@@ -192,6 +192,36 @@ pub fn device_lost() -> bool {
 /// Where a GPU error goes (the app's exit.log); set once at start.
 pub static ERROR_LOG: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
 
+/// Which adapter the docks and their overlays must be built on (Settings › Avancé › « GPU »).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GpuChoice {
+    /// The adapter scanning out each monitor (no cross-adapter copy), else the low-power default.
+    #[default]
+    Auto,
+    /// Force the integrated GPU: every dock renders on the iGPU, even over a discrete card.
+    Integrated,
+    /// Force the discrete GPU.
+    Discrete,
+}
+
+static CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// What every `Gpu::new` asks for from now on (the docks are rebuilt when the setting changes).
+pub fn set_gpu_choice(choice: GpuChoice) {
+    use std::sync::atomic::Ordering;
+    CHOICE.store(match choice { GpuChoice::Auto => 0, GpuChoice::Integrated => 1, GpuChoice::Discrete => 2 }, Ordering::Relaxed);
+}
+
+/// The adapter preference in force.
+pub fn gpu_choice() -> GpuChoice {
+    use std::sync::atomic::Ordering;
+    match CHOICE.load(Ordering::Relaxed) {
+        1 => GpuChoice::Integrated,
+        2 => GpuChoice::Discrete,
+        _ => GpuChoice::Auto,
+    }
+}
+
 /// One wgpu device shared by every dock window and the genie overlay (one per scan-out GPU): N monitors cost N
 /// surfaces, never N devices.
 #[derive(Clone)]
@@ -204,6 +234,8 @@ pub struct Gpu {
     pub ids: (u32, u32),
     /// True if backed by Microsoft Basic Render Driver (WARP CPU fallback).
     pub is_software: bool,
+    /// The preference this device was made for (a forced choice ignores the monitor's scan-out GPU).
+    pub choice: GpuChoice,
 }
 
 impl Gpu {
@@ -243,6 +275,18 @@ impl Gpu {
             if let Ok(a) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { force_fallback_adapter: true, compatible_surface: Some(surface), ..Default::default() })) {
                 push(a, &mut candidates);
             }
+        }
+        // Settings › Avancé › « GPU »: a forced processor is tried first. The scan-out match, the rest of the cards and
+        // Windows' software renderer stay behind it as fallbacks, so a driver that refuses the chosen card still gives
+        // a bar (a forced iGPU must never leave the docks without a device).
+        let choice = gpu_choice();
+        let forced = match choice {
+            GpuChoice::Auto => None,
+            GpuChoice::Integrated => Some(wgpu::DeviceType::IntegratedGpu),
+            GpuChoice::Discrete => Some(wgpu::DeviceType::DiscreteGpu),
+        };
+        if let Some(wanted) = forced {
+            candidates.sort_by_key(|a| a.get_info().device_type != wanted);
         }
         // `LUCENT_SOFTWARE_GPU=1`: WARP first, for a GPU whose driver accepts the device but draws nothing right.
         if std::env::var_os("LUCENT_SOFTWARE_GPU").is_some_and(|v| v == "1") {
@@ -292,12 +336,15 @@ impl Gpu {
         }
         let info = adapter.get_info();
         let is_software = info.device_type == wgpu::DeviceType::Cpu;
-        Ok(Gpu { instance: instance.clone(), ids: (info.vendor, info.device), adapter, device, queue, is_software })
+        Ok(Gpu { instance: instance.clone(), ids: (info.vendor, info.device), choice, adapter, device, queue, is_software })
     }
 
     /// This device can drive a window on the monitor scanned out by `scanout` without a cross-adapter copy.
     pub fn serves(&self, scanout: Option<(u32, u32)>, surface: &wgpu::Surface<'static>) -> bool {
-        scanout.is_none_or(|ids| ids == self.ids) && self.adapter.is_surface_supported(surface)
+        // A forced processor is the same on every monitor, whatever scans it out; an automatic one must own the
+        // monitor's output (no cross-adapter copy per present).
+        let ids_match = self.choice != GpuChoice::Auto || scanout.is_none_or(|ids| ids == self.ids);
+        ids_match && self.adapter.is_surface_supported(surface)
     }
 }
 

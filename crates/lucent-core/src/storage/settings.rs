@@ -182,7 +182,7 @@ pub const MAX_DRAG_OFFSET: f64 = 4000.0;
 pub const MAX_CUSTOM_CSS: usize = 32 * 1024;
 
 /// Current settings document revision.
-pub const SCHEMA: u32 = 10;
+pub const SCHEMA: u32 = 11;
 /// Start button width in tiles: 4 in Lucent, five times that here (edge drag or the slider).
 pub const MAX_START_WIDTH: f64 = 20.0;
 /// The bar height a drag of its end may reach (CSS px).
@@ -208,6 +208,9 @@ pub struct Settings {
     /// « Seulement sur le bureau » (Lucent 2.1.5 key): the dock shows only while the desktop (or Lucent itself) is in
     /// front, hidden over every app window; the docked edge still reveals it. Off by default.
     pub desktop_only: bool,
+    /// Which GPU the docks render on: "auto" (the one scanning out each monitor) | "integrated" (force the iGPU) |
+    /// "discrete" (force the discrete card). Anything else loads as "auto".
+    pub gpu_preference: String,
     /// A fullscreen app or a game hides only the bar of its own screen, for as long as it covers it.
     pub keep_other_screens: bool,
     /// Widgets on the bar cannot be dragged, resized, pulled off or removed.
@@ -372,6 +375,7 @@ impl Default for Settings {
             hide_on_fullscreen: true,
             hide_on_maximized: false,
             desktop_only: false,
+            gpu_preference: "auto".into(),
             keep_other_screens: false,
             lock_widgets: false,
             lock_bar_size: false,
@@ -408,7 +412,8 @@ impl Default for Settings {
             dim_minimized: true,
             minimized_opacity: DEFAULT_MINIMIZED_OPACITY,
             capture_visible: false,
-            disabled_modules: Vec::new(),
+            // « Réseau » (live network speed) is off on a fresh install: the bar is not a speedometer.
+            disabled_modules: vec!["network".into()],
             apps_scope: "all".into(),
             app_order: Vec::new(),
             apps_max: 0,
@@ -535,6 +540,13 @@ impl Settings {
             // from Lucent 2.x included. A choice made after that is kept.
             settings.taskbar_mode = "completely_hidden".into();
         }
+        if stored < 11 {
+            // Revision 11: a desktop PC (no battery at all) never shows the « plugged in » power tile. It stays one click
+            // away in Settings › Modules. « Réseau » is off only on a fresh install: a bar that already shows it keeps it.
+            if !crate::win32::power::has_battery() && !settings.disabled_modules.iter().any(|m| m == "battery") {
+                settings.disabled_modules.push("battery".into());
+            }
+        }
         settings.glass_frost_level = if settings.glass_frost_level.is_finite() { settings.glass_frost_level.clamp(0.0, 1.0) } else { DEFAULT_FROST_LEVEL };
         settings.dock_radius = if settings.dock_radius.is_finite() { settings.dock_radius.clamp(8.0, 34.0) } else { 22.0 };
         settings.glass_refraction = if settings.glass_refraction.is_finite() { settings.glass_refraction.clamp(0.5, 2.0) } else { 1.0 };
@@ -546,6 +558,9 @@ impl Settings {
         }
         if !matches!(settings.date_format.as_str(), "dmy" | "mdy" | "ymd") {
             settings.date_format = "auto".into();
+        }
+        if !matches!(settings.gpu_preference.as_str(), "integrated" | "discrete") {
+            settings.gpu_preference = "auto".into();
         }
         if !matches!(settings.auto_hide_style.as_str(), "fade" | "scale") {
             settings.auto_hide_style = "slide".into();
@@ -829,7 +844,7 @@ mod tests {
         let (s, _) = Settings::parse(r#"{"schema":5,"glassFrostLevel":0.45}"#);
         assert_eq!(s.glass_frost_level, 0.45);
         // A current document keeps its level (clamped) and theme.
-        let (s, changed) = Settings::parse(r#"{"schema":10,"theme":"rose","glassFrostLevel":3.0}"#);
+        let (s, changed) = Settings::parse(r#"{"schema":11,"theme":"rose","glassFrostLevel":3.0}"#);
         assert!(!changed);
         assert_eq!((s.theme.as_str(), s.glass_frost_level), ("rose", 1.0));
         // The removed Frost White theme loads as Frost.
@@ -847,5 +862,26 @@ mod tests {
         assert_eq!((s.window_animation_style.as_str(), s.glass_tint.as_str()), ("genie", "clear"));
         let (s, _) = Settings::parse(r#"{"schema":7,"hasCompletedSetup":false}"#);
         assert!(!s.has_completed_setup, "a wizard left unfinished comes back");
+    }
+
+    #[test]
+    fn revision_eleven_hides_a_desktops_power_tile() {
+        // A schema-10 document (what every install before this build has) gains both modules off, once.
+        let (s, changed) = Settings::parse(r#"{"schema":10,"disabledModules":[]}"#);
+        assert!(changed);
+        assert!(!s.disabled_modules.iter().any(|m| m == "network"), "{:?}", s.disabled_modules);
+        assert_eq!(s.disabled_modules.iter().any(|m| m == "battery"), !crate::win32::power::has_battery());
+        // A document already at revision 11 keeps exactly what the user turned on or off.
+        let (s, _) = Settings::parse(r#"{"schema":11,"disabledModules":["bluetooth"]}"#);
+        assert_eq!(s.disabled_modules, vec!["bluetooth".to_string()]);
+        assert_eq!(Settings::default().disabled_modules, vec!["network".to_string()]);
+    }
+
+    #[test]
+    fn the_gpu_preference_is_one_of_three_values() {
+        assert_eq!(Settings::default().gpu_preference, "auto");
+        assert_eq!(Settings::parse(r#"{"schema":11,"gpuPreference":"integrated"}"#).0.gpu_preference, "integrated");
+        assert_eq!(Settings::parse(r#"{"schema":11,"gpuPreference":"discrete"}"#).0.gpu_preference, "discrete");
+        assert_eq!(Settings::parse(r#"{"schema":11,"gpuPreference":"bogus"}"#).0.gpu_preference, "auto");
     }
 }

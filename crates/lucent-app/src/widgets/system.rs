@@ -22,7 +22,8 @@ pub fn make(id: &str) -> Option<Box<dyn DockWidget>> {
         "gpu" => metric(Kind::Gpu),
         "cpu-temp" => metric(Kind::Temp),
         "network" => metric(Kind::Network),
-        "battery" => metric(Kind::Battery),
+        // A desktop has none: the tile would read "Plugged in" forever, so it never exists there.
+        "battery" if lucent_core::win32::power::has_battery() => metric(Kind::Battery),
         "storage" => metric(Kind::Storage),
         "top-cpu" => Some(Box::new(Top { cpu: true, clear: ClearRam::default() })),
         "top-ram" => Some(Box::new(Top { cpu: false, clear: ClearRam::default() })),

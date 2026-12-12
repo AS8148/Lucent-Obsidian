@@ -457,7 +457,7 @@ mod tests {
         let mut codes: Vec<&str> = LANGS.iter().map(|l| l.code()).collect();
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 15);
+        assert_eq!(codes.len(), 16);
         assert!(THEMES.iter().all(|id| theme::theme(id, "#0A84FF").icon_theme));
     }
 }

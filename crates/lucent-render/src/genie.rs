@@ -2,7 +2,38 @@
 //! short-lived DirectComposition overlay window. The app owns the window and the timing (lucent-core's genie thread
 //! paces frames on `DwmFlush`); this module only turns rows into pixels, on the docks' shared device.
 
+use std::sync::OnceLock;
+use std::time::Instant;
+
 use crate::Gpu;
+
+/// Opt-in frame timing (LUCENT_PERF=1): the app's perf log, same file, so one run reads as one story.
+fn perf(line: &str) {
+    if std::env::var_os("LUCENT_PERF").is_none() {
+        return;
+    }
+    static F: OnceLock<Option<std::fs::File>> = OnceLock::new();
+    let f = F.get_or_init(|| {
+        let dir = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("lucent-obsidian");
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::OpenOptions::new().create(true).append(true).open(dir.join("perf.log")).ok()
+    });
+    use std::io::Write;
+    if let Some(f) = f {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let _ = writeln!(&*f, "{at} {line}");
+    }
+}
+
+/// Tier the environment picked for the overlay swapchain (tests on a real machine: 1 / 2 frames in flight).
+fn frame_latency() -> u32 {
+    std::env::var("LUCENT_GENIE_LATENCY").ok().and_then(|v| v.parse::<u32>().ok()).map_or(1, |v| v.clamp(1, 3))
+}
+
+/// `AutoVsync` when LUCENT_GENIE_VSYNC=1, else the default no-vsync (paced by DwmFlush).
+fn present_mode() -> wgpu::PresentMode {
+    if std::env::var_os("LUCENT_GENIE_VSYNC").is_some() { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync }
+}
 
 /// Grid vertices per side.
 pub const GRID: usize = 64;
@@ -134,8 +165,8 @@ impl GeniePipeline {
             width: width.max(1),
             height: height.max(1),
             // Paced by DwmFlush on the genie thread: a vsynced present would wait a second refresh.
-            present_mode: wgpu::PresentMode::AutoNoVsync,
-            desired_maximum_frame_latency: 1,
+            present_mode: present_mode(),
+            desired_maximum_frame_latency: frame_latency(),
             alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
@@ -191,6 +222,7 @@ impl GenieSurface {
     /// (window still hidden, lost). `wait`: block until the GPU finished it (the first frame, before the real
     /// window is hidden under it).
     pub fn draw(&self, rows: &[Row; GRID], alpha: f32, wait: bool) -> bool {
+        let started = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -219,11 +251,15 @@ impl GenieSurface {
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed(0..((GRID - 1) * (GRID - 1) * 6) as u32, 0, 0..1);
         }
+        let submitted = started.elapsed().as_secs_f32() * 1e3;
         self.gpu.queue.submit([encoder.finish()]);
+        let before_present = started.elapsed().as_secs_f32() * 1e3;
         self.gpu.queue.present(frame);
+        let presented = started.elapsed().as_secs_f32() * 1e3;
         if wait {
             let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         }
+        perf(&format!("genie gpu acquire={submitted:.2}ms submit={:.2}ms present={:.2}ms wait={}", before_present - submitted, presented - before_present, wait));
         true
     }
 }

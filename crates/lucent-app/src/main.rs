@@ -842,12 +842,23 @@ impl Bar {
         };
         // A widget redrawn by an event that changed nothing visible (the same CPU %) presents nothing.
         let scene = scene_hash(&glass, &frame.quads, &frame.texts);
-        if self.dirty || scene != self.last_scene {
+        // A genie owns the graphics device while a window pours into (or out of) the bar. Its own redraws are held
+        // back meanwhile: measured on the RTX 5070, the bar's 16-49 ms frames cost the genie eight of its
+        // forty-five frames (33-67 ms gaps), and holding them put every frame back on 16.7 ms.
+        let genie = lucent_core::win32::genie::busy();
+        let changed = self.dirty || scene != self.last_scene;
+        if changed && !genie {
             self.dirty = false;
             self.last_scene = scene;
             self.window.pre_present_notify();
+            let started = Instant::now();
             if !self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) && cfg!(debug_assertions) {
                 eprintln!("lucent-obsidian: {} frame not presented", self.label);
+            }
+            // LUCENT_PERF=1: a dock frame that took long enough to compete with a genie on the same device.
+            let took = started.elapsed().as_secs_f32() * 1e3;
+            if took > 4.0 {
+                lucent_core::perf::log(&format!("dock {} render {took:.1}ms genie={}", self.label, lucent_core::win32::genie::busy()));
             }
         }
         acts.extend(frame.acts);
@@ -886,7 +897,13 @@ impl Bar {
             let next = self.cover_at + COVER_STEP;
             self.wake_at = Some(self.wake_at.map_or(next, |w| w.min(next)));
         }
-        if moving {
+        if changed && genie {
+            // The frame is due but a genie holds the device: present it once the animation is over.
+            self.dirty = true;
+            let retry = now + Duration::from_millis(120);
+            self.wake_at = Some(self.wake_at.map_or(retry, |w| w.min(retry)));
+        }
+        if moving && !genie {
             self.redraw();
         } else {
             // Settled: the next animation starts with a fresh dt instead of the idle gap.
@@ -1071,6 +1088,15 @@ fn follow_layout(own: &mut Vec<widgets::Item>, old: &[widgets::Item], new: &[wid
 }
 
 /// A bar's body: the shared one, unless its own look asks for a flat one (live glass needs the shared capture).
+/// Settings › Avancé › « GPU » -> the processor every dock asks for.
+fn gpu_choice(s: &Settings) -> lucent_render::GpuChoice {
+    match s.gpu_preference.as_str() {
+        "integrated" => lucent_render::GpuChoice::Integrated,
+        "discrete" => lucent_render::GpuChoice::Discrete,
+        _ => lucent_render::GpuChoice::Auto,
+    }
+}
+
 fn own_body(shared: Body, own: &Settings) -> Body {
     match dock::body_of(own, shared == Body::Live) {
         Body::Live => shared,
@@ -1464,6 +1490,7 @@ impl App {
                 let g = Gpu::new(&instance, &surface, scanout)?;
                 let i = g.adapter.get_info();
                 diag::note_gpu(&i.name, &format!("{:?}", i.backend), &format!("{:?}", i.device_type), &i.driver, &i.driver_info);
+                lucent_core::perf::log(&format!("dock {label} on {} ({:?}) choice={:?} scanout={scanout:?}", i.name, i.device_type, g.choice));
                 self.gpus.push(g.clone());
                 g
             }
@@ -1548,6 +1575,8 @@ impl App {
 
     /// One dock per wanted monitor; rebuilt when the monitors changed, re-placed otherwise.
     fn sync_bars(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        // Settings › Avancé › « GPU »: what every dock's device is asked for (a change rebuilds the docks).
+        lucent_render::set_gpu_choice(gpu_choice(&self.settings));
         let wanted = self.wanted(event_loop)?;
         let same = wanted.len() == self.bars.len()
             && wanted.iter().zip(&self.bars).all(|(m, b)| m.hmonitor() == b.monitor.hmonitor() && self.base(m).map(|x| x.1) == Some(b.monitor_rect));
@@ -2715,12 +2744,13 @@ impl App {
         }
 
         let body = if self.options.test_pill { Body::Pure } else { dock::body_of(&new, dxgi_capture::live_supported()) };
-        let rebuild = body != self.body || new.capture_visible != old.capture_visible || new.dock_all_monitors != old.dock_all_monitors || new.glass_all_monitors != old.glass_all_monitors;
+        let gpu_changed = new.gpu_preference != old.gpu_preference;
+        let rebuild = body != self.body || gpu_changed || new.capture_visible != old.capture_visible || new.dock_all_monitors != old.dock_all_monitors || new.glass_all_monitors != old.glass_all_monitors;
         // « Visible dans les captures » / « Mode clair » with the same docks: switch the glass in place. Rebuilding the
         // windows flashed the bar and dropped the open Start menu.
         let same_docks = new.dock_all_monitors == old.dock_all_monitors && new.glass_all_monitors == old.glass_all_monitors;
         let swappable = |b: Body| matches!(b, Body::Live | Body::Solid);
-        let rebuild = rebuild && !(same_docks && swappable(body) && swappable(self.body) && !self.bars.is_empty());
+        let rebuild = rebuild && (gpu_changed || !(same_docks && swappable(body) && swappable(self.body) && !self.bars.is_empty()));
         if !rebuild && (body != self.body || new.capture_visible != old.capture_visible) {
             self.swap_glass(body);
         }
@@ -2734,6 +2764,12 @@ impl App {
             // again on the new one instead of vanishing under the click.
             let menus: Vec<usize> = (0..self.bars.len()).filter(|&i| self.bars[i].dock.widgets.menu_open()).collect();
             let data = self.bars.first_mut().map(|b| std::mem::take(&mut b.dock.widgets.data));
+            if gpu_changed {
+                // The docks are rebuilt on the processor just picked: the old devices and the genie overlay on them go
+                // first, so the new ones are built on the chosen adapter.
+                self.gpus.clear();
+                self.genie_installed = false;
+            }
             self.bars.clear();
             if let Err(e) = self.sync_bars(event_loop) {
                 self.error = Some(e);
@@ -3821,6 +3857,23 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.sync_demand();
+        // LUCENT_PERF=1: what each bar thinks of itself every 2 s (shown, hidden, auto-hidden, glass size).
+        if lucent_core::perf::enabled() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static LAST: AtomicU64 = AtomicU64::new(0);
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            if at.saturating_sub(LAST.load(Ordering::Relaxed)) > 2000 {
+                LAST.store(at, Ordering::Relaxed);
+                let shown: Vec<String> = self.layout.iter().map(|i| i.widget.clone()).collect();
+                lucent_core::perf::log(&format!("bar widgets={}", shown.join(",")));
+                for b in &self.bars {
+                    lucent_core::perf::log(&format!(
+                        "bar {} shown={} visible={} auto_hidden={} full={} peek={} frame={}x{} capture_rect={:?} hidden_anim={:.2}",
+                        b.label, b.shown, b.visible(), b.auto_hidden, b.full, b.peek, b.frame_size.0, b.frame_size.1, b.capture_rect, b.dock.slide_amount()
+                    ));
+                }
+            }
+        }
         if self.island_wake.is_some_and(|w| now >= w) {
             self.island_wake = None;
             if let Some(is) = &self.island {

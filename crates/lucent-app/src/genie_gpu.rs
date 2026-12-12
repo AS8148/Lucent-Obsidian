@@ -22,13 +22,13 @@ use windows::core::w;
 
 /// Plug the GPU funnel into lucent-core's genie, on `gpu` (the primary dock's device).
 pub fn install(gpu: &Gpu) {
+    let i = gpu.adapter.get_info();
+    lucent_core::perf::log(&format!("genie renderer installed on {} ({:?}, {:?})", i.name, i.device_type, i.backend));
     let pipeline = Arc::new(GeniePipeline::new(gpu));
     genie_funnel::set_renderer(Box::new(move |win, icon, snap| {
         let started = Instant::now();
         let funnel = GpuFunnel::new(&pipeline, win, icon, snap);
-        if cfg!(debug_assertions) {
-            eprintln!("lucent-obsidian: GPU genie {} in {:.1} ms", if funnel.is_some() { "ready" } else { "unavailable" }, started.elapsed().as_secs_f32() * 1e3);
-        }
+        lucent_core::perf::log(&format!("genie overlay {} in {:.1} ms", if funnel.is_some() { "ready" } else { "unavailable" }, started.elapsed().as_secs_f32() * 1e3));
         funnel.map(|f| Box::new(f) as Box<dyn Draw>)
     }));
 }
@@ -77,6 +77,7 @@ impl GpuFunnel {
         match pipeline.surface(hwnd.0 as isize, w as u32, h as u32, &levels) {
             Ok(surface) => Some(GpuFunnel { surface: Some(surface), hwnd, origin: (l as f32, t as f32), win, icon, shown: Cell::new(false), p: Cell::new(0.0) }),
             Err(e) => {
+                lucent_core::perf::log(&format!("genie surface failed: {e}"));
                 eprintln!("lucent-obsidian: {e}, CPU genie");
                 unsafe {
                     let _ = DestroyWindow(hwnd);

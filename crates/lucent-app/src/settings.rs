@@ -726,7 +726,8 @@ pub const RECIPES: [Recipe; 3] = [
         frost: Some(0.6),
         bulge: Some(false),
         auto_hide: false,
-        layout: &[("search", "2x1"), ("apps", "auto"), ("media", "2x1"), ("hidden-tray", "auto"), ("network", "1x1"), ("volume", "1x1"), ("battery", "1x1"), ("clock", "1x1")],
+        // No « Réseau » tile: live network speed is not a taskbar's job (Settings › Modules adds it back).
+        layout: &[("search", "2x1"), ("apps", "auto"), ("media", "2x1"), ("hidden-tray", "auto"), ("volume", "1x1"), ("battery", "1x1"), ("clock", "1x1")],
     },
 ];
 
@@ -755,10 +756,16 @@ impl Recipe {
         s.auto_hide_dock = self.auto_hide;
     }
 
-    /// Its layout with fresh instance ids.
+    /// Its layout with fresh instance ids; a desktop (no battery) gets no power tile.
     pub fn items(&self) -> Vec<Item> {
         let stamp = chrono::Utc::now().timestamp_millis();
-        self.layout.iter().enumerate().map(|(i, (w, span))| Item { instance: format!("{w}-{stamp:x}{i:x}"), widget: (*w).into(), span: picker::span_of(span) }).collect()
+        let battery = lucent_core::win32::power::has_battery();
+        self.layout
+            .iter()
+            .filter(|(w, _)| *w != "battery" || battery)
+            .enumerate()
+            .map(|(i, (w, span))| Item { instance: format!("{w}-{stamp:x}{i:x}"), widget: (*w).into(), span: picker::span_of(span) })
+            .collect()
     }
 }
 
@@ -1259,6 +1266,18 @@ fn build() -> Table {
 
     // ------------------------------------------------ Advanced
     b.tab = Tab::Advanced;
+    b.sec(K("settings.gpu"), Some("settings.gpuHint"));
+    b.row(
+        K("settings.gpuMode"),
+        None,
+        seg(
+            &["auto", "integrated", "discrete"],
+            |s| s.gpu_preference.clone(),
+            |s, v| s.gpu_preference = v.into(),
+            |l, v| tr(l, match v { "integrated" => "settings.gpuIntegrated", "discrete" => "settings.gpuDiscrete", _ => "settings.gpuAuto" }).into(),
+        ),
+    );
+    b.row(K("settings.gpuActive"), None, Ctl::Info(|_| crate::diag::gpu_line(), None));
     b.sec(K("settings.setupGuide"), Some("settings.setupGuideHint"));
     b.row(Label::None, None, Ctl::Actions(&[(K("settings.replaySetup"), Cmd::Wizard)]));
     b.sec(K("settings.testing"), None);
@@ -2904,10 +2923,12 @@ mod tests {
     fn recipes_use_known_widgets_and_sizes() {
         for r in &RECIPES {
             let items = r.items();
-            assert_eq!(items.len(), r.layout.len());
-            for (it, (w, span)) in items.iter().zip(r.layout) {
-                let d = picker::CATALOG.iter().find(|d| d.id == *w).unwrap_or_else(|| panic!("{w}"));
-                assert!(d.sizes.contains(span), "{w} {span}");
+            // A desktop has no battery: that tile never makes it out of the recipe.
+            let layout: Vec<(&str, &str)> = r.layout.iter().copied().filter(|(w, _)| *w != "battery" || lucent_core::win32::power::has_battery()).collect();
+            assert_eq!(items.len(), layout.len());
+            for (it, (w, span)) in items.iter().zip(layout) {
+                let d = picker::CATALOG.iter().find(|d| d.id == w).unwrap_or_else(|| panic!("{w}"));
+                assert!(d.sizes.contains(&span), "{w} {span}");
                 assert!(it.instance.starts_with(w));
             }
             let mut s = Settings::default();

@@ -266,19 +266,25 @@ pub trait Draw {
 
 /// Builds a GPU funnel over `win` ∪ `icon` on the genie thread; `None` falls back to the CPU one.
 pub type Renderer = Box<dyn Fn(Rf, Rf, &Arc<Snap>) -> Option<Box<dyn Draw>> + Send + Sync>;
-static RENDERER: std::sync::OnceLock<Renderer> = std::sync::OnceLock::new();
+// Replaceable: Settings › « GPU » rebuilds the docks on another adapter, and the next genie must follow it.
+static RENDERER: Lazy<Mutex<Option<Renderer>>> = Lazy::new(|| Mutex::new(None));
 
-/// Plugs a GPU renderer in (once per process; later calls are ignored).
+/// Plugs a GPU renderer in; a later call (new device) replaces it.
 pub fn set_renderer(r: Renderer) {
-    let _ = RENDERER.set(r);
+    *RENDERER.lock() = Some(r);
 }
 
 /// The funnel for a genie: the plugged GPU renderer if it can take it, else the CPU layered window.
 pub fn open(win: Rf, icon: Rf, snap: Arc<Snap>) -> Option<Box<dyn Draw>> {
-    if let Some(gpu) = RENDERER.get().and_then(|r| r(win, icon, &snap)) {
+    let started = Instant::now();
+    let gpu = RENDERER.lock().as_ref().and_then(|r| r(win, icon, &snap));
+    if let Some(gpu) = gpu {
+        crate::perf::log(&format!("genie funnel GPU ready in {:.1} ms ({}x{})", started.elapsed().as_secs_f32() * 1e3, (win.r - win.l) as i32, (win.b - win.t) as i32));
         return Some(gpu);
     }
-    Funnel::new(win, icon, snap).map(|f| Box::new(f) as Box<dyn Draw>)
+    let cpu = Funnel::new(win, icon, snap).map(|f| Box::new(f) as Box<dyn Draw>);
+    crate::perf::log(&format!("genie funnel CPU fallback after {:.1} ms: {}", started.elapsed().as_secs_f32() * 1e3, if cpu.is_some() { "layered window" } else { "no funnel at all" }));
+    cpu
 }
 
 impl Snap {

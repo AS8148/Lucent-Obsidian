@@ -825,6 +825,11 @@ impl Dock {
     }
 
     /// The capsule as drawn now.
+    /// Auto-hide progress, 0 = at rest, 1 = fully away (the perf log and the tests read it).
+    pub fn slide_amount(&self) -> f32 {
+        self.slide
+    }
+
     pub fn pill(&self) -> [f32; 4] {
         self.pill_of(self.pill_w)
     }

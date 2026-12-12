@@ -324,6 +324,7 @@ pub fn minimize(hwnd: HWND, icon: RECT) {
     let Some(win) = visible_bounds(hwnd) else {
         return minimize_window(hwnd);
     };
+    crate::perf::log(&format!("genie minimize style={style:?} ms={} win=({:.0},{:.0})-({:.0},{:.0})", style.ms(false), win.l, win.t, win.r, win.b));
     spawn(hwnd, move |h| {
         // Refused for an elevated window (Task Manager); Windows shows no animation of its own for
         // those here (it would aim at the hidden taskbar), so the genie plays either way.
@@ -784,6 +785,9 @@ pub fn run_frames(ms: u64, reverse: bool, ease: Option<(f32, f32, f32, f32)>, dr
         let start = Instant::now();
         let total = Duration::from_millis(ms);
         let mut last_cost = Duration::from_millis(2);
+        // LUCENT_PERF=1: one line per frame (gap between draws, draw cost), one summary at the end.
+        let trace = crate::perf::enabled();
+        let (mut frames, mut slow, mut worst, mut prev) = (0u32, 0u32, 0.0f32, None::<Instant>);
         loop {
             // Sample the animation at the vblank this frame will actually be shown on: the first one
             // after the updates are sent (last frame's cost + margin), not the moment the loop woke
@@ -793,10 +797,19 @@ pub fn run_frames(ms: u64, reverse: bool, ease: Option<(f32, f32, f32, f32)>, dr
             let k = (shown_at.as_secs_f32() / total.as_secs_f32()).min(1.0);
             let e = ease.map_or(k, |c| if k >= 1.0 { 1.0 } else { bezier(c, k) });
             let t = Instant::now();
+            let gap = prev.map_or(0.0, |p| t.duration_since(p).as_secs_f32() * 1e3);
+            prev = Some(t);
             draw(if reverse { 1.0 - e } else { e });
+            let cost = t.elapsed();
             // Decaying peak, not the last cost: one cheap frame after a heavy one aimed at a vblank the next
             // heavy frame missed, so the sampled time jumped back and forth (read as lag).
-            last_cost = t.elapsed().max(last_cost.mul_f32(0.85));
+            last_cost = cost.max(last_cost.mul_f32(0.85));
+            frames += 1;
+            if trace && frames > 1 {
+                slow += u32::from(gap > 20.0);
+                worst = worst.max(gap);
+                crate::perf::log(&format!("genie frame {frames:03} p={e:.3} gap={gap:.1}ms draw={:.2}ms", cost.as_secs_f32() * 1e3));
+            }
             unsafe {
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -810,6 +823,9 @@ pub fn run_frames(ms: u64, reverse: bool, ease: Option<(f32, f32, f32, f32)>, dr
             if k >= 1.0 {
                 break;
             }
+        }
+        if trace {
+            crate::perf::log(&format!("genie run done asked_ms={ms} frames={frames} slow={slow} worst_gap={worst:.1}ms total={:.0}ms", start.elapsed().as_secs_f32() * 1e3));
         }
     }
 }
@@ -1051,6 +1067,7 @@ fn on_minimize_click(hwnd: HWND, icon: RECT, kind: MinButton) {
         }
         // The snapshot started on the press: the smooth funnel takes over from the live copy (same
         // picture at p = 0, so the swap is invisible). Without it, the DWM copy runs the genie.
+        let pictured = Instant::now();
         let funnel = (style == Style::Genie)
             .then(|| snapshot(h, win, false))
             .flatten()
@@ -1058,6 +1075,7 @@ fn on_minimize_click(hwnd: HWND, icon: RECT, kind: MinButton) {
                 super::genie_funnel::remember(h, snap.clone());
                 super::genie_funnel::open(win, Rf::from_rect(icon), snap)
             });
+        crate::perf::log(&format!("genie min click snapshot+funnel {:.0} ms -> {}", pictured.elapsed().as_secs_f32() * 1e3, if funnel.is_some() { "funnel" } else { "overlay" }));
         if let Some(funnel) = funnel {
             funnel.frame(0.0);
             funnel.show();

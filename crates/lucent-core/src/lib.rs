@@ -11,6 +11,7 @@ pub mod graphics;
 pub mod host;
 pub mod i18n;
 pub mod lru;
+pub mod perf;
 pub mod providers;
 pub mod search;
 pub mod storage;

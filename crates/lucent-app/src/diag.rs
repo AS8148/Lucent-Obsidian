@@ -22,6 +22,13 @@ pub fn note_gpu(name: &str, backend: &str, kind: &str, driver: &str, driver_info
     }
 }
 
+/// The adapters in use, « name (type) »; « — » before the first device.
+pub fn gpu_line() -> String {
+    let g = GPUS.lock();
+    if g.is_empty() { return "—".into(); }
+    g.iter().map(|v| format!("{} ({})", v["name"].as_str().unwrap_or_default(), v["type"].as_str().unwrap_or("?"))).collect::<Vec<_>>().join(", ")
+}
+
 /// This process's working set and private bytes, in MB.
 pub fn memory_mb() -> (f64, f64) {
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};

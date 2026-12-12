@@ -88,6 +88,15 @@ mod tests {
     }
 }
 
+/// The PC actually has a battery (a laptop, tablet or handheld). A desktop reports "no system battery" on mains
+/// power, and its tile would only ever read "Plugged in": the widget stays out of the bar and the picker.
+pub fn has_battery() -> bool {
+    // BATTERY_FLAG_NO_BATTERY: the one flag of SYSTEM_POWER_STATUS::BatteryFlag a desktop reports.
+    const NO_BATTERY: u8 = 128;
+    let mut status = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+    unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut status) }.is_ok() && status.BatteryFlag != NO_BATTERY
+}
+
 /// Windows' battery saver (Energy saver) is on right now.
 pub fn battery_saver() -> bool {
     let mut status = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
