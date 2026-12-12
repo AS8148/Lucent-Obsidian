@@ -859,6 +859,11 @@ impl Dock {
         self.menu.is_some() || self.preview.is_some() || self.widgets.flyout.is_some() || self.pin_slot.is_some() || self.holds_pointer()
     }
 
+    /// Auto-hide has it slid away, or on its way out.
+    pub fn slid_away(&self) -> bool {
+        self.slide_target > 0.5
+    }
+
     /// Auto-hide: slide out (true) or back in.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.slide_target = if hidden { 1.0 } else { 0.0 };

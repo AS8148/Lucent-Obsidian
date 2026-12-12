@@ -61,6 +61,11 @@ pub struct Dock {
     pub hwnd: isize,
     /// Its own edge when it differs per screen; `None` = the shared one.
     pub edge: Option<DockEdge>,
+    /// How the event loop shows it right now (hidden over a fullscreen app / slid away by auto-hide): the watcher
+    /// starts again from there after `set_docks`, not from « shown ». Starting from « shown » left a hidden dock
+    /// hidden for good (no Reveal is sent for a dock the watcher believes visible), e.g. after a resolution change.
+    pub full: bool,
+    pub auto_hidden: bool,
 }
 
 impl Dock {
@@ -187,7 +192,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             let mut s = state.lock();
             if s.generation != generation {
                 generation = s.generation;
-                per = s.docks.iter().map(|_| PerDock { full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default() }).collect();
+                per = s.docks.iter().map(|d| PerDock { full: d.full, cover: 0, maximized: false, auto: if d.auto_hidden { AutoHide::hidden() } else { AutoHide::default() }, peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default() }).collect();
             }
             for (d, st) in s.docks.iter_mut().zip(per.iter_mut()) {
                 if std::mem::take(&mut d.revealed) {
