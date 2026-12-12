@@ -221,75 +221,55 @@ impl DockWidget for Tray {
             ui.label(cx.t(if tray.is_null() { "tray.loading" } else { "tray.none" }), cx.size.small, 400, r[0], r[2], y + 10.0 * u, Align::Center, muted_c);
             y += 24.0 * u;
         }
+        // The header: the hovered app's name, else the card's own title. Inside the card, so never cut off.
         let grid_w = COLUMNS as f32 * cell + (COLUMNS as f32 - 1.0) * gap;
         let gx = r[0] + (r[2] - grid_w) / 2.0;
-        let mut tip: Option<([f32; 4], String)> = None;
+        let head = 30.0 * u;
+        let hovered_name = icons.iter().enumerate().find_map(|(i, icon)| {
+            let (col, row) = (i % COLUMNS, i / COLUMNS);
+            let col = if cx.rtl { COLUMNS - 1 - col } else { col };
+            let b = [gx + col as f32 * (cell + gap), y + head + row as f32 * (cell + gap), cell, cell];
+            ui.hovered(b).then(|| text(icon, "name").to_string())
+        });
+        if !icons.is_empty() {
+            match hovered_name.filter(|n| !n.is_empty()) {
+                Some(name) => {
+                    let size = cx.size.small + 0.5;
+                    let w = (ui.measure(&name, size, 600) + 24.0).min(r[2]);
+                    let x = r[0] + (r[2] - w) / 2.0;
+                    ui.quad(Quad::new(x, y + 2.0, w, head - 8.0, with_alpha(text_c, 0.08)).radius((head - 8.0) / 2.0).border(1.0, with_alpha(text_c, 0.10)));
+                    ui.label(&name, size, 600, x + 12.0, w - 24.0, y + 2.0 + (head - 8.0) / 2.0, Align::Center, text_c);
+                }
+                None => {
+                    ui.label(cx.t("widget.hidden-tray.name"), cx.size.small, 500, r[0], r[2], y + 2.0 + (head - 8.0) / 2.0, Align::Center, muted_c);
+                }
+            }
+            y += head;
+        }
         for (i, icon) in icons.iter().enumerate() {
             let (col, row) = (i % COLUMNS, i / COLUMNS);
             // Reading order: the first icon at the reading start.
             let col = if cx.rtl { COLUMNS - 1 - col } else { col };
             let b = [gx + col as f32 * (cell + gap), y + row as f32 * (cell + gap), cell, cell];
             let id = text(icon, "id").to_string();
-            let hovered = ui.hovered(b);
-            if hovered || self.menu.as_deref() == Some(&id) {
+            if ui.hovered(b) {
                 ui.quad(Quad::new(b[0] - 3.0 * u, b[1] - 3.0 * u, b[2] + 6.0 * u, b[3] + 6.0 * u, hover_c).radius(8.0 * u));
             }
             let inner = [b[0] + 3.0 * u, b[1] + 3.0 * u, cell - 6.0 * u, cell - 6.0 * u];
             draw_icon(ui, icon, inner);
-            if hovered {
-                tip = Some((b, text(icon, "name").to_string()));
-            }
             if ui.clicked(b) {
                 self.menu = None;
                 ui.act(Act::Tray(id.clone(), Action::Open));
                 ui.close_flyout = true;
             } else if ui.clicked_with(b, Button::Right) {
-                self.menu = if self.menu.as_deref() == Some(&id) { None } else { Some(id) };
+                // The dock's glass menu, at the cursor, over this card (Pin · App menu · Open · Settings · Quit).
+                let pin = pin_name(icon);
+                let on = cx.settings.tray_pinned.contains(&pin);
+                ui.act(Act::TrayMenu(id, pin, on, flag(icon, "hasMenu")));
             }
         }
         if !icons.is_empty() {
             y += icons.len().div_ceil(COLUMNS) as f32 * (cell + gap) - gap;
-        }
-        // The app's own menu (Open · Settings · Quit), under the grid.
-        let row_h = 30.0 * u;
-        if let Some(id) = self.menu.clone() {
-            if let Some(icon) = icons.iter().find(|i| text(i, "id") == id) {
-                y += 10.0 * u;
-                ui.hairline(r[0], y, r[2]);
-                y += 6.0 * u;
-                ui.label(text(icon, "name"), cx.size.small, 600, r[0] + 4.0 * u, r[2] - 8.0 * u, y + 10.0 * u, Align::Start, text_c);
-                y += 22.0 * u;
-                let pin = pin_name(icon);
-                let on = cx.settings.tray_pinned.contains(&pin);
-                let b = [r[0], y, r[2], row_h];
-                if ui.row(b) {
-                    ui.act(Act::TrayPin(pin, !on));
-                    self.menu = None;
-                }
-                ui.glyph(if on { glyph::UNPIN } else { glyph::PIN }, 13.0 * u, ui.at(b, 10.0 * u, 14.0 * u) + 7.0 * u, y + row_h / 2.0, with_alpha(text_c, 0.8));
-                ui.label(cx.t(if on { "tray.unpin" } else { "tray.pin" }), cx.size.small, 500, ui.at(b, 32.0 * u, b[2] - 40.0 * u), b[2] - 40.0 * u, y + row_h / 2.0, Align::Start, text_c);
-                y += row_h;
-                let own = flag(icon, "hasMenu").then_some((Action::Menu, "tray.appMenu", glyph::LIST, false));
-                for (action, key, g, danger) in own.into_iter().chain([(Action::Open, "tray.open", glyph::OPEN, false), (Action::Settings, "tray.settings", glyph::SETTINGS, false), (Action::Quit, "tray.quit", glyph::POWER, true)]) {
-                    let b = [r[0], y, r[2], row_h];
-                    let c = if danger { RED } else { text_c };
-                    if ui.row(b) {
-                        ui.act(Act::Tray(id.clone(), action));
-                        self.menu = None;
-                        if action == Action::Quit {
-                            // The card stays open: several apps can be quit in a row.
-                            self.quitting.push((id.clone(), std::time::Instant::now()));
-                        } else {
-                            ui.close_flyout = true;
-                        }
-                    }
-                    ui.glyph(g, 13.0 * u, ui.at(b, 10.0 * u, 14.0 * u) + 7.0 * u, y + row_h / 2.0, with_alpha(c, 0.8));
-                    ui.label(cx.t(key), cx.size.small, 500, ui.at(b, 32.0 * u, b[2] - 40.0 * u), b[2] - 40.0 * u, y + row_h / 2.0, Align::Start, c);
-                    y += row_h;
-                }
-            } else {
-                self.menu = None;
-            }
         }
         let usb = drives(cx);
         if !usb.is_empty() {
@@ -298,16 +278,6 @@ impl DockWidget for Tray {
             y += 16.0 * u;
             y += drive_rows(ui, r, y, &usb);
             y += eject_status(ui, r, y);
-        }
-        // Hover name, over the grid (drawn last).
-        if let Some((b, name)) = tip.filter(|(_, n)| !n.is_empty()) {
-            let small = cx.size.small;
-            let w = (ui.measure(&name, small, 500) + 16.0).min(r[2]);
-            let x = (b[0] + b[2] / 2.0 - w / 2.0).clamp(r[0], r[0] + r[2] - w);
-            let ty = b[1] - small - 12.0;
-            let menu = cx.theme.menu;
-            ui.quad(Quad::new(x, ty, w, small + 9.0, [menu[0], menu[1], menu[2], 0.97]).radius(6.0).border(1.0, cx.theme.border));
-            ui.label(&name, small, 500, x + 8.0, w - 16.0, ty + (small + 9.0) / 2.0, Align::Center, text_c);
         }
         y - r[1]
     }

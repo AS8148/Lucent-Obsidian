@@ -1200,8 +1200,10 @@ impl StartMenu {
         let p = [ui.at(r, r[2] - QUICK, QUICK), cy - QUICK / 2.0, QUICK, QUICK];
         let lit = (self.power_open || self.armed.is_some()).then_some(cx.theme.card_hover);
         if ui.icon_button(p, glyph::POWER, 15.0, cx.theme.text, lit) {
-            self.power_open = !self.power_open;
+            // The dock's glass menu at the button, over the card: Lock · Sleep · Restart · Shut down.
+            self.power_open = false;
             self.armed = None;
+            ui.act(Act::PowerMenu);
         }
         let s = [ui.at(r, r[2] - 2.0 * QUICK - 4.0, QUICK), cy - QUICK / 2.0, QUICK, QUICK];
         if ui.icon_button(s, '', 15.0, cx.theme.text, None) {

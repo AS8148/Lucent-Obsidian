@@ -418,6 +418,8 @@ pub struct Dock {
     pub placed: f32,
     /// A second command an action asked for (Â« Ã‰pingler au dock et au menu DÃ©marrer Â»).
     pub pending_cmd: Option<Command>,
+    /// Widget side effects chosen in the dock's own menu (hidden icons, Start power): sent with the next frame.
+    pending_acts: Vec<Act>,
 }
 
 fn approach(v: &mut f32, target: f32, k: f32, eps: f32) -> bool {
@@ -563,6 +565,7 @@ impl Dock {
             start_list: None,
             placed: 0.0,
             pending_cmd: None,
+            pending_acts: Vec::new(),
             fold: None,
             scroll: [0.0; 2],
             views: [None, None],
@@ -1662,7 +1665,15 @@ impl Dock {
         self.widgets.tile_clip = self.strip_window(1).map(|(x, w)| ([x, pill[1] - 200.0, w, pill[3] + 400.0], self.fades(1)));
         let mut wf = widgets::Frame { painter: &mut p, acts: Vec::new(), moving: false, wake: None };
         self.widgets.paint(&mut wf, &parts, m, &tiles, self.window, dt);
-        let (acts, wmoving, wwake) = (wf.acts, wf.moving, wf.wake);
+        let (mut acts, wmoving, wwake) = (wf.acts, wf.moving, wf.wake);
+        // A widget asked for the glass menu (a hidden icon's right click, Start's power button): opened at the cursor.
+        if let Some(req) = acts.iter().position(|a| matches!(a, Act::TrayMenu(..) | Act::PowerMenu)).map(|i| acts.remove(i)) {
+            self.open_popup(req, m, s);
+            // One more frame: its icons load on this one.
+            moving = true;
+        }
+        acts.retain(|a| !matches!(a, Act::TrayMenu(..) | Act::PowerMenu));
+        acts.append(&mut self.pending_acts);
         moving |= wmoving;
         if let Some(w) = wwake {
             wake = Some(wake.map_or(w, |o: f32| o.min(w)));
@@ -2487,6 +2498,15 @@ impl Dock {
                     }
                     return None;
                 }
+                // Restart / Shut down: the row asks first (« Restart now? »), the menu stays open.
+                if matches!(action, Action::Restart | Action::Shutdown) {
+                    let label = Self::confirm_label(self.lang, action);
+                    if let Some(m) = self.menu.as_mut() {
+                        m.entries[row].action = if action == Action::Restart { Action::RestartConfirm } else { Action::ShutdownConfirm };
+                        m.entries[row].label = label;
+                    }
+                    return None;
+                }
                 self.menu = None;
                 return self.act(target, action);
             }
@@ -2590,6 +2610,47 @@ impl Dock {
         // The focused window (minimizes), else the first one still on screen, else the first (restores).
         let w = app.windows.iter().find(|w| w.is_active).or_else(|| app.windows.iter().find(|w| !w.is_minimized)).unwrap_or(&app.windows[0]);
         Some(Command::Activate(w.hwnd))
+    }
+
+    /// The glass menu for a widget's own popup (`Act::TrayMenu`, `Act::PowerMenu`), at the cursor, over its flyout.
+    fn open_popup(&mut self, req: Act, m: &mut dyn Measure, s: f32) {
+        let ui = |key: &'static str| i18n::ui(self.lang, key);
+        let e = |action: Action, label: &'static str, sep: bool| menu::Entry { action, label, icon: ' ', enabled: true, separator_before: sep };
+        let (target, entries, extra) = match req {
+            Act::TrayMenu(id, pin, pinned, has_menu) => {
+                let mut v = vec![if pinned { e(Action::Unpin, ui("tray.unpin"), false) } else { e(Action::Pin, ui("tray.pin"), false) }];
+                if has_menu {
+                    v.push(e(Action::AppMenu, ui("tray.appMenu"), true));
+                }
+                v.push(e(Action::Open, ui("tray.open"), !has_menu));
+                v.push(e(Action::Settings, ui("tray.settings"), false));
+                v.push(e(Action::Quit, ui("tray.quit"), true));
+                (Target::Tray { id, pin }, v, Vec::new())
+            }
+            Act::PowerMenu => {
+                let v = vec![
+                    e(Action::Lock, ui("sysmenu.lock"), false),
+                    e(Action::Sleep, ui("sysmenu.sleep"), false),
+                    e(Action::Restart, ui("sysmenu.restart"), true),
+                    e(Action::Shutdown, ui("sysmenu.shutdown"), false),
+                ];
+                (Target::Power, v, vec![Self::confirm_label(self.lang, Action::Restart), Self::confirm_label(self.lang, Action::Shutdown)])
+            }
+            _ => return,
+        };
+        self.close_preview();
+        let style = TextStyle { size: MENU_FONT * s, weight: 400, icons: false };
+        let label_w = entries.iter().map(|e| e.label).chain(extra).map(|l| m.measure(l, style)[0] / s).fold(0.0, f32::max);
+        self.menu = Some(Menu::placed(target, entries, label_w, self.cursor, self.window, self.rtl(), self.top()));
+    }
+
+    /// The question a Restart / Shut down row turns into: « Restart now? » (the first sentence of the confirmation).
+    fn confirm_label(lang: Lang, action: Action) -> &'static str {
+        let full = i18n::ui(lang, if action == Action::Restart { "sysmenu.confirmRestart" } else { "sysmenu.confirmShutdown" });
+        match full.find(['?', '？', '؟']) {
+            Some(i) => menu::intern(full[..i + full[i..].chars().next().map_or(1, char::len_utf8)].to_string()),
+            None => full,
+        }
     }
 
     fn open_menu(&mut self, key: Option<Key>, at: (f32, f32), m: &mut dyn Measure, s: f32) {
@@ -2734,6 +2795,39 @@ impl Dock {
     }
 
     fn act(&mut self, target: Target, action: Action) -> Option<Command> {
+        // A hidden icon's menu: run by the widgets' side effects, never the dock's own Open / Settings / Quit.
+        if let Target::Tray { id, pin } = &target {
+            use lucent_core::win32::tray_icons::Action as T;
+            let act = match action {
+                Action::Pin => Act::TrayPin(pin.clone(), true),
+                Action::Unpin => Act::TrayPin(pin.clone(), false),
+                Action::AppMenu => Act::Tray(id.clone(), T::Menu),
+                Action::Open => Act::Tray(id.clone(), T::Open),
+                Action::Settings => Act::Tray(id.clone(), T::Settings),
+                Action::Quit => Act::Tray(id.clone(), T::Quit),
+                _ => return None,
+            };
+            // The card stays open under the app's own menu (it closes with the next click elsewhere, as any menu), and
+            // after Quit (several apps can be quit in a row) or a pin change; Open / Settings are done with it.
+            if matches!(action, Action::Open | Action::Settings) {
+                self.widgets.close();
+            }
+            self.pending_acts.push(act);
+            return None;
+        }
+        if target == Target::Power {
+            use lucent_core::win32::power::PowerAction as P;
+            let a = match action {
+                Action::Lock => P::Lock,
+                Action::Sleep => P::Sleep,
+                Action::RestartConfirm => P::Restart,
+                Action::ShutdownConfirm => P::Shutdown,
+                _ => return None,
+            };
+            self.widgets.close();
+            self.pending_acts.push(Act::Power(a));
+            return None;
+        }
         if let Target::Widget(k) = &target {
             let inst = self.widgets.items.get(*k).map(|it| it.instance.clone());
             match action {

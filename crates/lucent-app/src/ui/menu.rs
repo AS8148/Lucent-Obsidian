@@ -52,6 +52,15 @@ pub enum Action {
     PosTop,
     PosLeft,
     PosRight,
+    /// A background app's own right-click menu (hidden icons).
+    AppMenu,
+    /// Start menu power choices; Restart / Shut down ask once more in place (the row becomes the question).
+    Lock,
+    Sleep,
+    Restart,
+    Shutdown,
+    RestartConfirm,
+    ShutdownConfirm,
 }
 
 /// The four edges for the bar's own menu, the current one checked; `position` is `Settings::position`.
@@ -80,6 +89,10 @@ pub enum Target {
     /// The Start button.
     Start,
     Dock,
+    /// A hidden icon (notification area app): its tray id and its pin name.
+    Tray { id: String, pin: String },
+    /// The Start menu's power button.
+    Power,
 }
 
 pub const ROW_H: f32 = 28.0;
@@ -121,6 +134,11 @@ impl Action {
             Action::AppIconReset => "image",
             Action::TaskManager => "activity",
             Action::Undo => "undo-2",
+            Action::AppMenu => "list",
+            Action::Lock => "lock",
+            Action::Sleep => "moon",
+            Action::Restart | Action::RestartConfirm => "rotate-cw",
+            Action::Shutdown | Action::ShutdownConfirm => "power",
             Action::PosBottom | Action::PosTop | Action::PosLeft | Action::PosRight | Action::StartSquare | Action::StartCircle | Action::StartOval => return None,
         })
     }

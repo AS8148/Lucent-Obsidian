@@ -56,6 +56,10 @@ pub enum Act {
     Tray(String, tray_icons::Action),
     /// Keep a hidden icon on the bar, or not (`tray_pinned` name).
     TrayPin(String, bool),
+    /// Not run: the dock opens its glass menu for this hidden icon, at the cursor (id, pin name, pinned, own menu).
+    TrayMenu(String, String, bool, bool),
+    /// Not run: the dock opens its glass menu with the power choices, at the cursor.
+    PowerMenu,
     /// Windows' notification center: one gone, all gone.
     NoteDismiss(u32),
     NotesClear,
@@ -748,6 +752,7 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
                 poller.now(Need::Usb);
             })
         }
+        Act::TrayMenu(..) | Act::PowerMenu => {}
         Act::Tray(id, action) => {
             let poller = poller.clone();
             slow("tray", move || {
