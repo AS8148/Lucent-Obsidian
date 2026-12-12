@@ -507,11 +507,28 @@ fn pinned_shortcuts() -> Vec<PinnedShortcut> {
     items.into_iter().map(|(path, name, target)| PinnedShortcut { path, name, target }).collect()
 }
 
+/// Last parts of a dotted exe name that say nothing about the app (`WhatsApp.Root`, `Foo.Desktop`).
+const GENERIC_PARTS: &[&str] = &["root", "main", "app", "desktop", "client", "shell", "host", "windows"];
+
+/// A file stem without a generic last part: `WhatsApp.Root` -> `WhatsApp`, `Foo.Desktop` -> `Foo`.
+pub fn tidy_stem(stem: &str) -> &str {
+    match stem.rsplit_once('.') {
+        Some((head, last)) if !head.is_empty() && GENERIC_PARTS.iter().any(|g| last.eq_ignore_ascii_case(g)) => head,
+        _ => stem,
+    }
+}
+
+/// `tidy_stem` for a name that looks like a file stem (one word): "WhatsApp.Root" -> "WhatsApp",
+/// "Google Chrome" stays as it is.
+pub fn tidy_name(name: &str) -> &str {
+    if name.contains(char::is_whitespace) { name } else { tidy_stem(name) }
+}
+
 pub fn display_name(exe: &str, fallback_title: &str) -> String {
     Path::new(exe)
         .file_stem()
         .map(|s| {
-            let mut name = s.to_string_lossy().to_string();
+            let mut name = tidy_stem(&s.to_string_lossy()).to_string();
             if let Some(first) = name.get_mut(0..1) {
                 first.make_ascii_uppercase();
             }
@@ -524,12 +541,13 @@ pub fn display_name(exe: &str, fallback_title: &str) -> String {
 static FRIENDLY_CACHE: Lazy<Mutex<LruCache<String>>> = Lazy::new(|| Mutex::new(LruCache::new(ICON_CACHE_CAPACITY)));
 
 /// The executable's own product name (version-info `FileDescription`, e.g. "Google Chrome"), falling
-/// back to the capitalized file stem. Cached in a bounded LRU.
+/// back to the capitalized file stem. A description that is just a dotted file name (WhatsApp's is
+/// "WhatsApp.Root") loses its generic last part too. Cached in a bounded LRU.
 pub fn friendly_name(exe: &str) -> String {
     if let Some(hit) = FRIENDLY_CACHE.lock().get(exe) {
         return hit;
     }
-    let name = version_description(exe).unwrap_or_else(|| display_name(exe, ""));
+    let name = version_description(exe).map(|d| tidy_name(&d).to_string()).unwrap_or_else(|| display_name(exe, ""));
     FRIENDLY_CACHE.lock().insert(exe.to_string(), name.clone());
     name
 }
@@ -1678,6 +1696,33 @@ mod tests {
             assert!(drop_name(&path).is_none());
         }
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_generic_last_part_is_left_out_of_exe_names() {
+        assert_eq!(tidy_stem("WhatsApp.Root"), "WhatsApp");
+        assert_eq!(tidy_stem("Foo.Desktop"), "Foo");
+        assert_eq!(tidy_stem("Bar.APP"), "Bar");
+        assert_eq!(tidy_stem("Foo.Bar.App"), "Foo.Bar");
+        // Only one known generic part, and never the whole name.
+        assert_eq!(tidy_stem("Foo.Bar"), "Foo.Bar");
+        assert_eq!(tidy_stem("Flow.Launcher"), "Flow.Launcher");
+        assert_eq!(tidy_stem("Notepad++"), "Notepad++");
+        assert_eq!(tidy_stem("node.js"), "node.js");
+        assert_eq!(tidy_stem(".Root"), ".Root");
+        assert_eq!(tidy_stem(".app"), ".app");
+        assert_eq!(tidy_stem("WhatsApp.Root."), "WhatsApp.Root.");
+        assert_eq!(tidy_stem("App"), "App");
+        assert_eq!(tidy_stem(""), "");
+    }
+
+    #[test]
+    fn only_one_word_names_are_tidied() {
+        assert_eq!(tidy_name("WhatsApp.Root"), "WhatsApp");
+        assert_eq!(tidy_name("Google Chrome"), "Google Chrome");
+        assert_eq!(tidy_name("Contoso Host.App"), "Contoso Host.App");
+        assert_eq!(tidy_name("Foo.Bar"), "Foo.Bar");
+        assert_eq!(tidy_name(".Root"), ".Root");
     }
 
     #[test]
