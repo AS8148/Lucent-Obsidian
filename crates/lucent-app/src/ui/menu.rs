@@ -7,7 +7,6 @@ use lucent_core::i18n::{self, Dock, Lang};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Open,
-    NewWindow,
     /// « Exécuter en tant qu'administrateur » (Windows asks through its UAC prompt).
     RunAsAdmin,
     Close,
@@ -63,6 +62,10 @@ pub enum Action {
     Shutdown,
     RestartConfirm,
     ShutdownConfirm,
+    /// Shift + right click, the rows the shell owns: the app's folder, its path on the clipboard, its properties page.
+    Reveal,
+    CopyPath,
+    Properties,
 }
 
 /// The four edges for the bar's own menu, the current one checked; `position` is `Settings::position`.
@@ -117,7 +120,6 @@ impl Action {
     pub fn lucide(self) -> Option<&'static str> {
         Some(match self {
             Action::Open => "external-link",
-            Action::NewWindow => "app-window",
             Action::RunAsAdmin => "shield",
             Action::Close => "x",
             Action::EndTask => "circle-x",
@@ -141,6 +143,9 @@ impl Action {
             Action::Lock => "lock",
             Action::Sleep => "moon",
             Action::Restart | Action::RestartConfirm => "rotate-cw",
+            Action::Reveal => "external-link",
+            Action::CopyPath => return None,
+            Action::Properties => "settings-2",
             Action::Shutdown | Action::ShutdownConfirm => "power",
             Action::PosBottom | Action::PosTop | Action::PosLeft | Action::PosRight | Action::StartSquare | Action::StartCircle | Action::StartOval => return None,
         })
@@ -159,14 +164,9 @@ pub fn app_entries(lang: Lang, windows: usize, can_launch: bool, pinned: bool) -
 
 /// `app_entries` plus the Start menu pins (`in_start`: None = no Start menu choice offered).
 pub fn app_entries_with(lang: Lang, windows: usize, can_launch: bool, pinned: bool, in_start: Option<bool>) -> Vec<Entry> {
-    let mut e = vec![if windows > 0 {
-        entry(Action::NewWindow, i18n::dock(lang, Dock::NewWindow), '\u{E78B}', can_launch, false)
-    } else {
-        entry(Action::Open, i18n::dock(lang, Dock::Open), '\u{E8A7}', can_launch, false)
-    }];
-    if can_launch {
-        e.push(entry(Action::RunAsAdmin, i18n::ui(lang, "menu.runAsAdmin"), '\u{E7EF}', true, false));
-    }
+    // No « open » row and no « run as administrator » here: Windows' own app menu has neither — the icon opens the app,
+    // and the shell's menu (Shift + right click) carries the rest.
+    let mut e = Vec::new();
     if windows > 0 {
         let label = i18n::dock(lang, if windows == 1 { Dock::CloseWindow } else { Dock::CloseWindows });
         e.push(entry(Action::Close, label, '\u{E711}', true, false));
@@ -188,8 +188,32 @@ pub fn app_entries_with(lang: Lang, windows: usize, can_launch: bool, pinned: bo
         None => {}
     }
     if can_launch {
-        e.push(entry(Action::Uninstall, i18n::ui(lang, "apps.uninstall"), '', true, true));
+        e.push(entry(Action::Uninstall, i18n::ui(lang, "apps.uninstall"), '\u{E7B8}', true, true));
     }
+    e
+}
+
+/// Shift + right click on an icon: the entries Windows' shell menu has (Open, file location, run as administrator,
+/// copy as path, properties), drawn in Lucent's own style instead of the system's.
+pub fn shell_entries(lang: Lang, windows: usize, has_target: bool, on_disk: bool, pinned: bool) -> Vec<Entry> {
+    let mut e = vec![
+        entry(Action::Open, i18n::dock(lang, Dock::Open), '\u{E8A7}', has_target, false),
+        // « File location », « Copy as path » and « Properties » work on a file: a packaged app's target is a shell
+        // item (`shell:AppsFolder\<AUMID>`), which has no folder to open, no path to copy and no property sheet.
+        entry(Action::Reveal, i18n::ui(lang, "menu.fileLocation"), '\u{E838}', on_disk, false),
+        entry(Action::RunAsAdmin, i18n::ui(lang, "menu.runAsAdmin"), '\u{E7EF}', has_target, false),
+        entry(Action::CopyPath, i18n::ui(lang, "menu.copyPath"), '\u{E8C8}', on_disk, false),
+        entry(Action::Properties, i18n::ui(lang, "menu.properties"), '\u{E713}', on_disk, false),
+    ];
+    if windows > 0 {
+        let label = i18n::dock(lang, if windows == 1 { Dock::CloseWindow } else { Dock::CloseWindows });
+        e.push(entry(Action::Close, label, '\u{E711}', true, true));
+    }
+    e.push(if pinned {
+        entry(Action::Unpin, i18n::dock(lang, Dock::Unpin), '\u{E77A}', true, true)
+    } else {
+        entry(Action::Pin, i18n::dock(lang, Dock::Pin), '\u{E718}', has_target, true)
+    });
     e
 }
 
@@ -246,6 +270,8 @@ pub fn dock_entries(lang: Lang) -> Vec<Entry> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
     pub target: Target,
+    /// The app's name and icon at the top, as the Windows taskbar's app menu has; None on the bar's own menus.
+    pub title: Option<Title>,
     pub entries: Vec<Entry>,
     /// Panel `[x, y, w, h]`.
     pub rect: [f32; 4],
@@ -254,26 +280,46 @@ pub struct Menu {
     /// Separator lines.
     pub seps: Vec<[f32; 4]>,
     pub hover: Option<usize>,
+    /// Where the title sits (empty when there is none).
+    pub title_rect: [f32; 4],
 }
+
+/// The header row: an app icon, its name, and a rule under it. Nothing to click.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Title {
+    pub label: &'static str,
+    pub icon_key: String,
+}
+
+/// Header height and the rule under it.
+pub const TITLE_H: f32 = 34.0;
 
 impl Menu {
     /// `label_w`: the widest label (CSS px); `anchor`: the cursor; `bounds`: the window size; all CSS px.
     #[cfg(test)]
     pub fn new(target: Target, entries: Vec<Entry>, label_w: f32, anchor: (f32, f32), bounds: (f32, f32), rtl: bool) -> Menu {
-        Menu::placed(target, entries, label_w, anchor, bounds, rtl, false)
+        Menu::placed(target, entries, label_w, anchor, bounds, rtl, false, None)
     }
 
-    /// `below`: a top dock opens its menu under the cursor.
-    pub fn placed(target: Target, entries: Vec<Entry>, label_w: f32, anchor: (f32, f32), bounds: (f32, f32), rtl: bool, below: bool) -> Menu {
+    /// `below`: a top dock opens its menu under the cursor. `title`: the app header, None on the bar's own menus.
+    pub fn placed(target: Target, entries: Vec<Entry>, label_w: f32, anchor: (f32, f32), bounds: (f32, f32), rtl: bool, below: bool, title: Option<Title>) -> Menu {
         let w = (2.0 * ROW_INSET + LABEL_X + label_w + 8.0).max(MIN_W).min(bounds.0 - 16.0);
         // The edge choices share one row of four cells (icons only).
         let joined = |i: usize| i > 0 && entries[i].action.is_edge() && entries[i - 1].action.is_edge();
-        let h = 2.0 * PAD_Y + entries.iter().enumerate().filter(|&(i, _)| !joined(i)).map(|(_, e)| ROW_H + if e.separator_before { SEP_H } else { 0.0 }).sum::<f32>();
+        // The header sits under the top padding, with its own rule below it.
+        let head = if title.is_some() { TITLE_H + SEP_H } else { 0.0 };
+        let h = 2.0 * PAD_Y + head + entries.iter().enumerate().filter(|&(i, _)| !joined(i)).map(|(_, e)| ROW_H + if e.separator_before { SEP_H } else { 0.0 }).sum::<f32>();
         let x = if rtl { anchor.0 - w } else { anchor.0 };
         let left = x.min(bounds.0 - w - 8.0).max(8.0);
         let top = if below { (anchor.1 + 4.0).min(bounds.1 - h - 8.0).max(8.0) } else { (anchor.1 - h - 4.0).max(8.0) };
         let (mut rows, mut seps) = (Vec::new(), Vec::new());
-        let mut y = top + PAD_Y;
+        let mut y = top + PAD_Y + head;
+        let title_rect = if title.is_some() {
+            seps.insert(0, [left + 8.0, top + PAD_Y + TITLE_H + 4.0, w - 16.0, 1.0]);
+            [left, top + PAD_Y, w, TITLE_H]
+        } else {
+            [0.0; 4]
+        };
         let cell = (w - 2.0 * ROW_INSET) / 4.0;
         for (i, e) in entries.iter().enumerate() {
             if joined(i) {
@@ -288,7 +334,7 @@ impl Menu {
             rows.push([left + ROW_INSET, y, if e.action.is_edge() { cell } else { w - 2.0 * ROW_INSET }, ROW_H]);
             y += ROW_H;
         }
-        Menu { target, entries, rect: [left, top, w, h], rows, seps, hover: None }
+        Menu { target, title, entries, rect: [left, top, w, h], rows, seps, hover: None, title_rect }
     }
 
     pub fn contains(&self, p: (f32, f32)) -> bool {
@@ -324,13 +370,53 @@ mod tests {
     #[test]
     fn app_menus_follow_the_app_state() {
         let actions = |e: Vec<Entry>| e.iter().map(|e| e.action).collect::<Vec<_>>();
-        assert_eq!(actions(app_entries(Lang::En, 0, true, false)), [Action::Open, Action::RunAsAdmin, Action::Pin, Action::Uninstall]);
-        assert_eq!(actions(app_entries(Lang::En, 2, true, true)), [Action::NewWindow, Action::RunAsAdmin, Action::Close, Action::EndTask, Action::Unpin, Action::Uninstall]);
-        assert_eq!(app_entries(Lang::En, 2, true, true)[2].label, "Close all windows");
-        assert_eq!(app_entries(Lang::Fr, 0, true, false)[0].label, "Ouvrir");
-        // Nothing can start it again (web app with no Start entry): Open and Pin are greyed out.
+        // Windows' own app menu has no « open » row and no « run as administrator »: the icon opens it, Shift is the shell.
+        assert_eq!(actions(app_entries(Lang::En, 0, true, false)), [Action::Pin, Action::Uninstall]);
+        assert_eq!(actions(app_entries(Lang::En, 2, true, true)), [Action::Close, Action::EndTask, Action::Unpin, Action::Uninstall]);
+        assert_eq!(app_entries(Lang::En, 2, true, true)[0].label, "Close all windows");
+        assert_eq!(app_entries(Lang::Fr, 1, true, true)[0].label, "Fermer la fenêtre");
+        // Nothing can start it again (web app with no Start entry): the pin is greyed out.
         assert!(app_entries(Lang::En, 0, false, false).iter().all(|e| !e.enabled));
         assert_eq!(dock_entries(Lang::Ar)[4].label, "استعادة شريط المهام والخروج");
+    }
+
+    #[test]
+    fn the_extended_menu_lists_the_shells_own_rows() {
+        let e = shell_entries(Lang::En, 1, true, true, true);
+        assert_eq!(
+            e.iter().map(|x| x.action).collect::<Vec<_>>(),
+            [Action::Open, Action::Reveal, Action::RunAsAdmin, Action::CopyPath, Action::Properties, Action::Close, Action::Unpin]
+        );
+        assert_eq!(e[1].label, "File location");
+        assert_eq!(shell_entries(Lang::Fr, 0, true, true, false)[1].label, "Emplacement du fichier");
+        assert_eq!(shell_entries(Lang::Ru, 0, true, true, false)[1].label, "Расположение файла");
+        assert_eq!(shell_entries(Lang::De, 0, true, true, false)[4].label, "Eigenschaften");
+        // A web app with no Start entry and no exe: every shell row is greyed out, the pin too.
+        assert!(shell_entries(Lang::En, 0, false, false, false).iter().take(5).all(|x| !x.enabled));
+    }
+
+    #[test]
+    fn a_packaged_app_keeps_only_the_rows_that_need_no_file() {
+        // Its target is `shell:AppsFolder\<AUMID>`: Open and Run as administrator can run it, the three rows that
+        // work on a file cannot, and they are greyed instead of clicking through to nothing.
+        let e = shell_entries(Lang::En, 0, true, false, false);
+        let rows: Vec<(Action, bool)> = e.iter().map(|x| (x.action, x.enabled)).collect();
+        assert!(rows.contains(&(Action::Open, true)) && rows.contains(&(Action::RunAsAdmin, true)), "{rows:?}");
+        for a in [Action::Reveal, Action::CopyPath, Action::Properties] {
+            assert!(rows.contains(&(a, false)), "{a:?} works on a file: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn an_app_menu_carries_its_header() {
+        let plain = Menu::new(Target::Dock, dock_entries(Lang::En), 150.0, (100.0, 400.0), (1920.0, 600.0), false);
+        let title = Title { label: "Hermes Agent", icon_key: "hermes".into() };
+        let titled = Menu::placed(Target::Dock, dock_entries(Lang::En), 150.0, (100.0, 400.0), (1920.0, 600.0), false, false, Some(title));
+        assert_eq!(titled.rect[3], plain.rect[3] + TITLE_H + SEP_H, "the header and its rule");
+        assert_eq!(titled.rect[1], plain.rect[1] - TITLE_H - SEP_H, "it grows upward from the cursor");
+        assert_eq!(titled.title_rect[1] + TITLE_H + 4.0, titled.seps[0][1], "the rule sits under the name");
+        assert_eq!(titled.rows[0][1], titled.title_rect[1] + TITLE_H + SEP_H, "the rows start under the rule");
+        assert!(titled.row_at((150.0, titled.title_rect[1] + 4.0)).is_none(), "the header is not a row");
     }
 
     #[test]

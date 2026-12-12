@@ -63,7 +63,7 @@ use std::time::{Duration, Instant};
 use lucent_core::events::{EventSink, Sink};
 use lucent_core::host::{HostRef, SimpleHost};
 use lucent_core::providers::api_poller;
-use lucent_core::win32::{app_search, audio, clipboard, media_smtc, screen_time, telemetry};
+use lucent_core::win32::{app_search, audio, clipboard, media_smtc, screen_time, shell_menu, telemetry};
 use lucent_core::graphics::{self, dxgi_capture};
 use lucent_core::i18n::{self, Lang};
 use lucent_core::storage::db::Db;
@@ -484,12 +484,23 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
     let _ = std::thread::Builder::new().name("lucent-action".into()).spawn(move || {
         let result = match &cmd {
             Command::Launch(target) => apps_enum::launch(target),
-            Command::NewWindow(target) => apps_enum::launch_new_window(target),
             Command::RunAsAdmin(target) => apps_enum::launch_elevated(target),
             Command::Activate(hwnd) => genie::activate_window(*hwnd, icon.filter(|_| !motion::reduced())),
             Command::Focus(hwnd) => window_previews::focus(*hwnd),
             Command::Close(hwnds) => hwnds.iter().map(|&h| apps_enum::close_window(h)).collect(),
             Command::Kill(hwnds) => kill_windows(hwnds),
+            Command::Reveal(target) => {
+                shell_menu::reveal(target);
+                Ok(())
+            }
+            Command::CopyPath(target) => {
+                shell_menu::verb(target.clone(), "copyaspath");
+                Ok(())
+            }
+            Command::Properties(target) => {
+                shell_menu::properties(target.clone());
+                Ok(())
+            }
             Command::Pin { target, name, icon_key } => {
                 let exe = apps_enum::target_exe(target);
                 Db::open()
@@ -3806,7 +3817,10 @@ impl ApplicationHandler<UserEvent> for App {
                 bar.dock.wheel(lines);
                 bar.redraw();
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                self.bars[i].dock.set_shift(m.state().shift_key());
+            }
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
                 let bar = &mut self.bars[i];
                 bar.dock.key_input(KeyIn::Text(text));

@@ -8,6 +8,7 @@ pub mod file_search;
 pub mod games;
 pub mod appbar;
 pub mod apps_enum;
+pub mod shell_menu;
 pub mod audio;
 pub mod bluetooth;
 pub mod brightness;
