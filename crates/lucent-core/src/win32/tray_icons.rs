@@ -16,8 +16,9 @@
 //!    Lucent never reads another process's memory: registry, process list and UIA only.
 //!
 //! Icons: the one the app shows now (`tray_host`: UniKey's V / E), else the executable's (SHGetFileInfo, bounded LRU), else one of the app's window icons
-//! (WM_GETICON / GCLP_HICON), else the shell's `IconSnapshot`; with none the dock draws a fallback
-//! glyph; an item is never dropped for lack of an icon.
+//! (WM_GETICON / GCLP_HICON), else the shell's `IconSnapshot`. An executable without an icon resource (the shell would
+//! answer with its blank program icon) takes the `IconSnapshot` first, then a window icon (`icon_order`). With none the dock
+//! draws a fallback glyph; an item is never dropped for lack of an icon.
 //!
 //! **Actions** act on the application, never on the shell:
 //! * Open: restore + focus the app's main window; else a silent UIA Invoke when the item happens
@@ -54,7 +55,7 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
     TreeScope_Descendants, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
 };
-use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::Win32::UI::Shell::{ExtractIconExW, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW,
@@ -65,6 +66,7 @@ use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
 use super::tray_host::{self, Click};
 use super::{apps_enum, from_wide, wide};
+use crate::lru::LruCache;
 
 const SETTINGS_KEY: &str = r"Control Panel\NotifyIconSettings";
 const STREAMS_KEY: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\TrayNotify";
@@ -217,6 +219,24 @@ fn is_shell_owned(exe_lower: &str) -> bool {
     exe_lower.ends_with("\\explorer.exe") || exe_lower.ends_with("\\monotificationux.exe") || exe_lower.ends_with("\\rundll32.exe")
 }
 
+/// Where a tray app's picture comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconSource {
+    Exe,
+    Window,
+    Snapshot,
+}
+
+/// Sources to try, best first. Without an icon resource the exe's shell icon is the blank program
+/// icon, and a window icon is often that same blank icon, so the tray's own picture comes first.
+pub fn icon_order(exe_has_icon: bool) -> &'static [IconSource] {
+    if exe_has_icon {
+        &[IconSource::Exe, IconSource::Window, IconSource::Snapshot]
+    } else {
+        &[IconSource::Snapshot, IconSource::Window]
+    }
+}
+
 /// Drop bidi / zero-width marks shells put in tooltips (U+202A before "Microsoft 365…").
 pub fn clean_name(s: &str) -> String {
     s.lines()
@@ -274,6 +294,19 @@ impl Absent {
 }
 
 static ABSENT: Lazy<Mutex<Absent>> = Lazy::new(|| Mutex::new(Absent::default()));
+
+static OWN_ICON: Lazy<Mutex<LruCache<bool>>> = Lazy::new(|| Mutex::new(LruCache::new(apps_enum::ICON_CACHE_CAPACITY)));
+
+/// The executable carries an icon resource (index -1 only counts them). Cached per path in a bounded LRU.
+fn has_own_icon(exe: &str) -> bool {
+    if let Some(hit) = OWN_ICON.lock().get(exe) {
+        return hit;
+    }
+    let wexe = wide(exe);
+    let own = unsafe { ExtractIconExW(PCWSTR(wexe.as_ptr()), -1, None, None, 0) } != 0;
+    OWN_ICON.lock().insert(exe.to_string(), own);
+    own
+}
 
 // ---------------------------------------------------------------------------------------------
 // Registry + processes
@@ -501,10 +534,13 @@ pub fn list() -> Vec<TrayIcon> {
             .find(|(exe, _)| *exe == lower)
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| candidates_for(&e.exe, &e.tooltip).into_iter().next().unwrap_or_default());
-        let icon_png = tray_host::icon_of(&lower)
-            .or_else(|| apps_enum::icon_data_url(&e.exe))
-            .or_else(|| window_icon_of(&pids(&lower)))
-            .or_else(|| e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))));
+        let icon_png = tray_host::icon_of(&lower).or_else(|| {
+            icon_order(has_own_icon(&lower)).iter().find_map(|source| match source {
+                IconSource::Exe => apps_enum::icon_data_url(&e.exe),
+                IconSource::Window => window_icon_of(&pids(&lower)),
+                IconSource::Snapshot => e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))),
+            })
+        });
         let has_menu = tray_host::clickable(&lower);
         if !has_menu && lower != own {
             tray_host::ask_again(&pids(&lower));
@@ -1066,6 +1102,18 @@ mod tests {
         assert_eq!(Action::parse("quit"), Some(Action::Quit));
         assert_eq!(Action::parse("open"), Some(Action::Open));
         assert!(Action::parse("right").is_none());
+    }
+
+    #[test]
+    fn an_exe_without_its_own_icon_shows_the_tray_picture_first() {
+        assert_eq!(icon_order(true), [IconSource::Exe, IconSource::Window, IconSource::Snapshot]);
+        assert_eq!(icon_order(false), [IconSource::Snapshot, IconSource::Window]);
+        let explorer = format!(r"{}\explorer.exe", std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()));
+        assert!(has_own_icon(&explorer.to_ascii_lowercase()));
+        // A Rust test binary has no icon resource; a missing file has none either.
+        let me = std::env::current_exe().unwrap().to_string_lossy().to_ascii_lowercase();
+        assert!(!has_own_icon(&me));
+        assert!(!has_own_icon(r"c:\no\such\app.exe"));
     }
 
     #[test]
