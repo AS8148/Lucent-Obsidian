@@ -23,12 +23,12 @@ pub fn overlay_style(style: u32) -> u32 {
     (style & !(WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0)) | WS_POPUP.0
 }
 
-pub fn prepare(hwnd: HWND, exclude_from_capture: bool) {
+pub fn prepare(hwnd: HWND, exclude_from_capture: bool, dock: bool) {
     use windows::Win32::UI::Shell::SetWindowSubclass;
     use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE};
     unsafe {
         // Before anything else: the subclass that keeps Windows from painting a caption band (see `overlay_proc`).
-        let _ = SetWindowSubclass(hwnd, Some(overlay_proc), OVERLAY_SUBCLASS, 0);
+        let _ = SetWindowSubclass(hwnd, Some(overlay_proc), OVERLAY_SUBCLASS, usize::from(dock));
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         if overlay_style(style) != style {
             SetWindowLongPtrW(hwnd, GWL_STYLE, overlay_style(style) as i32 as isize);
@@ -99,6 +99,7 @@ pub fn restore_if_minimized(hwnd: HWND, r: RECT) -> bool {
 }
 
 const OVERLAY_SUBCLASS: usize = 0x4C44; // "LD"
+const DOCK_CLICK_WINDOW: windows::core::PCWSTR = windows::core::w!("LucentObsidian.DockClickWindow");
 
 /// Takes off any blur Windows paints behind this window. Lucent never asks for one, but theming tools give acrylic to
 /// every window, and the dock's is screen-wide and mostly empty: half the screen was blurred. Cutting the window with
@@ -142,12 +143,32 @@ fn clear_foreign_blur(hwnd: HWND) {
 /// caption: activating the dock (a keyboard flyout, the Start menu) or losing activation sent WM_NCACTIVATE, and
 /// DefWindowProc painted the title bar on the layered window. lParam -1 = « do not repaint the non-client area »
 /// (the Tauri dock's fix for #36 / #23); winit still sees the message for its focus state.
-unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM, _id: usize, _data: usize) -> windows::Win32::Foundation::LRESULT {
+unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM, _id: usize, dock: usize) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetPropW, HTCLIENT, IsIconic, IsWindowVisible, MA_ACTIVATE, MA_NOACTIVATE, RemovePropW, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY};
+    if dock != 0 && msg == WM_MOUSEACTIVATE {
+        let target = HWND(unsafe { GetPropW(hwnd, DOCK_CLICK_WINDOW) }.0);
+        let left_click = lparam.0 as u16 == HTCLIENT as u16 && (lparam.0 >> 16) as u16 == WM_LBUTTONDOWN as u16;
+        if !target.is_invalid() {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+            let front = unsafe { GetForegroundWindow() };
+            let take_focus = left_click
+                && unsafe { target != front && IsWindowVisible(target).as_bool() && !IsIconic(target).as_bool()
+                    && GetAsyncKeyState(VK_CONTROL.0 as i32) >= 0 && GetAsyncKeyState(VK_SHIFT.0 as i32) >= 0 }
+                && needs_dock_mouse_activation(hwnd, front);
+            return windows::Win32::Foundation::LRESULT(if take_focus { MA_ACTIVATE } else { MA_NOACTIVATE } as isize);
+        }
+        if left_click && lucent_core::win32::win_key::native_start_open() {
+            return windows::Win32::Foundation::LRESULT(MA_ACTIVATE as isize);
+        }
+    }
+    if dock != 0 && msg == WM_NCDESTROY {
+        let _ = unsafe { RemovePropW(hwnd, DOCK_CLICK_WINDOW) };
+    }
     if msg == windows::Win32::UI::WindowsAndMessaging::WM_NCACTIVATE {
         return unsafe { DefSubclassProc(hwnd, msg, wparam, windows::Win32::Foundation::LPARAM(-1)) };
     }
-    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, WM_SHOWWINDOW, WM_TIMER};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_SHOWWINDOW, WM_TIMER};
     if msg == WM_TIMER && wparam.0 == OVERLAY_SUBCLASS {
         if unsafe { IsWindowVisible(hwnd) }.as_bool() {
             clear_foreign_blur(hwnd);
@@ -158,6 +179,16 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: windows::Wi
         clear_foreign_blur(hwnd);
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+fn needs_dock_mouse_activation(dock: HWND, foreground: HWND) -> bool {
+    use lucent_core::win32::dock::{d3d_fullscreen, foreground_info, monitor_rect_of, should_hide_for};
+    if lucent_core::win32::win_key::native_start_open() {
+        return true;
+    }
+    // Start can dismiss itself just before the mouse press, leaving the game foreground again.
+    let (Some(front), Some(monitor)) = (foreground_info(foreground), monitor_rect_of(dock)) else { return false };
+    should_hide_for(Some(&front), monitor, true) && (front.game || d3d_fullscreen())
 }
 
 /// Move + size in physical px, then move again: on a monitor with another scale the first move triggers
@@ -244,12 +275,38 @@ pub fn is_click_through(hwnd: HWND) -> bool {
 /// A flyout that takes the keyboard (search) lets the dock be activated while it is open, and only then:
 /// WS_EX_NOACTIVATE comes back the moment it closes, so a click on the dock never steals the focus otherwise.
 pub fn set_focusable(hwnd: HWND, on: bool) {
+    set_activation_style(hwnd, on);
+    if on {
+        take_foreground(hwnd);
+    }
+}
+
+/// Arm native mouse activation where an app can be selected. With WS_EX_NOACTIVATE set,
+/// Windows may never send the WM_MOUSEACTIVATE that lets the dock receive the foreground.
+pub fn set_dock_click_window(hwnd: HWND, target: Option<i64>, keyboard: bool) {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::UI::WindowsAndMessaging::{GetPropW, RemovePropW, SetPropW};
+    let target_handle = HANDLE(target.unwrap_or(0) as isize as *mut _);
+    unsafe {
+        let current = GetPropW(hwnd, DOCK_CLICK_WINDOW);
+        if current != target_handle {
+            if target.is_some() {
+                let _ = SetPropW(hwnd, DOCK_CLICK_WINDOW, Some(target_handle));
+            } else {
+                let _ = RemovePropW(hwnd, DOCK_CLICK_WINDOW);
+            }
+        }
+    }
+    set_activation_style(hwnd, target.is_some() || keyboard);
+}
+
+fn set_activation_style(hwnd: HWND, on: bool) {
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let bit = WS_EX_NOACTIVATE.0 as isize;
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if on { ex & !bit } else { ex | bit });
-        if on {
-            take_foreground(hwnd);
+        let wanted = if on { ex & !bit } else { ex | bit };
+        if ex != wanted {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
         }
     }
 }
@@ -450,7 +507,7 @@ mod tests {
             let back = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!(""), WS_POPUP | WINDOW_STYLE(6), 200, 200, 200, 200, None, None, None, None).unwrap();
             show_no_activate(back);
             let over = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, w!("Static"), w!(""), WS_POPUP, 200, 200, 200, 200, None, None, None, None).unwrap();
-            prepare(over, false);
+            prepare(over, false, true);
             show_no_activate(over);
             pump(500);
             let clear = pixel();

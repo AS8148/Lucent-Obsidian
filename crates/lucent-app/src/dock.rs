@@ -968,6 +968,32 @@ impl Dock {
         }
     }
 
+    /// Hit test the app window a dock click would switch to, before Windows hands over focus.
+    pub fn window_click_at(&self, p: (f32, f32)) -> Option<i64> {
+        let p = self.unfold(p);
+        if self.menu.is_some() || self.widgets.flyout_rect().is_some_and(|r| inside(r, p)) {
+            return None;
+        }
+        if let Some(preview) = self.preview.as_ref().filter(|pv| preview::inside(pv.rect, p)) {
+            let (index, close) = preview.item_at(p)?;
+            return (!close).then(|| preview.items[index].hwnd);
+        }
+        let pill = self.pill();
+        if self.bar_handle(p).is_some()
+            || (!self.settings.full_bar() && !self.settings.side()
+                && (p.1 < pill[1] + GRAB_RIM || p.1 > pill[1] + pill[3] - GRAB_RIM))
+        {
+            return None;
+        }
+        match self.key_at(p) {
+            Some(Key::App(id)) => match self.click_target(&id) {
+                Some(Command::Activate(hwnd)) => Some(hwnd),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Live DWM thumbnail boxes of the preview card, once it has faded in.
     pub fn live_thumbs(&self) -> Vec<(i64, [f32; 4])> {
         match &self.preview {
@@ -3129,6 +3155,9 @@ mod tests {
     #[test]
     fn clicks_launch_focus_minimize_and_restore() {
         let mut d = dock(Lang::En);
+        assert_eq!(d.window_click_at(centre(&d, "a")), None);
+        assert_eq!(d.window_click_at(centre(&d, "b")), Some(7));
+        assert_eq!(d.window_click_at(centre(&d, "c")), Some(9));
         assert_eq!({ let p = centre(&d, "a"); click(&mut d, Button::Left, p) }, Some(Command::Launch("a.lnk".into())));
         // Focused window: the click minimizes it (taskbar semantics live in lucent-core's `activation`).
         assert_eq!({ let p = centre(&d, "b"); click(&mut d, Button::Left, p) }, Some(Command::Activate(7)));

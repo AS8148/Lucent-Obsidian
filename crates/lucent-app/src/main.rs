@@ -473,13 +473,33 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 
 /// Side effects off the UI thread (launching waits on the shell, closing posts, pins hit SQLite). `icon`: the dock
 /// icon's screen rect for an activation, which then runs the genie (None: Windows' own animation).
-fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
+fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>, dock: HWND) {
+    // Begin the focus request in the mouse event. Verifying the target must not block drawing.
+    let (activation, focus) = match cmd {
+        Command::Activate(raw) => {
+            let hwnd = HWND(raw as isize as *mut _);
+            let activation = apps_enum::activation(hwnd);
+            let focus = if activation == Ok(apps_enum::Activation::Focus) { apps_enum::ClickFocus::begin(hwnd, dock) } else { None };
+            (Some(activation), focus)
+        }
+        Command::Focus(raw) => (None, apps_enum::ClickFocus::begin(HWND(raw as isize as *mut _), dock)),
+        _ => (None, None),
+    };
     let _ = std::thread::Builder::new().name("lucent-action".into()).spawn(move || {
+        if let Some(focus) = focus {
+            if let Err(e) = focus.finish() {
+                lucent_core::win32::exit_log(&format!("lucent-obsidian: dock focus: {e}"));
+            }
+            let _ = wake.send(());
+            return;
+        }
         let result = match &cmd {
             Command::Launch(target) => apps_enum::launch(target),
-            Command::NewWindow(target) => apps_enum::launch_new_window(target),
             Command::RunAsAdmin(target) => apps_enum::launch_elevated(target),
-            Command::Activate(hwnd) => genie::activate_window(*hwnd, icon.filter(|_| !motion::reduced())),
+            Command::NewWindow(target) => apps_enum::launch_new_window(target),
+            Command::Activate(raw) => activation.expect("activation captured for dock click").map(|action| {
+                genie::apply_activation(HWND(*raw as isize as *mut _), icon.filter(|_| !motion::reduced()), action);
+            }),
             Command::Focus(hwnd) => window_previews::focus(*hwnd),
             Command::Close(hwnds) => hwnds.iter().map(|&h| apps_enum::close_window(h)).collect(),
             Command::Kill(hwnds) => kill_windows(hwnds),
@@ -654,6 +674,8 @@ impl Bar {
             self.interactive = interactive;
             overlay::set_click_through(self.hwnd, !interactive);
         }
+        let click_window = if interactive { self.dock.window_click_at(self.cursor_local()) } else { None };
+        overlay::set_dock_click_window(self.hwnd, click_window, self.focused);
     }
 
     fn show(&mut self) {
@@ -669,6 +691,7 @@ impl Bar {
 
     fn hide(&mut self) {
         self.shown = false;
+        overlay::set_dock_click_window(self.hwnd, None, false);
         overlay::hide(self.hwnd);
         if self.main() && self.live() {
             graphics::set_paused(true);
@@ -1477,7 +1500,7 @@ impl App {
         let body = own_body(shared, &dock.settings);
         // The main dock is excluded right away (snapshot mode lets the core drop it once its still is taken); an
         // extra dock's capture thread sets its own exclusion before its first read.
-        overlay::prepare(hwnd, index == 0 && body == Body::Live && !self.snapshot());
+        overlay::prepare(hwnd, index == 0 && body == Body::Live && !self.snapshot(), true);
 
         let instance = self.gpus.first().map(|g| g.instance.clone()).unwrap_or_else(lucent_render::instance);
         let surface = instance.create_surface(window.clone()).map_err(|e| format!("create_surface: {e}"))?;
@@ -1926,7 +1949,6 @@ impl App {
                 return self.set_start_list(Some(list));
             }
             Command::Activate(hwnd) => {
-                note_foreground(unsafe { GetCurrentProcessId() });
                 // « Animation de fenêtre » off: Windows' own minimize / restore (no icon, no genie).
                 if self.settings.macos_window_animation {
                     icon = self.bars[i].icon_of(*hwnd);
@@ -1945,7 +1967,7 @@ impl App {
             }
             _ => {}
         }
-        run(cmd, icon, self.wake.clone());
+        run(cmd, icon, self.wake.clone(), self.bars.get(i).map_or(HWND::default(), |bar| bar.hwnd));
         // « Épingler au dock et au menu Démarrer »: the Start pin follows the dock pin.
         if let Some(next) = self.bars.get_mut(i).and_then(|b| b.dock.pending_cmd.take()) {
             self.command(i, Some(next), event_loop);
@@ -3756,10 +3778,14 @@ impl ApplicationHandler<UserEvent> for App {
                             overlay::take_foreground(bar.hwnd);
                         }
                         bar.dock.pointer_down(button, p);
-                        // A click that will minimize starts the genie snapshot on the press (< 8 ms to the first frame).
-                        if self.settings.macos_window_animation {
-                            if let Some(hwnd) = bar.dock.pressed_window() {
-                                note_foreground(unsafe { GetCurrentProcessId() });
+                        if let Some(hwnd) = bar.dock.pressed_window() {
+                            // Native Start may still be in front if the no-activate dock did not
+                            // receive WM_MOUSEACTIVATE. Take the focus on the actual app press.
+                            if win_key::native_start_open() {
+                                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(bar.hwnd) };
+                            }
+                            // A click that will minimize starts the genie snapshot on the press.
+                            if self.settings.macos_window_animation {
                                 genie::genie_prepare(hwnd);
                             }
                         }

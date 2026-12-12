@@ -1125,19 +1125,24 @@ pub enum Activation {
     Focus,
 }
 
-/// The click's effect on `hwnd`; Err once the window is gone. Shared by the Tauri dock (genie) and lucent-obsidian.
+fn activation_for_state(hwnd: HWND, foreground: HWND, minimized: bool) -> Activation {
+    if minimized {
+        Activation::Restore
+    } else if hwnd == foreground {
+        Activation::Minimize
+    } else {
+        Activation::Focus
+    }
+}
+
+/// Decide from the actual foreground. The last external window can still be highlighted
+/// in the dock while a Lucent panel has focus.
 pub fn activation(hwnd: HWND) -> Result<Activation, String> {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return Err("window no longer exists".into());
         }
-        Ok(if IsIconic(hwnd).as_bool() {
-            Activation::Restore
-        } else if last_external_foreground() == hwnd.0 as isize {
-            Activation::Minimize
-        } else {
-            Activation::Focus
-        })
+        Ok(activation_for_state(hwnd, GetForegroundWindow(), IsIconic(hwnd).as_bool()))
     }
 }
 
@@ -1203,6 +1208,131 @@ pub fn focus(hwnd: HWND) {
         if !SetForegroundWindow(hwnd).as_bool() {
             SwitchToThisWindow(hwnd, true);
         }
+    }
+}
+
+/// A foreground request from a real dock click, verified off the UI thread.
+pub struct ClickFocus {
+    target: isize,
+    previous: isize,
+    input: Option<u32>,
+    requested: bool,
+    delegated: bool,
+}
+
+impl ClickFocus {
+    pub fn begin(hwnd: HWND, dock: HWND) -> Option<Self> {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return None;
+            }
+            let input = last_input_tick();
+            let mut previous = GetForegroundWindow();
+            // Use the dock's click permission before offering it to the target process.
+            let mut requested = SetForegroundWindow(hwnd).as_bool();
+            if !requested && !dock.is_invalid() && previous != dock && SetForegroundWindow(dock).as_bool() {
+                // A no-activate dock can take focus explicitly on the click and hand it straight on.
+                previous = GetForegroundWindow();
+                requested = SetForegroundWindow(hwnd).as_bool();
+            }
+            // Only the async raise uses the target's input thread.
+            let delegated = if requested {
+                false
+            } else {
+                let pid = window_pid(hwnd);
+                pid != 0 && AllowSetForegroundWindow(pid).is_ok()
+            };
+            Some(Self { target: hwnd.0 as isize, previous: previous.0 as isize, input, requested, delegated })
+        }
+    }
+
+    pub fn finish(self) -> Result<(), String> {
+        let hwnd = HWND(self.target as *mut _);
+        if self.requested {
+            wait_for_activation(hwnd);
+        }
+        let front = unsafe { GetForegroundWindow() };
+        if owns_foreground(hwnd, front) {
+            return Ok(());
+        }
+        if !retry_click_focus(self.previous, front.0 as isize, self.input, last_input_tick()) {
+            return Ok(());
+        }
+        if !unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() } {
+            return Ok(());
+        }
+        // A visible window needs a Z-order activation, with its current size and placement intact.
+        // SW_RESTORE is for minimized windows and can unmaximize or unsnap a window.
+        let raised = raise_visible_window(hwnd);
+        if raised.is_ok() {
+            // Unlike SetForegroundWindow, ASYNCWINDOWPOS posts work to the target queue.
+            // Allow time for it to be processed and stop if a newer action takes priority.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(160);
+            loop {
+                let front = unsafe { GetForegroundWindow() };
+                if owns_foreground(hwnd, front) || !retry_click_focus(self.previous, front.0 as isize, self.input, last_input_tick()) {
+                    return Ok(());
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let front = unsafe { GetForegroundWindow() };
+        if owns_foreground(hwnd, front) || !retry_click_focus(self.previous, front.0 as isize, self.input, last_input_tick()) {
+            return Ok(());
+        }
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return Ok(());
+            }
+            // Keep the existing shell switch path for a window that refused the position request.
+            SwitchToThisWindow(hwnd, true);
+        }
+        wait_for_activation(hwnd);
+        if owns_foreground(hwnd, unsafe { GetForegroundWindow() }) {
+            return Ok(());
+        }
+        Err(format!(
+            "window did not become foreground (request accepted: {}, permission delegated: {}, raise queued: {})",
+            self.requested, self.delegated, raised.is_ok(),
+        ))
+    }
+}
+
+fn raise_visible_window(hwnd: HWND) -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos};
+    let flags = SWP_ASYNCWINDOWPOS | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+    unsafe { SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, flags) }
+}
+
+fn retry_click_focus(previous: isize, current: isize, click_input: Option<u32>, last_input: Option<u32>) -> bool {
+    click_input.is_some() && click_input == last_input && (current == previous || current == 0)
+}
+
+fn last_input_tick() -> Option<u32> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    unsafe { GetLastInputInfo(&mut info).as_bool() }.then_some(info.dwTime)
+}
+
+fn owns_foreground(hwnd: HWND, foreground: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor};
+    if hwnd == foreground {
+        return true;
+    }
+    // An app can bring up its owned dialog instead of the main window.
+    let owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
+    !owner.is_invalid() && unsafe { GetAncestor(foreground, GA_ROOTOWNER) } == owner
+}
+
+fn wait_for_activation(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SMTO_BLOCK, WM_NULL};
+    // The target receives cross-thread activation asynchronously. A bounded message lets
+    // it finish that work while the dock remains responsive, even if the target is hung.
+    unsafe {
+        let _ = SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_BLOCK | SMTO_ABORTIFHUNG, 120, None);
     }
 }
 
@@ -1723,6 +1853,24 @@ mod tests {
         assert_eq!(tidy_name("Contoso Host.App"), "Contoso Host.App");
         assert_eq!(tidy_name("Foo.Bar"), "Foo.Bar");
         assert_eq!(tidy_name(".Root"), ".Root");
+    }
+
+    #[test]
+    fn dock_click_uses_the_actual_foreground_for_minimize() {
+        let app = HWND(std::ptr::without_provenance_mut(1));
+        let settings = HWND(std::ptr::without_provenance_mut(2));
+        assert_eq!(activation_for_state(app, settings, false), Activation::Focus);
+        assert_eq!(activation_for_state(app, app, false), Activation::Minimize);
+        assert_eq!(activation_for_state(app, settings, true), Activation::Restore);
+    }
+
+    #[test]
+    fn dock_focus_retries_only_while_the_same_click_is_current() {
+        assert!(retry_click_focus(8, 8, Some(12), Some(12)));
+        assert!(retry_click_focus(8, 0, Some(12), Some(12)));
+        assert!(!retry_click_focus(8, 9, Some(12), Some(12)));
+        assert!(!retry_click_focus(8, 8, Some(12), Some(13)));
+        assert!(!retry_click_focus(8, 8, None, None));
     }
 
     #[test]

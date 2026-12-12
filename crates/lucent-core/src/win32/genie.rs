@@ -548,7 +548,7 @@ use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow
 /// the genie snapshot starts now instead of on release.
 pub fn genie_prepare(hwnd_raw: i64) {
     let hwnd = HWND(hwnd_raw as isize as *mut core::ffi::c_void);
-    if super::last_external_foreground() == hwnd.0 as isize && unsafe { !IsIconic(hwnd).as_bool() } {
+    if activation(hwnd) == Ok(Activation::Minimize) {
         prepare(hwnd);
     }
 }
@@ -557,8 +557,14 @@ pub fn genie_prepare(hwnd_raw: i64) {
 /// With `icon` (the dock icon's screen rect), minimize / restore run the genie animation.
 pub fn activate_window(hwnd_raw: i64, icon: Option<[i32; 4]>) -> Result<(), String> {
     let hwnd = HWND(hwnd_raw as isize as *mut core::ffi::c_void);
+    apply_activation(hwnd, icon, activation(hwnd)?);
+    Ok(())
+}
+
+/// Execute the action decided while handling the click, even if the foreground changed meanwhile.
+pub fn apply_activation(hwnd: HWND, icon: Option<[i32; 4]>, activation: Activation) {
     let icon = icon.map(|[left, top, right, bottom]| RECT { left, top, right, bottom }).filter(|r| r.right > r.left && r.bottom > r.top);
-    match activation(hwnd)? {
+    match activation {
         Activation::Restore => {
             unsafe {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -577,7 +583,6 @@ pub fn activate_window(hwnd_raw: i64, icon: Option<[i32; 4]>) -> Result<(), Stri
         },
         Activation::Focus => focus(hwnd),
     }
-    Ok(())
 }
 
 fn spawn(hwnd: HWND, job: impl FnOnce(HWND) + Send + 'static) {

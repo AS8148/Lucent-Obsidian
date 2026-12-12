@@ -109,7 +109,7 @@ impl Panel {
             return Err("not a Win32 window".into());
         };
         let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
-        overlay::prepare(hwnd, exclude);
+        overlay::prepare(hwnd, exclude, false);
         overlay::set_click_through(hwnd, false);
         let instance = gpus.first().map(|g| g.instance.clone()).unwrap_or_else(lucent_render::instance);
         let surface = instance.create_surface(window.clone()).map_err(|e| format!("create_surface: {e}"))?;
