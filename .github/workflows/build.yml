@@ -2,6 +2,8 @@ name: build
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       installer_run:
@@ -9,6 +11,10 @@ on:
 permissions:
   contents: read
   actions: read
+# A new push on the same branch or PR cancels the run it replaced.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   windows:
     if: ${{ !inputs.installer_run }}
@@ -38,7 +44,7 @@ jobs:
   # A clean Windows with the real Lucent installed, then the installer run the way Lucent's updater runs it.
   upgrade:
     needs: windows
-    if: ${{ !cancelled() && (needs.windows.result == 'success' || inputs.installer_run) }}
+    if: ${{ github.event_name != 'pull_request' && !cancelled() && (needs.windows.result == 'success' || inputs.installer_run) }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
