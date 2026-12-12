@@ -107,8 +107,8 @@ pub enum Act {
     AppIconReset(String),
     /// Put one more widget of this kind at the end of the dock (main.rs, topic `widget:add`).
     AddWidget(&'static str),
-    /// Synced lyrics of a track (artist, title, album, duration in s): answers `lyrics` with `{ key, lines }`.
-    Lyrics(String, String, String, i64),
+    /// Synced lyrics of a track (artist, title, album, duration in ms, sourceApp): answers `lyrics` with `{ key, lines }`.
+    Lyrics(String, String, String, i64, String),
     /// Todos of one list (the widget instance); every change answers with `todos:<list>`.
     LoadTodos(String),
     TodoAdd(String, String),
@@ -588,7 +588,7 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
         Act::ClipPin(id, p) => emit("clipboard:changed", value(&clipboard::set_pinned(id, p))),
         Act::ClipDelete(id) => emit("clipboard:changed", value(&clipboard::delete(id))),
         Act::ClipClear => emit("clipboard:changed", value(&clipboard::clear())),
-        Act::Lyrics(artist, title, album, dur) => {
+        Act::Lyrics(artist, title, album, dur_ms, source) => {
             let key = lyrics_key(&artist, &title);
             if let Some(lines) = LYRICS.lock().ok().and_then(|c| c.get(&key).cloned()) {
                 emit("lyrics", serde_json::json!({ "key": key, "lines": lines }));
@@ -596,7 +596,7 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
             }
             let host = host.clone();
             rt.spawn(async move {
-                let lines = match lucent_core::providers::lyrics::fetch(&artist, &title, &album, dur).await {
+                let lines = match lucent_core::providers::lyrics::fetch_for(&source, &artist, &title, &album, dur_ms).await {
                     Ok(l) => l,
                     Err(e) => {
                         // Offline or LRCLIB down: no line, retried on the next track.
@@ -604,13 +604,17 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
                         return;
                     }
                 };
+                let is_spotifast = lucent_core::providers::spotifast::is_spotifast_aumid(&source);
+                let cacheable = !lines.is_empty() || !is_spotifast;
                 let lines = value(&lines);
-                if let Ok(mut c) = LYRICS.lock() {
-                    // A small cache: the same tracks come back, the rest is cheap to ask again.
-                    if c.len() >= 64 {
-                        c.clear();
+                if cacheable {
+                    if let Ok(mut c) = LYRICS.lock() {
+                        // A small cache: the same tracks come back, the rest is cheap to ask again.
+                        if c.len() >= 64 {
+                            c.clear();
+                        }
+                        c.insert(key.clone(), lines.clone());
                     }
-                    c.insert(key.clone(), lines.clone());
                 }
                 host.emit("lyrics", serde_json::json!({ "key": key, "lines": lines }));
             });

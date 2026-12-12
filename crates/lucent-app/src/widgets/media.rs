@@ -42,7 +42,7 @@ pub(crate) use lucent_core::win32::meter::{exe_key, same_app};
 fn source_name(aumid: &str) -> String {
     // The players people use most, by name (Deezer's AUMID ends in « Music », browsers in their exe).
     let low = aumid.to_ascii_lowercase();
-    for (needle, name) in [("liner", "Liner"), ("spotify", "Spotify"), ("deezer", "Deezer"), ("zunemusic", "Media Player"), ("msedge", "Edge"), ("chrome", "Chrome"), ("firefox", "Firefox"), ("opera", "Opera"), ("brave", "Brave")] {
+    for (needle, name) in [("liner", "Liner"), ("spotifast", "Spotifast"), ("spotify", "Spotify"), ("deezer", "Deezer"), ("zunemusic", "Media Player"), ("msedge", "Edge"), ("chrome", "Chrome"), ("firefox", "Firefox"), ("opera", "Opera"), ("brave", "Brave")] {
         if low.contains(needle) {
             return name.into();
         }
@@ -352,8 +352,8 @@ impl DockWidget for Media {
             let key = lyrics_key(text(m, "artist"), text(m, "title"));
             if key != self.asked {
                 self.asked = key.clone();
-                let dur = (num(m, "durationMs").unwrap_or(0.0) / 1000.0).round() as i64;
-                ui.act(Act::Lyrics(text(m, "artist").into(), text(m, "title").into(), text(m, "album").into(), dur));
+                let dur_ms = num(m, "durationMs").unwrap_or(0.0).round() as i64;
+                ui.act(Act::Lyrics(text(m, "artist").into(), text(m, "title").into(), text(m, "album").into(), dur_ms, text(m, "sourceApp").into()));
             }
             let ly = cx.data.get("lyrics");
             if ly.get("key").and_then(Value::as_str) == Some(key.as_str()) {
@@ -716,6 +716,7 @@ mod tests {
         assert_eq!(exe_key("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "spotify");
         assert_eq!(exe_key(r"C:\Apps\MSEdge.exe"), "msedge");
         assert_eq!(source_name("Spotify.exe"), "Spotify");
+        assert_eq!(source_name("spotifast.exe"), "Spotifast");
         assert_eq!(source_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), "Media Player");
         assert_eq!(source_name("Deezer.62021768415AF_q7m17pa7q8kj0!Deezer.Music"), "Deezer");
         assert_eq!(source_name("Vlc.exe"), "Vlc");

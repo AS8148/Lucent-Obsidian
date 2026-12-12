@@ -8,12 +8,63 @@ pub type Line = (i64, String);
 
 /// The synced lyrics of a track, or an empty list when LRCLIB has none (or only plain, untimed lyrics).
 pub async fn fetch(artist: &str, title: &str, album: &str, duration_s: i64) -> Result<Vec<Line>, String> {
+    fetch_for("", artist, title, album, duration_s.saturating_mul(1000)).await
+}
+
+/// Fetches synced lyrics for the active `source` player (`sourceApp` AUMID), checking Spotifast's local lyrics cache
+/// first and retrying LRCLIB with cleaned artist/title strings when raw metadata misses.
+pub async fn fetch_for(source: &str, artist: &str, title: &str, album: &str, duration_ms: i64) -> Result<Vec<Line>, String> {
+    let from_spotifast = super::spotifast::is_spotifast_aumid(source);
+    if from_spotifast {
+        if let Some(cached) = super::spotifast::cached_lyrics(None, artist, title, album, duration_ms) {
+            return Ok(cached);
+        }
+    }
+
+    let duration_s = if duration_ms > 0 { (duration_ms + 500) / 1000 } else { 0 };
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(12))
         .user_agent(concat!("LucentObsidian/", env!("CARGO_PKG_VERSION"), " (Windows)"))
         .build()
         .map_err(|e| e.to_string())?;
+
+    let mut lrclib_err = None;
+    match search_lrclib(&client, artist, title, album, duration_s).await {
+        Ok(lines) if !lines.is_empty() => return Ok(lines),
+        Ok(_) => {}
+        Err(e) => lrclib_err = Some(e),
+    }
+
+    let cleaned_artist = super::spotifast::clean_artist(artist);
+    let cleaned_title = super::spotifast::clean_title(title);
+    if cleaned_artist != artist.trim() || cleaned_title != title.trim() {
+        match search_lrclib(&client, &cleaned_artist, &cleaned_title, album, duration_s).await {
+            Ok(lines) if !lines.is_empty() => return Ok(lines),
+            Ok(_) => {}
+            Err(e) if lrclib_err.is_none() => lrclib_err = Some(e),
+            Err(_) => {}
+        }
+    }
+
+    if from_spotifast {
+        // Spotifast fetches Spotify/LRCLIB asynchronously on track start; check once more after the network round-trip.
+        if let Some(cached) = super::spotifast::cached_lyrics(None, artist, title, album, duration_ms) {
+            return Ok(cached);
+        }
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        if let Some(cached) = super::spotifast::cached_lyrics(None, artist, title, album, duration_ms) {
+            return Ok(cached);
+        }
+    }
+
+    match lrclib_err {
+        Some(e) => Err(e),
+        None => Ok(Vec::new()),
+    }
+}
+
+async fn search_lrclib(client: &reqwest::Client, artist: &str, title: &str, album: &str, duration_s: i64) -> Result<Vec<Line>, String> {
     // Search, not the exact `/api/get`: players report album names and durations LRCLIB rarely matches exactly.
     let q = [("artist_name", artist), ("track_name", title)];
     let res = client.get("https://lrclib.net/api/search").query(&q).send().await.map_err(|e| e.to_string())?;
