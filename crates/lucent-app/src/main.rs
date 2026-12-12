@@ -1546,6 +1546,8 @@ impl App {
                     self.bars[i].layout(base);
                 }
             }
+            // The watcher's auto-hide and fullscreen rules read the window rects: the new ones.
+            self.sync_watch();
         } else {
             // Windows (and their capture slots) go before the new ones come.
             let data = self.bars.first_mut().map(|b| std::mem::take(&mut b.dock.widgets.data));
@@ -2029,6 +2031,26 @@ impl App {
                 }
                 if let Some(t) = &self.taskbar {
                     t.enforce();
+                }
+                // A resolution change (a 4:3 game and back) lets Windows move the dock windows by itself, after Lucent
+                // placed them: one that is no longer where it was placed goes back, on its monitor's current area.
+                let mut moved = false;
+                for i in 0..self.bars.len() {
+                    let planned = self.bars[i].window_rect;
+                    let off = overlay::actual_rect(self.bars[i].hwnd).is_some_and(|r| (r.left, r.top) != (planned.left, planned.top));
+                    if off {
+                        if let Some((base, _)) = self.base(&self.bars[i].monitor.clone()) {
+                            lucent_core::win32::exit_log(&format!("lucent-obsidian: dock {i} was moved by Windows, placed again"));
+                            self.bars[i].layout(base);
+                            moved = true;
+                        }
+                    }
+                }
+                if moved {
+                    self.sync_watch();
+                    self.sync_bands();
+                    self.icon_rects.clear();
+                    self.sync_icon_rects();
                 }
                 if self.gaming.is_some_and(|due| Instant::now() >= due) {
                     self.gaming = Some(Instant::now() + Duration::from_secs(20));

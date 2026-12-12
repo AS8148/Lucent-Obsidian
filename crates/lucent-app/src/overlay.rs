@@ -168,6 +168,13 @@ pub fn place(hwnd: HWND, r: RECT) {
     }
 }
 
+/// Where the window really is (physical px): Windows moves top-level windows by itself on a resolution change.
+pub fn actual_rect(hwnd: HWND) -> Option<RECT> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
+    let mut r = RECT::default();
+    (!unsafe { IsIconic(hwnd) }.as_bool() && unsafe { GetWindowRect(hwnd, &mut r) }.is_ok()).then_some(r)
+}
+
 /// (work area = the monitor minus the taskbar and appbars, the whole monitor), physical px.
 pub fn areas(monitor: HMONITOR) -> Option<(RECT, RECT)> {
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };

@@ -367,15 +367,21 @@ mod tests {
     }
 }
 
-/// Every monitor's rect, in enumeration order: a change means a hot-plug, a move or a resolution change.
-fn monitor_rects() -> Vec<(i32, i32, i32, i32)> {
-    unsafe extern "system" fn each(_: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> BOOL {
-        let out = unsafe { &mut *(data.0 as *mut Vec<(i32, i32, i32, i32)>) };
+/// Every monitor's rect and work area, in enumeration order: a change means a hot-plug, a move, a resolution change,
+/// or the taskbar / appbars settling on the new size a little after it (a game that switched to 4:3 and back): the
+/// docks are placed again on the final work area, not on the one Windows reported mid-change.
+fn monitor_rects() -> Vec<(i32, i32, i32, i32, i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+    type Out = Vec<(i32, i32, i32, i32, i32, i32, i32, i32)>;
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(data.0 as *mut Out) };
         let r = unsafe { *r };
-        out.push((r.left, r.top, r.right, r.bottom));
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let w = if unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() { info.rcWork } else { r };
+        out.push((r.left, r.top, r.right, r.bottom, w.left, w.top, w.right, w.bottom));
         BOOL(1)
     }
-    let mut out: Vec<(i32, i32, i32, i32)> = Vec::new();
+    let mut out: Out = Vec::new();
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut _ as isize));
     }
