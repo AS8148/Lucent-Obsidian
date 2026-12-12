@@ -610,16 +610,46 @@ impl Settings {
 
     /// Dock bar height in logical pixels for the size preset.
     pub fn dock_height(&self) -> f64 {
+        self.dock_content_height() + self.dock_extra_height()
+    }
+
+    pub fn dock_content_height(&self) -> f64 {
         // « 62/14 »: a scale dragged by its ends (62) plus room added by its top rim (14), CSS px.
-        let (scale, extra) = self.size.split_once('/').unwrap_or((self.size.as_str(), "0"));
-        let extra = extra.parse::<f64>().unwrap_or(0.0).clamp(0.0, MAX_BAR_EXTRA);
-        extra + match scale {
-            n if n.parse::<f64>().is_ok() => n.parse::<f64>().unwrap_or(48.0).clamp(MIN_BAR_HEIGHT, MAX_BAR_HEIGHT),
+        let (scale, _) = self.size.split_once('/').unwrap_or((self.size.as_str(), "0"));
+        match scale {
             "xs" => 34.0,
             "compact" => 40.0,
             "large" => 58.0,
-            _ => 48.0,
+            n => n.parse::<f64>().ok().filter(|v| !v.is_nan()).unwrap_or(48.0).clamp(MIN_BAR_HEIGHT, MAX_BAR_HEIGHT),
         }
+    }
+
+    pub fn dock_extra_height(&self) -> f64 {
+        self.size
+            .split_once('/')
+            .and_then(|(_, extra)| extra.parse::<f64>().ok())
+            .filter(|v| !v.is_nan())
+            .unwrap_or(0.0)
+            .clamp(0.0, MAX_BAR_EXTRA)
+    }
+
+    pub fn set_dock_content_height(&mut self, height: f64) {
+        let height = height.clamp(MIN_BAR_HEIGHT, MAX_BAR_HEIGHT);
+        if height.is_nan() || height == self.dock_content_height() {
+            return;
+        }
+        let scale = height.to_string();
+        let extra = self.dock_extra_height();
+        self.size = if extra > 0.0 { format!("{scale}/{extra}") } else { scale };
+    }
+
+    pub fn set_dock_extra_height(&mut self, extra: f64) {
+        let extra = extra.clamp(0.0, MAX_BAR_EXTRA);
+        if extra.is_nan() || extra == self.dock_extra_height() {
+            return;
+        }
+        let (scale, _) = self.size.split_once('/').unwrap_or((self.size.as_str(), "0"));
+        self.size = if extra > 0.0 { format!("{scale}/{extra}") } else { scale.to_owned() };
     }
 }
 
