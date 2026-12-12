@@ -816,13 +816,23 @@ fn build() -> Table {
     b.row(
         K("settings.visibility"),
         Some("settings.autoHideDockHint"),
-        seg(&["always", "auto"], |s| (if s.auto_hide_dock { "auto" } else { "always" }).into(), |s, v| {
-            // An auto-hiding bar keeps no band of the screen: picking it gives the reserve up, and the other way round.
-            s.auto_hide_dock = v == "auto";
-            if s.auto_hide_dock {
-                s.window_overlap = "float".into();
-            }
-        }, |l, v| tr(l, if v == "auto" { "settings.autoHideShort" } else { "settings.alwaysVisible" }).into()),
+        seg(
+            &["always", "auto"],
+            |s| {
+                // Desktop-only has its own toggle below. Leave Always visible available to click.
+                if s.auto_hide_dock { "auto" } else if s.desktop_only { "desktop" } else { "always" }.into()
+            },
+            |s, v| {
+                // An auto-hiding bar keeps no band of the screen: picking it gives the reserve up, and the other way round.
+                s.auto_hide_dock = v == "auto";
+                if s.auto_hide_dock {
+                    s.window_overlap = "float".into();
+                } else {
+                    s.desktop_only = false;
+                }
+            },
+            |l, v| tr(l, if v == "auto" { "settings.autoHideShort" } else { "settings.alwaysVisible" }).into(),
+        ),
     );
     b.row(
         K("settings.autoHideStyle"),
@@ -2729,6 +2739,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choosing_always_visible_clears_desktop_only_without_changing_fullscreen() {
+        let row = table().rows.iter().find(|r| matches!(r.label, Label::Key("settings.visibility"))).unwrap();
+        let Ctl::Seg { get, set, .. } = row.ctl else { panic!("visibility selector missing") };
+        for hide_on_fullscreen in [false, true] {
+            for auto_hide_dock in [false, true] {
+                let mut s = Settings { desktop_only: true, auto_hide_dock, hide_on_fullscreen, ..Settings::default() };
+                assert_ne!(get(&s), "always");
+                set(&mut s, "always");
+                assert_eq!(get(&s), "always");
+                assert!(!s.auto_hide_dock && !s.desktop_only);
+                assert_eq!(s.hide_on_fullscreen, hide_on_fullscreen);
+            }
+        }
+    }
 
     #[test]
     fn old_themes_have_their_own_colour_and_start_button() {
