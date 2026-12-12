@@ -63,6 +63,13 @@ pub struct Dock {
     pub edge: Option<DockEdge>,
 }
 
+impl Dock {
+    fn touches_reveal_edge(&self, cursor: POINT, edge: DockEdge) -> bool {
+        let span = if edge.vertical() { (self.window.top, self.window.bottom) } else { (self.window.left, self.window.right) };
+        at_reveal_edge(cursor, self.monitor, span, edge)
+    }
+}
+
 #[derive(Default)]
 struct State {
     generation: u64,
@@ -209,6 +216,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             }
         }
         for (i, (d, st)) in docks.iter().zip(per.iter_mut()).enumerate() {
+            let edge = d.edge.unwrap_or(edge);
             let maximized = maximized_on(fg.as_ref(), d.monitor);
             let mut full = (hide_full && should_hide_for(fg.as_ref(), d.monitor, d3d)) || (hide_max && maximized);
             full |= gaming && (!keep_others || fg.as_ref().is_some_and(|f| f.monitor == d.monitor));
@@ -229,9 +237,9 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             if full && (reveal || gaming) {
                 if let Some(c) = cursor {
                     let margin = (AUTO_HIDE_MARGIN * d.scale).round() as i32;
-                    let at_edge = at_reveal_edge(c, d.monitor, (d.window.left, d.window.right), d.edge.unwrap_or(edge));
+                    let at_edge = d.touches_reveal_edge(c, edge);
                     if st.peek {
-                        st.peek = at_edge || near_any(c, &d.rects, margin) || in_edge_gap(c, &d.rects, d.monitor, d.edge.unwrap_or(edge));
+                        st.peek = at_edge || near_any(c, &d.rects, margin) || in_edge_gap(c, &d.rects, d.monitor, edge);
                     } else {
                         st.peek = st.dwell.step(at_edge, buttons_down(), c, now);
                     }
@@ -280,8 +288,8 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             }
             let Some(c) = cursor else { continue };
             let sample = AutoHideSample {
-                away: !d.rects.is_empty() && !near_any(c, &d.rects, margin) && !in_edge_gap(c, &d.rects, d.monitor, d.edge.unwrap_or(edge)),
-                at_edge: at_reveal_edge(c, d.monitor, (d.window.left, d.window.right), d.edge.unwrap_or(edge)),
+                away: !d.rects.is_empty() && !near_any(c, &d.rects, margin) && !in_edge_gap(c, &d.rects, d.monitor, edge),
+                at_edge: d.touches_reveal_edge(c, edge),
                 hold: d.hold || genie,
             };
             if let Some(effect) = st.auto.step(true, sample, now) {
@@ -319,6 +327,24 @@ mod tests {
     fn fg(class: &str, rect: RECT, zoomed: bool) -> ForegroundInfo {
         let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         ForegroundInfo { class: class.into(), own_process: false, zoomed, has_caption: true, has_thick_frame: true, rect, monitor, game: false }
+    }
+
+    #[test]
+    fn the_reveal_zone_follows_each_monitor_edge() {
+        let monitor = RECT { left: 1920, top: -150, right: 3520, bottom: 750 };
+        let side = RECT { left: 1920, top: -100, right: 2550, bottom: 710 };
+        let horizontal = RECT { left: 1960, top: 440, right: 3490, bottom: 750 };
+        for (edge, window, cursor, outside_span) in [
+            (DockEdge::Left, side, POINT { x: 1920, y: 300 }, POINT { x: 1920, y: -130 }),
+            (DockEdge::Right, RECT { left: 2890, right: 3520, ..side }, POINT { x: 3519, y: 300 }, POINT { x: 3519, y: -130 }),
+            (DockEdge::Top, RECT { top: -150, bottom: 160, ..horizontal }, POINT { x: 2800, y: -150 }, POINT { x: 1930, y: -150 }),
+            (DockEdge::Bottom, horizontal, POINT { x: 2800, y: 749 }, POINT { x: 1930, y: 749 }),
+        ] {
+            let dock = Dock { monitor, window, ..Dock::default() };
+            assert!(dock.touches_reveal_edge(cursor, edge), "{edge:?}");
+            assert!(!dock.touches_reveal_edge(outside_span, edge), "{edge:?}");
+            assert!(!dock.touches_reveal_edge(POINT { x: 1919, y: 300 }, edge), "{edge:?}");
+        }
     }
 
     #[test]
