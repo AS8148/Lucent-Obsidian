@@ -208,12 +208,13 @@ pub struct Gpu {
 
 impl Gpu {
     /// The GPU for `surface` (from `instance()`): `scanout`, the PCI (vendor, device) of the GPU driving the window's
-    /// monitor, when that adapter can present to it, else the low-power hardware default. WARP (`DeviceType::Cpu`) is
-    /// excluded whenever a hardware DX12 adapter is present unless `LUCENT_SOFTWARE_GPU=1`.
+    /// monitor, when that adapter can present to it, else the low-power default.
     pub fn new(instance: &wgpu::Instance, surface: &wgpu::Surface<'static>, scanout: Option<(u32, u32)>) -> Result<Gpu, String> {
-        let allow_warp = std::env::var_os("LUCENT_SOFTWARE_GPU").is_some_and(|v| v == "1");
+        // shortcut: two identical cards match the first one; match the LUID if that ever matters.
         let all: Vec<wgpu::Adapter> = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12)).into_iter().filter(|a| a.is_surface_supported(surface)).collect();
-        let (soft, hard): (Vec<_>, Vec<_>) = all.into_iter().partition(|a| a.get_info().device_type == wgpu::DeviceType::Cpu);
+        // Tried in order: the GPU scanning out this monitor, the low-power default, every other GPU, and last Windows'
+        // software renderer (WARP). A device the driver refuses or loses at creation (hybrid laptops: « Parent device is
+        // lost »; GPUs older than Direct3D 12: a blank bar) no longer stops the app on the first adapter.
         let mut candidates: Vec<wgpu::Adapter> = Vec::new();
         let push = |a: wgpu::Adapter, list: &mut Vec<wgpu::Adapter>| {
             let i = a.get_info();
@@ -224,11 +225,8 @@ impl Gpu {
                 list.push(a);
             }
         };
-        if allow_warp {
-            soft.iter().for_each(|a| push(a.clone(), &mut candidates));
-        }
         if let Some((vendor, device)) = scanout {
-            if let Some(a) = hard.iter().find(|a| (a.get_info().vendor, a.get_info().device) == (vendor, device)) {
+            if let Some(a) = all.iter().find(|a| (a.get_info().vendor, a.get_info().device) == (vendor, device)) {
                 push(a.clone(), &mut candidates);
             }
         }
@@ -237,18 +235,18 @@ impl Gpu {
             compatible_surface: Some(surface),
             ..Default::default()
         })) {
-            if allow_warp || a.get_info().device_type != wgpu::DeviceType::Cpu || hard.is_empty() {
+            push(a, &mut candidates);
+        }
+        let (soft, hard): (Vec<_>, Vec<_>) = all.into_iter().partition(|a| a.get_info().device_type == wgpu::DeviceType::Cpu);
+        hard.into_iter().chain(soft).for_each(|a| push(a, &mut candidates));
+        if !candidates.iter().any(|a| a.get_info().device_type == wgpu::DeviceType::Cpu) {
+            if let Ok(a) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { force_fallback_adapter: true, compatible_surface: Some(surface), ..Default::default() })) {
                 push(a, &mut candidates);
             }
         }
-        hard.into_iter().for_each(|a| push(a, &mut candidates));
-        if candidates.is_empty() {
-            soft.into_iter().for_each(|a| push(a, &mut candidates));
-            if candidates.is_empty() {
-                if let Ok(a) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { force_fallback_adapter: true, compatible_surface: Some(surface), ..Default::default() })) {
-                    push(a, &mut candidates);
-                }
-            }
+        // `LUCENT_SOFTWARE_GPU=1`: WARP first, for a GPU whose driver accepts the device but draws nothing right.
+        if std::env::var_os("LUCENT_SOFTWARE_GPU").is_some_and(|v| v == "1") {
+            candidates.sort_by_key(|a| a.get_info().device_type != wgpu::DeviceType::Cpu);
         }
         let mut errors = Vec::new();
         let mut found = None;

@@ -156,21 +156,15 @@ pub fn release_all() {
 
 /// Guardian / next launch: remove the appbars a killed Lucent left behind.
 pub fn repair_from_persisted() {
-    let paths = [state_file(), legacy_state_file()];
-    for path in paths.into_iter().flatten() {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        for hwnd in serde_json::from_str::<Vec<isize>>(&text).unwrap_or_default() {
-            remove(hwnd);
-        }
-        let _ = std::fs::remove_file(path);
+    let Some(path) = state_file() else { return };
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    for hwnd in serde_json::from_str::<Vec<isize>>(&text).unwrap_or_default() {
+        remove(hwnd);
     }
+    let _ = std::fs::remove_file(path);
 }
 
 fn state_file() -> Option<PathBuf> {
-    Some(crate::storage::db::data_dir().join("appbars.json"))
-}
-
-fn legacy_state_file() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("lucent").join("appbars.json"))
 }
 
@@ -190,9 +184,6 @@ fn persist() {
 fn clear_persisted() {
     if let Some(path) = state_file() {
         let _ = std::fs::remove_file(path);
-    }
-    if let Some(legacy) = legacy_state_file().filter(|p| state_file().as_ref() != Some(p)) {
-        let _ = std::fs::remove_file(legacy);
     }
 }
 

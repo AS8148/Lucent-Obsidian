@@ -4047,15 +4047,11 @@ fn main() {
     }
     // Own settings / layout / db, apart from the Tauri Lucent's.
     lucent_core::storage::db::set_data_folder("lucent-obsidian");
-    lucent_core::win32::install_exception_handler();
     overlay::start_float_keeper();
-    // Every panic reaches exit.log & crash.log with a backtrace and restores the taskbar immediately.
+    // Every panic reaches exit.log, also when Lucent (Tauri) owns the taskbar and the crash guards are not armed.
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let bt = std::backtrace::Backtrace::force_capture();
         lucent_core::win32::exit_log(&format!("lucent-obsidian: panic: {info}"));
-        lucent_core::win32::crash_log(&format!("panic: {info}\n{bt}"));
-        lucent_core::win32::taskbar::restore();
         previous(info);
     }));
     // The guardian copy of this exe (`--lucent-guardian <pid>`) only waits and repairs.
@@ -4083,10 +4079,7 @@ fn main() {
         }
     };
     // A second launch leaves before touching anything.
-    let _ = lucent_render::ERROR_LOG.set(|line| {
-        lucent_core::win32::exit_log(line);
-        lucent_core::win32::crash_log(line);
-    });
+    let _ = lucent_render::ERROR_LOG.set(|line| lucent_core::win32::exit_log(line));
     let Some(instance) = shell::single_instance() else {
         eprintln!("lucent-obsidian: already running");
         return;
