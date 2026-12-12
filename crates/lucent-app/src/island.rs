@@ -55,6 +55,46 @@ const SWAP_WAIT: f32 = 2.5;
 pub const KV_POS: &str = "island_pos";
 /// Its live-glass capture slot (`glass:frame` target).
 pub const LABEL: &str = "island";
+const LYRIC_FADE: f32 = 0.32;
+const PAUSE_DELAY_MS: i64 = 500;
+
+/// A separate opacity for playback. Pausing leaves the current line in place before fading it.
+#[derive(Clone, Copy, Default)]
+enum PauseFade {
+    #[default]
+    Playing,
+    Paused { since: i64, from: f32 },
+    Resuming { since: i64, from: f32 },
+}
+
+impl PauseFade {
+    /// Opacity and seconds until the next sample. A brief pause can end before any fade starts.
+    fn sample(&mut self, paused: bool, now: i64, reduced_motion: bool) -> (f32, Option<f32>) {
+        if paused != matches!(self, Self::Paused { .. }) {
+            let (from, _) = self.value(now, reduced_motion);
+            *self = if paused { Self::Paused { since: now, from } } else { Self::Resuming { since: now, from } };
+        }
+        self.value(now, reduced_motion)
+    }
+
+    fn value(self, now: i64, reduced_motion: bool) -> (f32, Option<f32>) {
+        let (from, to, elapsed) = match self {
+            Self::Playing => return (1.0, None),
+            Self::Paused { since, from } => {
+                let elapsed = now.saturating_sub(since).max(0);
+                if elapsed < PAUSE_DELAY_MS {
+                    return (from, (from > 0.0).then_some((PAUSE_DELAY_MS - elapsed) as f32 / 1000.0));
+                }
+                (from, 0.0, elapsed - PAUSE_DELAY_MS)
+            }
+            Self::Resuming { since, from } => (from, 1.0, now.saturating_sub(since).max(0)),
+        };
+        let progress = if reduced_motion { 1.0 } else { crate::smoothstep(0.0, LYRIC_FADE, elapsed as f32 / 1000.0) };
+        let opacity = from + (to - from) * progress;
+        (opacity, (progress < 1.0 && from != to).then_some(1.0 / 60.0))
+    }
+}
+
 pub struct Island {
     pub panel: Panel,
     pub data: Data,
@@ -88,6 +128,7 @@ pub struct Island {
     line_on: Option<usize>,
     line_prev: String,
     line_at: Option<Instant>,
+    lyrics_pause: PauseFade,
     lyrics: Vec<(i64, String)>,
 }
 
@@ -119,7 +160,7 @@ impl Island {
         panel.sync_capture();
         // The music player stays over every other app.
         crate::overlay::keep_on_top(panel.hwnd, true);
-        Ok(Island { panel, data: Data::default(), grip: [0.0; 4], suppressed: false, dragged: false, save_at: None, asked: String::new(), lyrics: Vec::new(), line_on: None, line_prev: String::new(), line_at: None, vol: Default::default(), hold: None, moved: false, big: false, shown: Value::Null, leaving: None, swap_at: None, dir: 1.0, waiting: None })
+        Ok(Island { panel, data: Data::default(), grip: [0.0; 4], suppressed: false, dragged: false, save_at: None, asked: String::new(), lyrics: Vec::new(), line_on: None, line_prev: String::new(), line_at: None, lyrics_pause: Default::default(), vol: Default::default(), hold: None, moved: false, big: false, shown: Value::Null, leaving: None, swap_at: None, dir: 1.0, waiting: None })
     }
 
     fn media(&self) -> &Value {
@@ -296,7 +337,15 @@ impl Island {
             ask = Some(Act::Lyrics(text(&m, "artist").into(), text(&m, "title").into(), text(&m, "album").into(), dur));
         }
         let lyrics = if show && key == self.asked { self.lyrics.as_slice() } else { &[] };
-        self.panel.resize(if self.big { (BIG.0, if lyrics.is_empty() { BIG.1 } else { BIG.1 + LYRIC_BIG }) } else { (W, if lyrics.is_empty() { H } else { H + LYRIC_H }) });
+        let (lyric_alpha, lyric_wake) = if lyrics.is_empty() {
+            self.lyrics_pause = Default::default();
+            (0.0, None)
+        } else {
+            self.lyrics_pause.sample(text(&m, "status") == "Paused", chrono::Utc::now().timestamp_millis(), crate::motion::reduced())
+        };
+        let has_lyrics = lyric_alpha > 0.0;
+        let recheck = recheck.into_iter().chain(lyric_wake.filter(|_| self.panel.shown)).reduce(f32::min);
+        self.panel.resize(if self.big { (BIG.0, if has_lyrics { BIG.1 + LYRIC_BIG } else { BIG.1 }) } else { (W, if has_lyrics { H + LYRIC_H } else { H }) });
         let pos = Self::position(&m);
         let line = lucent_core::providers::lyrics::current(lyrics, pos);
         let next_at = lyrics.get(line.map_or(0, |i| i + 1)).map(|l| l.0);
@@ -317,7 +366,6 @@ impl Island {
         let slide = self.line_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.32).min(1.0));
         let slide_e = 1.0 - (1.0 - slide).powi(3);
         let prev = self.line_prev.clone();
-        let has_lyrics = !lyrics.is_empty();
         let playing = self.playing();
         let mut grip = [0.0; 4];
         let mut scrolling = false;
@@ -361,12 +409,12 @@ impl Island {
                         if slide < 1.0 && !prev.is_empty() {
                             let p = format!("{}{prev}", lucent_render::DISPLAY);
                             let px = if rtl { lx + lw - ui.measure(&p, 15.0, 700) } else { lx };
-                            ui.text(&p, 15.0, 700, px.max(lx - 400.0), ly + slide_e * 22.0, [1.0, 1.0, 1.0, 1.0 - slide_e]);
+                            ui.text(&p, 15.0, 700, px.max(lx - 400.0), ly + slide_e * 22.0, [1.0, 1.0, 1.0, (1.0 - slide_e) * lyric_alpha]);
                         }
                         let ink = if line_text.is_empty() { 0.62 } else { 1.0 };
-                        ui.karaoke(&shown, 15.0, 700, x, ly - (1.0 - slide_e) * 22.0, [1.0, 1.0, 1.0, ink * slide_e], fill);
+                        ui.karaoke(&shown, 15.0, 700, x, ly - (1.0 - slide_e) * 22.0, [1.0, 1.0, 1.0, ink * slide_e * lyric_alpha], fill);
                         if !next_text.is_empty() {
-                            ui.label(&next_text, 12.5, 500, lx, lw, ly + 23.0, Align::Start, [1.0, 1.0, 1.0, 0.5 * slide_e]);
+                            ui.label(&next_text, 12.5, 500, lx, lw, ly + 23.0, Align::Start, [1.0, 1.0, 1.0, 0.5 * slide_e * lyric_alpha]);
                         }
                     });
                 }
@@ -385,7 +433,7 @@ impl Island {
                 let wait = ((t - pos).max(30) as f32) / 1000.0;
                 out.wake = Some(out.wake.map_or(wait, |w| w.min(wait)));
             }
-            if (scrolling || slide < 1.0) && self.panel.shown {
+            if has_lyrics && (scrolling || slide < 1.0) && self.panel.shown {
                 out.wake = Some(out.wake.map_or(1.0 / FPS, |w| w.min(1.0 / FPS)));
             }
             if filling && has_lyrics && playing && self.panel.shown {
@@ -404,7 +452,7 @@ impl Island {
                 // One rounded rectangle for the whole card: black from the top, so the player's rounded bottom corners never notch the sides.
                 // Under live glass the band starts below the player (black behind the glass would darken it).
                 let top = if live { H } else { 0.0 };
-                ui.quad(Quad::new(r[0], r[1] + top, r[2], r[3] - top, [0.0, 0.0, 0.0, 0.92]).radius(RADIUS));
+                ui.quad(Quad::new(r[0], r[1] + top, r[2], r[3] - top, [0.0, 0.0, 0.0, 0.92 * lyric_alpha]).radius(RADIUS));
             }
             if let Some(p) = pal.filter(|_| !live) {
                 // A matte, faded fill in the cover's colours, left to right (opaque: no glass shows through).
@@ -502,12 +550,12 @@ impl Island {
                 scrolling = playing && full > lw;
                 ui.clipped(band, |ui| {
                     if slide < 1.0 && !prev.is_empty() {
-                        let a = 1.0 - slide_e;
+                        let a = (1.0 - slide_e) * lyric_alpha;
                         let px = if rtl { lx + lw - ui.measure(&format!("{}{prev}", lucent_render::DISPLAY), 14.0, 700) } else { lx };
                         ui.text(&format!("{}{prev}", lucent_render::DISPLAY), 14.0, 700, px.max(lx - 400.0), ly + slide_e * LYRIC_H * 0.8, [1.0, 1.0, 1.0, a]);
                     }
                     let y = ly - (1.0 - slide_e) * LYRIC_H * 0.8;
-                    ui.karaoke(&shown, 14.0, 700, x, y, [ink[0], ink[1], ink[2], ink[3] * slide_e], fill);
+                    ui.karaoke(&shown, 14.0, 700, x, y, with_alpha(ink, slide_e * lyric_alpha), fill);
                 });
             }
         });
@@ -528,7 +576,7 @@ impl Island {
             let wait = ((t - pos).max(30) as f32) / 1000.0;
             out.wake = Some(out.wake.map_or(wait, |w| w.min(wait)));
         }
-        if (scrolling || slide < 1.0) && self.panel.shown {
+        if has_lyrics && (scrolling || slide < 1.0) && self.panel.shown {
             out.wake = Some(out.wake.map_or(1.0 / FPS, |w| w.min(1.0 / FPS)));
         }
         if filling && has_lyrics && playing && self.panel.shown {
@@ -542,6 +590,18 @@ impl Island {
 mod tests {
     use super::*;
 
+    #[test]
+    fn lyrics_hold_for_half_a_second_before_fading_on_pause() {
+        let mut fade = PauseFade::default();
+        assert_eq!(fade.sample(true, 1_000, false), (1.0, Some(0.5)));
+        assert_eq!(fade.sample(true, 1_499, false).0, 1.0);
+        assert_eq!(fade.sample(true, 1_660, false).0, 0.5);
+        assert_eq!(fade.sample(true, 1_820, false), (0.0, None));
+        assert_eq!(fade.sample(false, 1_820, false).0, 0.0);
+        assert_eq!(fade.sample(false, 2_140, false), (1.0, None));
+        assert_eq!(fade.sample(true, 3_000, true).0, 1.0);
+        assert_eq!(fade.sample(true, 3_500, true), (0.0, None));
+    }
     #[test]
     fn a_saved_position_needs_both_coordinates() {
         assert_eq!(saved_pos(None), None);
