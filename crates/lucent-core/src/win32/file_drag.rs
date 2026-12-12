@@ -1,4 +1,4 @@
-//! Drag and drop for the shelf, both ways: files and text dropped on a dock window, and a file dragged out into Explorer
+//! Drag and drop for the dock and shelf: files and text dropped on a dock window, and a file dragged out into Explorer
 //! or any app. Only a copy is ever offered: the file stays where it is.
 
 use std::sync::OnceLock;
@@ -37,23 +37,28 @@ fn offers(data: &IDataObject) -> bool {
     unsafe { data.QueryGetData(&format(CF_HDROP)).is_ok() || data.QueryGetData(&format(CF_UNICODETEXT)).is_ok() }
 }
 
+fn files(data: &IDataObject) -> Option<Vec<String>> {
+    unsafe {
+        let mut m = data.GetData(&format(CF_HDROP)).ok()?;
+        let h = HDROP(m.u.hGlobal.0);
+        let paths: Vec<String> = (0..DragQueryFileW(h, u32::MAX, None))
+            .filter_map(|i| {
+                let mut buf = vec![0u16; DragQueryFileW(h, i, None) as usize + 1];
+                let n = DragQueryFileW(h, i, Some(&mut buf)) as usize;
+                (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+            })
+            .collect();
+        ReleaseStgMedium(&mut m);
+        (!paths.is_empty()).then_some(paths)
+    }
+}
+
 /// Files first: apps that offer both mean the file.
 fn read(data: &IDataObject) -> Option<Dropped> {
+    if let Some(paths) = files(data) {
+        return Some(Dropped::Files(paths));
+    }
     unsafe {
-        if let Ok(mut m) = data.GetData(&format(CF_HDROP)) {
-            let h = HDROP(m.u.hGlobal.0);
-            let paths: Vec<String> = (0..DragQueryFileW(h, u32::MAX, None))
-                .filter_map(|i| {
-                    let mut buf = vec![0u16; DragQueryFileW(h, i, None) as usize + 1];
-                    let n = DragQueryFileW(h, i, Some(&mut buf)) as usize;
-                    (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
-                })
-                .collect();
-            ReleaseStgMedium(&mut m);
-            if !paths.is_empty() {
-                return Some(Dropped::Files(paths));
-            }
-        }
         let mut m = data.GetData(&format(CF_UNICODETEXT)).ok()?;
         let g = m.u.hGlobal;
         let p = GlobalLock(g) as *const u16;
@@ -87,21 +92,21 @@ pub fn on_drop(sink: Sink) {
 }
 
 /// Where a drag over a dock window is (client physical px), None once it left or dropped: hovering an app icon
-/// brings that app forward, the drag going on (the taskbar's own behaviour). Set once at start.
-pub type HoverSink = Box<dyn Fn(isize, Option<(i32, i32)>) + Send + Sync>;
+/// brings that app forward unless the drag contains a pinnable item.
+pub type HoverSink = Box<dyn Fn(isize, Option<(i32, i32)>, bool) + Send + Sync>;
 static HOVER: OnceLock<HoverSink> = OnceLock::new();
 
 pub fn on_hover(sink: HoverSink) {
     let _ = HOVER.set(sink);
 }
 
-fn hover(hwnd: isize, pt: Option<&POINTL>) {
+fn hover(hwnd: isize, pt: Option<&POINTL>, pinnable: bool) {
     let Some(sink) = HOVER.get() else { return };
     sink(hwnd, pt.map(|pt| {
         let mut p = POINT { x: pt.x, y: pt.y };
         let _ = unsafe { ScreenToClient(HWND(hwnd as *mut _), &mut p) };
         (p.x, p.y)
-    }));
+    }), pinnable);
 }
 
 #[implement(IDropTarget)]
@@ -109,6 +114,7 @@ struct Target {
     hwnd: isize,
     /// The drag over the window holds something we take.
     ok: std::cell::Cell<bool>,
+    pinnable: std::cell::Cell<bool>,
 }
 
 impl Target_Impl {
@@ -120,25 +126,31 @@ impl Target_Impl {
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         self.ok.set(data.as_ref().is_some_and(offers));
-        hover(self.hwnd, Some(pt));
+        // Inspect the paths only on entry, never on every mouse move or for text-only drags.
+        let pinnable = data.as_ref()
+            .filter(|d| unsafe { d.QueryGetData(&format(CF_HDROP)).is_ok() })
+            .and_then(files)
+            .is_some_and(|paths| paths.iter().any(|p| super::apps_enum::drop_name(std::path::Path::new(p)).is_some()));
+        self.pinnable.set(pinnable);
+        hover(self.hwnd, Some(pt), pinnable);
         unsafe { self.answer(effect) };
         Ok(())
     }
 
     fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        hover(self.hwnd, Some(pt));
+        hover(self.hwnd, Some(pt), self.pinnable.get());
         unsafe { self.answer(effect) };
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        hover(self.hwnd, None);
+        hover(self.hwnd, None, false);
         Ok(())
     }
 
     fn Drop(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         unsafe { self.answer(effect) };
-        hover(self.hwnd, None);
+        hover(self.hwnd, None, false);
         if let (Some(got), Some(sink)) = (data.as_ref().and_then(read), SINK.get()) {
             let mut p = POINT { x: pt.x, y: pt.y };
             let _ = unsafe { ScreenToClient(HWND(self.hwnd as *mut _), &mut p) };
@@ -169,7 +181,7 @@ pub fn accept(hwnd: HWND, on: bool) {
                         let _ = RevokeDragDrop(hwnd);
                         continue;
                     }
-                    let target: IDropTarget = Target { hwnd: m.wParam.0 as isize, ok: Default::default() }.into();
+                    let target: IDropTarget = Target { hwnd: m.wParam.0 as isize, ok: Default::default(), pinnable: Default::default() }.into();
                     if let Err(e) = RegisterDragDrop(hwnd, &target) {
                         eprintln!("lucent-obsidian: drops: {e}");
                     }
@@ -239,6 +251,45 @@ mod tests {
 
     static DROPPED: std::sync::Mutex<Vec<Dropped>> = std::sync::Mutex::new(Vec::new());
     static PRESSED: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn explorer_pin_reads_a_shell_drag_without_moving_the_file() {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::Interface;
+        // A real .lnk and shell data object, without taking over the desktop or moving the pointer.
+        std::thread::spawn(|| unsafe {
+            OleInitialize(None).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let dir = std::env::temp_dir().join(format!("lucent-shell-drag-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("My App.lnk");
+            let file = path.to_str().unwrap();
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(exe.as_os_str())).unwrap();
+            link.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(file), true).unwrap();
+            drop(link);
+            let data = data_object(file, None).unwrap();
+            let target: IDropTarget = Target { hwnd: 0, ok: Default::default(), pinnable: Default::default() }.into();
+            let mut effect = DROPEFFECT_COPY;
+            target.DragEnter(&data, Default::default(), POINTL::default(), &mut effect).unwrap();
+            assert!(target.cast_object_ref::<Target>().unwrap().pinnable.get());
+            target.DragOver(Default::default(), POINTL::default(), &mut effect).unwrap();
+            assert_eq!(effect, DROPEFFECT_COPY);
+            let Some(Dropped::Files(paths)) = read(&data) else { panic!("no file in the drop") };
+            target.Drop(&data, Default::default(), POINTL::default(), &mut effect).unwrap();
+            drop(target);
+            drop(data);
+            OleUninitialize();
+            let pin = crate::win32::apps_enum::dropped_pin(paths[0].clone()).unwrap();
+            assert_eq!(pin.target, file);
+            assert_eq!(pin.icon_key, file);
+            assert_eq!(pin.name, "My App");
+            assert!(pin.exe.unwrap().eq_ignore_ascii_case(exe.to_str().unwrap()));
+            std::fs::remove_file(path).unwrap();
+            std::fs::remove_dir(dir).unwrap();
+        }).join().unwrap();
+    }
 
     extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         unsafe {

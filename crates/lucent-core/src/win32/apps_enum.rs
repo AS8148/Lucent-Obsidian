@@ -92,7 +92,7 @@ pub struct RawWindow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pin {
-    /// Launch target (.lnk / .exe / `shell:AppsFolder\<AUMID>`); also the dock id.
+    /// Launch target (shortcut, executable, folder or `shell:AppsFolder\<AUMID>`); also the dock id.
     pub target: String,
     pub name: String,
     pub icon_key: String,
@@ -123,6 +123,30 @@ pub fn with_pin(mut pins: Vec<Pin>, target: String, name: String, icon_key: Stri
 pub fn without_pin(mut pins: Vec<Pin>, target: &str) -> Vec<Pin> {
     pins.retain(|p| p.target != target);
     pins
+}
+
+/// Desktop shortcuts (including Steam .url files), programs and folders can be pinned from Explorer.
+/// A folder keeps its full name even when it contains a dot.
+pub fn drop_name(path: &Path) -> Option<&str> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = path.metadata().ok()?;
+    if meta.is_dir() {
+        return path.file_name()?.to_str();
+    }
+    let ext = path.extension()?;
+    if meta.is_file() && ["lnk", "exe", "url"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        return path.file_stem()?.to_str();
+    }
+    None
+}
+
+/// Resolve only for window matching. Launch the original shortcut, preserving its arguments and icon.
+pub fn dropped_pin(target: String) -> Option<Pin> {
+    let name = drop_name(Path::new(&target))?.to_owned();
+    let exe = target_exe(&target);
+    Some(Pin { icon_key: target.clone(), target, name, exe })
 }
 
 /// Persist the pin list (`kv.pinned_apps`) and make it the live one.
@@ -1640,6 +1664,21 @@ fn shell_exec(verb: &str, target: &str, args: Option<&str>, show: SHOW_WINDOW_CM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_pins_accept_only_launchers_and_folders() {
+        let dir = std::env::temp_dir().join(format!("lucent.pins.{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(drop_name(&dir), dir.file_name().unwrap().to_str());
+        for (file, name) in [("My App.LNK", Some("My App")), ("Game.url", Some("Game")), ("app.ExE", Some("app")), ("pic.png", None), ("note.txt", None)] {
+            let path = dir.join(file);
+            std::fs::write(&path, []).unwrap();
+            assert_eq!(drop_name(&path), name);
+            std::fs::remove_file(&path).unwrap();
+            assert!(drop_name(&path).is_none());
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn a_pin_is_added_once_and_removed_by_target() {

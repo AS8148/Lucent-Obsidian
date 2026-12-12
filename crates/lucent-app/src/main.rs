@@ -134,7 +134,9 @@ enum UserEvent {
     /// Files dropped from Explorer on a dock window: HWND, client point (physical px), paths.
     Drop(isize, i32, i32, Dropped),
     /// A drag over a dock window (client physical px), None once it left.
-    DragHover(isize, Option<(i32, i32)>),
+    DragHover(isize, Option<(i32, i32)>, bool),
+    /// Explorer items resolved off the UI thread, in drop order.
+    PinsDropped(usize, Vec<apps_enum::Pin>),
     /// A lone Windows key press the helper process took (its number, answered through `win_key::answered`).
     WinKey(u64),
     /// An Alt+Tab key, the windows when it opens the switcher, and when it came.
@@ -851,7 +853,7 @@ impl Bar {
         acts.extend(frame.acts);
         load_icons.extend(frame.load_icons);
         load_pictures.extend(frame.load_pictures);
-        // Every dock takes drags: hovering an app icon brings that app forward; drops only land with a shelf.
+        // The app strip accepts Explorer pins even on a dock without a shelf.
         if !self.accepts_files {
             self.accepts_files = true;
             // winit's own drop target stays off (`with_drag_and_drop(false)`): it panics once COM runs in another
@@ -1082,7 +1084,59 @@ struct Snapshot {
     pins: Vec<apps_enum::Pin>,
 }
 
+/// Insert just the new pins into the displayed order. Keep saved positions of currently closed apps.
+fn insert_pins(mut pins: Vec<apps_enum::Pin>, incoming: Vec<apps_enum::Pin>, saved: &[String], apps: &[AppEntry], slot: usize)
+    -> Option<(Vec<apps_enum::Pin>, Vec<String>)>
+{
+    let start = pins.len();
+    for pin in incoming {
+        pins = apps_enum::with_pin(pins, pin.target, pin.name, pin.icon_key, pin.exe);
+    }
+    let added = &pins[start..];
+    if added.is_empty() {
+        return None;
+    }
+    let mut order = saved.to_vec();
+    // Unranked apps follow the saved order. Only rank those preceding the new pins.
+    for app in apps.iter().take(slot) {
+        if !order.contains(&app.id) {
+            order.push(app.id.clone());
+        }
+    }
+    let at = apps.get(slot).and_then(|next| order.iter().position(|id| id == &next.id)).unwrap_or(order.len());
+    // A previous unpin can leave the same id in app_order.
+    let mut tail = order.split_off(at);
+    let keep = |id: &String| !added.iter().any(|pin| pin.target.eq_ignore_ascii_case(id));
+    order.retain(keep);
+    tail.retain(keep);
+    order.extend(added.iter().map(|pin| pin.target.clone()));
+    order.append(&mut tail);
+    Some((pins, order))
+}
+
 impl App {
+    fn pin_dropped(&mut self, slot: usize, incoming: Vec<apps_enum::Pin>) -> Result<(), String> {
+        let visible = ui::drag::order_by(self.apps.clone(), |a| &a.id, &self.settings.app_order, 0);
+        let Some((pins, order)) = insert_pins(apps_enum::pins(), incoming, &self.settings.app_order, &visible, slot) else {
+            return Ok(());
+        };
+        let mut settings = Settings::load(self.host.db());
+        settings.app_order = order.clone();
+        // One undo step and one transaction, even for a multi-selection.
+        self.host.db().kv_set_many(&[
+            ("pinned_apps", serde_json::to_string(&pins).map_err(|e| e.to_string())?),
+            ("settings", serde_json::to_string(&settings).map_err(|e| e.to_string())?),
+        ]).map_err(|e| e.to_string())?;
+        self.remember();
+        apps_enum::set_pins(pins);
+        self.settings.app_order = order.clone();
+        for bar in &mut self.bars {
+            bar.dock.settings.app_order = order.clone();
+        }
+        let _ = self.wake.send(());
+        Ok(())
+    }
+
     /// Record the bar as it is now, before a change.
     fn remember(&mut self) {
         if self.undoing {
@@ -3398,9 +3452,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::WinKey(press) => self.on_win_key(press),
             UserEvent::AltTab(key, wins, at) => self.on_alt_tab(event_loop, key, wins, at),
-            UserEvent::DragHover(hwnd, at) => {
-                let Some(bar) = self.bars.iter().find(|b| b.hwnd.0 as isize == hwnd) else { return };
-                let window = at.and_then(|(x, y)| bar.dock.drag_hover_window((x as f32 / bar.scale as f32, y as f32 / bar.scale as f32)));
+            UserEvent::DragHover(hwnd, at, pinnable) => {
+                let Some(bar) = self.bars.iter_mut().find(|b| b.hwnd.0 as isize == hwnd) else { return };
+                let p = at.map(|(x, y)| (x as f32 / bar.scale as f32, y as f32 / bar.scale as f32));
+                let slot = p.filter(|_| pinnable).and_then(|p| bar.dock.pin_destination(p));
+                if bar.dock.preview_pin(slot) {
+                    bar.redraw();
+                }
+                let window = p.filter(|_| slot.is_none()).and_then(|p| bar.dock.drag_hover_window(p));
                 match (window, &mut self.drag_hover) {
                     (None, _) => self.drag_hover = None,
                     (Some(w), Some((h, since, done))) if *h == w => {
@@ -3417,26 +3476,34 @@ impl ApplicationHandler<UserEvent> for App {
                     (Some(w), _) => self.drag_hover = Some((w, Instant::now(), false)),
                 }
             }
+            UserEvent::PinsDropped(slot, pins) => {
+                if let Err(e) = self.pin_dropped(slot, pins) {
+                    eprintln!("lucent-obsidian: pin drop: {e}");
+                }
+            }
             UserEvent::Drop(hwnd, x, y, what) => {
                 let Some(bar) = self.bars.iter().find(|b| b.hwnd.0 as isize == hwnd) else { return };
-                if !bar.dock.widgets.items.iter().any(|it| it.widget == "shelf") {
+                let p = (x as f32 / bar.scale as f32, y as f32 / bar.scale as f32);
+                let shelf = bar.dock.widgets.items.iter().any(|it| it.widget == "shelf");
+                if shelf && (matches!(what, Dropped::Text(_)) || bar.dock.on_shelf(p)) {
+                    self.runner.send(Act::ShelfAdd(what));
                     return;
                 }
-                let p = (x as f32 / bar.scale as f32, y as f32 / bar.scale as f32);
-                let w = &bar.dock.widgets;
-                let open = w.open_index().filter(|&i| w.items[i].widget == "shelf").and(w.flyout_rect());
-                let on_shelf = open.is_some_and(|r| widgets::ui::inside(r, p)) || w.items.iter().zip(&w.tiles).any(|(it, r)| it.widget == "shelf" && widgets::ui::inside(*r, p));
-                // A text has nowhere else to go: the whole dock takes it for the shelf.
-                if let Dropped::Files(paths) = what.clone()
-                    && !on_shelf
-                {
-                    // Pictures and GIFs dropped anywhere else on the dock float over every window.
-                    let pics: Vec<String> = paths.into_iter().filter(|p| p.rsplit('.').next().is_some_and(|e| media::content_type(&e.to_ascii_lowercase()).is_some())).collect();
+                let Dropped::Files(paths) = what else { return };
+                if shelf {
+                    let pics: Vec<_> = paths.iter().filter(|p| p.rsplit('.').next().is_some_and(|e| media::content_type(&e.to_ascii_lowercase()).is_some())).cloned().collect();
                     if !pics.is_empty() {
                         self.runner.send(Act::FloatFiles(pics));
                     }
-                } else {
-                    self.runner.send(Act::ShelfAdd(what));
+                }
+                if let Some(slot) = bar.dock.pin_destination(p) {
+                    let proxy = self.proxy.clone();
+                    let _ = std::thread::Builder::new().name("lucent-pin-drop".into()).spawn(move || {
+                        let pins: Vec<_> = paths.into_iter().filter_map(apps_enum::dropped_pin).collect();
+                        if !pins.is_empty() {
+                            let _ = proxy.send_event(UserEvent::PinsDropped(slot, pins));
+                        }
+                    });
                 }
             }
         }
@@ -4032,8 +4099,8 @@ fn main() {
         let _ = drops.lock().send_event(UserEvent::Drop(hwnd, x, y, what));
     }));
     let hovers = Mutex::new(proxy.clone());
-    file_drag::on_hover(Box::new(move |hwnd, at| {
-        let _ = hovers.lock().send_event(UserEvent::DragHover(hwnd, at));
+    file_drag::on_hover(Box::new(move |hwnd, at, pinnable| {
+        let _ = hovers.lock().send_event(UserEvent::DragHover(hwnd, at, pinnable));
     }));
     let keys = Mutex::new(proxy.clone());
     win_key::set_handler(move |press| {
@@ -4155,6 +4222,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_pins_keep_drop_order_and_skip_duplicates() {
+        let pin = |id: &str| apps_enum::Pin { target: id.into(), name: id.into(), icon_key: id.into(), exe: None };
+        let apps = ["c", "a", "b"].map(|id| AppEntry {
+            id: id.into(), name: id.into(), exe_path: None, icon_key: id.into(),
+            pinned_path: Some(id.into()), launch_path: Some(id.into()), windows: vec![], is_active: false,
+        });
+        let saved = ["closed", "c", "x"].map(String::from);
+        let incoming = ["x", "X", "A", "y"].map(pin).to_vec();
+        let (pins, order) = insert_pins(vec![pin("a"), pin("b"), pin("c")], incoming, &saved, &apps, 2).unwrap();
+        assert_eq!(pins.len(), 5);
+        assert_eq!(order, ["closed", "c", "a", "x", "y"]);
+        assert!(insert_pins(pins, vec![pin("x")], &order, &apps, 0).is_none());
+        let (_, order) = insert_pins(vec![], vec![pin("z")], &[], &apps, 1).unwrap();
+        assert_eq!(order, ["c", "z"]);
+    }
 
     #[test]
     fn all_bars_changes_reach_a_screen_with_its_own_look() {

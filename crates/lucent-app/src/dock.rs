@@ -362,6 +362,8 @@ pub struct Dock {
     label_app: Option<String>,
     press: Option<Press>,
     drag: Option<Drag>,
+    /// Gap in the app strip for an incoming Explorer drop.
+    pin_slot: Option<usize>,
     /// An app list that arrived mid-drag, applied on drop.
     pending: Option<Vec<AppEntry>>,
     /// The press that closed a menu: its release does nothing else.
@@ -532,6 +534,7 @@ impl Dock {
             label_app: None,
             press: None,
             drag: None,
+            pin_slot: None,
             pending: None,
             swallow: false,
             slide: 0.0,
@@ -845,7 +848,7 @@ impl Dock {
 
     /// Something open keeps an auto-hiding dock on screen: a menu, a preview card, a press or a drag.
     pub fn holds(&self) -> bool {
-        self.menu.is_some() || self.preview.is_some() || self.widgets.flyout.is_some() || self.holds_pointer()
+        self.menu.is_some() || self.preview.is_some() || self.widgets.flyout.is_some() || self.pin_slot.is_some() || self.holds_pointer()
     }
 
     /// Auto-hide: slide out (true) or back in.
@@ -873,6 +876,72 @@ impl Dock {
     /// Every listed window with its app's icon rect (`icon_rect`).
     pub fn window_icons(&self) -> Vec<(i64, [f32; 4])> {
         self.apps.iter().filter_map(|a| Some((a, self.icon_rect(&a.id)?))).flat_map(|(a, r)| a.windows.iter().map(move |w| (w.hwnd, r))).collect()
+    }
+
+    pub fn on_shelf(&self, p: (f32, f32)) -> bool {
+        let p = self.unfold(p);
+        let w = &self.widgets;
+        let open = w.open_index().filter(|&i| w.items[i].widget == "shelf").and(w.flyout_rect());
+        open.is_some_and(|r| inside(r, p)) || w.items.iter().zip(&w.tiles).any(|(it, r)| it.widget == "shelf" && inside(*r, p))
+    }
+
+    // Use resting positions so opening the gap cannot change its own hit test.
+    fn pin_center(&self, slot: &layout::Placed) -> Option<f32> {
+        if self.side() {
+            let r = self.to_window(self.rect_of(&self.key(slot.node), slot.w))?;
+            Some(r[1] + r[3] / 2.0)
+        } else {
+            let pill = self.pill();
+            Some(pill[0] + (pill[2] - self.layout.width) / 2.0 + slot.x + slot.w / 2.0)
+        }
+    }
+
+    pub fn pin_destination(&self, p: (f32, f32)) -> Option<usize> {
+        if !in_capsule(self.screen_pill(), self.radius(), p) || self.on_shelf(p) {
+            return None;
+        }
+        // A bar without the apps widget has nowhere to show pins.
+        self.layout.get(Node::Separator)?;
+        let at = if self.side() { p.1 } else { p.0 };
+        let index = self.layout.items.iter().filter(|s| matches!(s.node, Node::App(_)))
+            .filter_map(|s| self.pin_center(s))
+            .filter(|&c| if self.rtl() { c > at } else { c < at }).count();
+        let max = self.settings.apps_max as usize;
+        Some(if max > 0 { index.min(max - 1) } else { index })
+    }
+
+    pub fn preview_pin(&mut self, slot: Option<usize>) -> bool {
+        if self.pin_slot == slot {
+            return false;
+        }
+        self.pin_slot = slot;
+        if slot.is_some() {
+            self.close_preview();
+        }
+        true
+    }
+
+    /// Draw in screen coordinates after folding a side bar into its column.
+    fn pin_marker(&self) -> Option<[f32; 4]> {
+        let slot = self.pin_slot?;
+        let [x, y, w, h] = self.screen_pill();
+        let len = self.size.icon * 0.85;
+        let after = slot >= self.apps.len();
+        let mut at = if self.apps.is_empty() {
+            if self.side() { y + h / 2.0 } else { self.pin_center(&self.layout.get(Node::Empty)?)? }
+        } else {
+            let node = self.layout.get(Node::App(slot.min(self.apps.len() - 1)))?;
+            let step = if self.side() { self.tile() + self.size.gap.max(4.0) } else { node.w + layout::SLOT_GAP };
+            self.pin_center(&node)? + if after != self.rtl() { step / 2.0 } else { -step / 2.0 }
+        };
+        if self.side() {
+            Some([x + (w - len) / 2.0, at - 1.5, len, 3.0])
+        } else {
+            if let Some((left, width)) = self.strip_window(0) {
+                at = at.clamp(left + 2.0, left + width - 2.0);
+            }
+            Some([at - 1.5, y + (h - len) / 2.0, 3.0, len])
+        }
     }
 
     /// The app window a drag held over `p` brings forward: the icon's last active window.
@@ -1398,6 +1467,11 @@ impl Dock {
                     target += if after != rtl { -aw } else { aw };
                 }
             }
+            if let (Some(slot), Node::App(i)) = (self.pin_slot, p.node) {
+                if !self.side() && !crate::motion::reduced() {
+                    target += if (i < slot) != rtl { -4.0 } else { 4.0 };
+                }
+            }
             if let (Some(d), Some((from, to)), Node::App(i)) = (&self.drag, drag_to, p.node) {
                 if i == from {
                     target = d.x - d.grab;
@@ -1436,7 +1510,7 @@ impl Dock {
         let bulge = if self.settings.glass_bulge { magnify::GLASS_BULGE } else { 0.0 };
         let cap = magnify::max_icon_scale(self.size.height / 2.0, self.size.icon / 2.0, 0.0, self.size.height, bulge, magnify::MAG_LIFT);
         let km = 1.0 - (-dt * magnify::SPRING).exp();
-        let calm = self.drag.is_none() && self.wdrag.is_none() && self.menu.is_none();
+        let calm = self.drag.is_none() && self.pin_slot.is_none() && self.wdrag.is_none() && self.menu.is_none();
         let st = self.mag.step(km, &strip, cx, over && calm && !crate::motion::reduced() && !self.side(), cap);
         moving |= st.moving;
         self.motion = st.slots;
@@ -1448,7 +1522,7 @@ impl Dock {
 
         // Window preview card: after `DELAY` on an app icon with windows, at once when moving from one card's icon to
         // another; closed once the pointer leaves the icon, the bridge and the card.
-        let hovered = if over && self.drag.is_none() { self.key_at(self.cursor) } else { None };
+        let hovered = if over && self.drag.is_none() && self.pin_slot.is_none() { self.key_at(self.cursor) } else { None };
         let mut wake = None;
         let quiet = calm && self.press.is_none() && self.slide_target == 0.0;
         let on_app = match &hovered {
@@ -1618,6 +1692,9 @@ impl Dock {
             f.apply(&mut quads, &mut texts, s, vwin, screen);
             f.apply(&mut p.quads, &mut p.texts, s, vwin, screen);
         }
+        if let Some([x, y, w, h]) = self.pin_marker() {
+            p.quad(Quad::new(x, y, w, h, self.theme.accent).radius(1.5));
+        }
         let over = (quads.len(), texts.len());
         quads.append(&mut p.quads);
         texts.append(&mut p.texts);
@@ -1777,7 +1854,7 @@ impl Dock {
         for q in on_top {
             p.quad(q);
         }
-        if let Some(node) = self.layout.get(Node::Empty) {
+        if let Some(node) = self.layout.get(Node::Empty).filter(|_| self.pin_slot.is_none()) {
             let r = self.rect_of(&Key::Empty, node.w);
             p.text(m, i18n::dock(self.lang, Str::NoApps), self.size.font, 400, false, r[0] + 8.0, pill_cy, false, t.muted);
         }
@@ -3037,6 +3114,48 @@ mod tests {
         assert!(d.menu.is_none());
         { let p = centre(&d, "a"); click(&mut d, Button::Right, p) };
         assert!(d.dismiss() && d.menu.is_none());
+    }
+
+    #[test]
+    fn explorer_pin_marker_tracks_the_gap_on_every_edge() {
+        for lang in [Lang::En, Lang::Ar] {
+            for position in ["bottom", "top", "left", "right"] {
+                let mut d = dock(lang);
+                d.apply_settings(Settings { position: position.into(), ..d.settings.clone() }, lang);
+                d.set_window(if d.side() { SIDE_ACROSS } else { 1920.0 }, 960.0);
+                d.frame(1.0, &mut Fixed, 1.0);
+                let a = d.icon_rect("a").unwrap();
+                let b = d.icon_rect("b").unwrap();
+                let gap = ((a[0] + b[0] + a[2]) / 2.0, (a[1] + b[1] + a[3]) / 2.0);
+                assert_eq!(d.pin_destination(gap), Some(1), "{position} {lang:?}");
+                assert!(d.preview_pin(Some(1)));
+                d.frame(1.0, &mut Fixed, 1.0);
+                let [x, y, w, h] = d.pin_marker().unwrap();
+                assert!((x + w / 2.0 - gap.0).abs() < 1.0 && (y + h / 2.0 - gap.1).abs() < 1.0, "{position} {lang:?}");
+                assert_eq!(d.pin_destination(gap), Some(1));
+                assert_eq!(d.pin_destination((0.0, 0.0)), None);
+                assert!(d.preview_pin(None));
+                assert!(d.pin_marker().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn explorer_pin_works_on_an_empty_strip_and_leaves_the_shelf_alone() {
+        let mut d = dock(Lang::En);
+        d.set_apps(vec![]);
+        let item = |widget: &str| Item { instance: widget.into(), widget: widget.into(), span: Span::One };
+        d.set_layout(vec![item("apps"), item("shelf")]);
+        d.frame(1.0, &mut Fixed, 1.0);
+        let center = |[x, y, w, h]: [f32; 4]| (x + w / 2.0, y + h / 2.0);
+        let p = center(d.rect_of(&Key::Empty, d.layout.get(Node::Empty).unwrap().w));
+        assert_eq!(d.pin_destination(p), Some(0));
+        let shelf = center(d.widgets.tiles[0]);
+        assert!(d.on_shelf(shelf));
+        assert_eq!(d.pin_destination(shelf), None);
+        d.set_layout(vec![item("clock")]);
+        d.frame(1.0, &mut Fixed, 1.0);
+        assert_eq!(d.pin_destination(center(d.pill())), None);
     }
 
     #[test]

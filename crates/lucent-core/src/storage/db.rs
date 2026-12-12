@@ -276,12 +276,26 @@ impl Db {
 
     pub fn kv_set(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         let conn = self.conn.lock();
+        Self::write_kv(&conn, key, value)?;
+        Ok(())
+    }
+
+    /// Store related values as one change, so a failed write cannot leave only part of a setup applied.
+    pub fn kv_set_many(&self, entries: &[(&str, String)]) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        for (key, value) in entries {
+            Self::write_kv(&tx, key, value)?;
+        }
+        tx.commit()
+    }
+
+    fn write_kv(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<usize> {
         conn.execute(
             "INSERT INTO kv(key, value, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             params![key, value, now_ts()],
-        )?;
-        Ok(())
+        )
     }
 
     // ---------- notes ----------
@@ -455,6 +469,19 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::{Db, legacy_source, migrate_dir};
+
+    #[test]
+    fn a_failed_pin_order_write_rolls_back_the_pin_list() {
+        let db = Db::open_file(std::path::Path::new(":memory:")).unwrap();
+        db.kv_set("pinned_apps", "old pins").unwrap();
+        db.conn.lock().execute_batch(
+            "CREATE TRIGGER reject_settings BEFORE INSERT ON kv WHEN NEW.key = 'settings'
+             BEGIN SELECT RAISE(ABORT, 'settings could not be written'); END;",
+        ).unwrap();
+        assert!(db.kv_set_many(&[("pinned_apps", "new pins".into()), ("settings", "new settings".into())]).is_err());
+        assert_eq!(db.kv_get("pinned_apps").as_deref(), Some("old pins"));
+        assert!(db.kv_get("settings").is_none());
+    }
 
     #[test]
     fn a_damaged_db_is_rebuilt_and_keeps_its_readable_rows() {
