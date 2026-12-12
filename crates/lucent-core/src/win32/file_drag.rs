@@ -282,8 +282,9 @@ mod tests {
             drop(data);
             OleUninitialize();
             let pin = crate::win32::apps_enum::dropped_pin(paths[0].clone()).unwrap();
-            assert_eq!(pin.target, file);
-            assert_eq!(pin.icon_key, file);
+            // The shell may hand back the 8.3 form of the temp folder (RUNNER~1 on CI): compare the files, not the strings.
+            let same = |p: &str| std::fs::canonicalize(p).unwrap() == std::fs::canonicalize(file).unwrap();
+            assert!(same(&pin.target) && same(&pin.icon_key), "{} / {}", pin.target, pin.icon_key);
             assert_eq!(pin.name, "My App");
             assert!(pin.exe.unwrap().eq_ignore_ascii_case(exe.to_str().unwrap()));
             std::fs::remove_file(path).unwrap();
