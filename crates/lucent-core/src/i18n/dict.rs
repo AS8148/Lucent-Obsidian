@@ -96,6 +96,13 @@ type Dict = HashMap<&'static str, &'static str>;
 /// Strings only the native dock has (no WebView page shows them yet): `(key, English, French)`. A webview dictionary
 /// that has the key wins; the other languages are in `i18n/native.txt`.
 pub const NATIVE: &[(&str, &str, &str)] = &[
+    ("settings.appPreviewControls", "App controls in previews", "Commandes des applications dans les aperçus"),
+    ("settings.appPreviewControlsHint", "Show available playback and call controls when you hover over an app icon.", "Affiche les commandes de lecture et d’appel disponibles au survol d’une icône d’application."),
+    ("preview.micOff", "Mute mic", "Couper le micro"),
+    ("preview.micOn", "Unmute mic", "Rétablir le micro"),
+    ("preview.deafen", "Deafen", "Couper l'écoute"),
+    ("preview.undeafen", "Undeafen", "Rétablir l'écoute"),
+    ("preview.actionUnavailable", "The app control is no longer available", "La commande de l'application n'est plus disponible"),
     ("menu.pinStart", "Pin to Start menu", "Épingler au menu Démarrer"),
     ("settings.hideMaximized", "Also hide over maximized windows", "Masquer aussi devant les fenêtres agrandies"),
     ("menu.runAsAdmin", "Run as administrator", "Exécuter en tant qu'administrateur"),

@@ -202,6 +202,8 @@ pub struct Settings {
     /// screen's edge (auto-hide then reacts on that screen only). Off: it follows, as before.
     pub monitor_pinned: bool,
     pub taskbar_mode: String,
+    /// Media and call controls in app hover previews.
+    pub app_preview_controls: bool,
     pub hide_on_fullscreen: bool,
     /// A maximized app window in front hides the bar on its screen too, like a fullscreen one. Off by default.
     pub hide_on_maximized: bool,
@@ -371,6 +373,7 @@ impl Default for Settings {
             position: "bottom".into(),
             monitor: None,
             monitor_pinned: false,
+            app_preview_controls: true,
             taskbar_mode: "completely_hidden".into(),
             hide_on_fullscreen: true,
             hide_on_maximized: false,

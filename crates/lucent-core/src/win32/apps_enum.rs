@@ -353,7 +353,7 @@ const PKEY_APP_USER_MODEL_ID: windows::Win32::Foundation::PROPERTYKEY =
     windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
 
 /// The AUMID a window set for itself, e.g. `Chrome._crx_<id>` for a Chromium web app. Needs COM on this thread.
-fn window_aumid(hwnd: HWND) -> Option<String> {
+pub fn window_aumid(hwnd: HWND) -> Option<String> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};

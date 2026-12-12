@@ -24,6 +24,7 @@ use crate::ui::magnify::{self, Magnifier, SlotMotion};
 use crate::ui::menu::{self, Action, Menu, Target};
 use crate::ui::preview::{self, Preview};
 use crate::ui::theme::{self, Body, Size, Theme, with_alpha};
+use crate::preview_actions::{self, Action as PreviewAction};
 use crate::ui::drag;
 
 /// Transparent canvas around the pill (`MAG_HEADROOM` + the pill's 1 px border, as around the WebGL canvas).
@@ -86,6 +87,7 @@ pub enum Command {
     Activate(i64),
     /// From a preview card: bring that window to the front (restoring it).
     Focus(i64),
+    PreviewAction(preview_actions::Target, PreviewAction),
     Close(Vec<i64>),
     /// Middle click on an app: end its processes (Task Manager's Â« End task Â»).
     Kill(Vec<i64>),
@@ -376,7 +378,7 @@ pub struct Dock {
     pub preview: Option<Preview>,
     preview_alpha: f32,
     hover_app: Option<(String, f32)>,
-    preview_press: Option<(usize, bool)>,
+    preview_press: Option<PreviewPress>,
     preview_stale: bool,
     /// The widgets on this dock, and the whole stored strip (apps included) for their order.
     pub widgets: Widgets,
@@ -496,6 +498,12 @@ pub fn in_capsule(r: [f32; 4], radius: f32, p: (f32, f32)) -> bool {
     let qx = (p.0 - r[0] - hw).abs() - hw + rr;
     let qy = (p.1 - r[1] - hh).abs() - hh + rr;
     qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rr <= 0.0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewPress {
+    Window(usize, bool),
+    Control(PreviewAction),
 }
 
 impl Dock {
@@ -653,6 +661,12 @@ impl Dock {
         if lang != self.lang {
             self.lang = lang;
             self.menu = None;
+        }
+        if self.settings.app_preview_controls && !settings.app_preview_controls {
+            if let Some(preview) = &mut self.preview {
+                preview.set_controls(Vec::new());
+            }
+            self.preview_press.take_if(|press| matches!(press, PreviewPress::Control(_)));
         }
         self.widgets.side = settings.side();
         self.settings = settings;
@@ -976,6 +990,25 @@ impl Dock {
         }
     }
 
+    pub fn preview_target(&self) -> Option<&preview_actions::Target> {
+        if !self.settings.app_preview_controls {
+            return None;
+        }
+        self.preview.as_ref()?.target.as_ref()
+    }
+
+    pub fn set_preview_controls(&mut self, target: &preview_actions::Target, actions: Vec<PreviewAction>) -> bool {
+        if !self.settings.app_preview_controls {
+            return false;
+        }
+        let Some(pv) = self.preview.as_mut().filter(|pv| pv.target.as_ref() == Some(target)) else { return false };
+        if pv.controls == actions {
+            return false;
+        }
+        pv.set_controls(actions);
+        true
+    }
+
     fn close_preview(&mut self) {
         self.preview = None;
         self.preview_alpha = 0.0;
@@ -991,8 +1024,15 @@ impl Dock {
         let title_of = |t: &str, max: f32| preview::ellipsize(t, max, |x| m.measure(x, style)[0] / s);
         let pill = self.pill();
         let below = self.top().then_some(pill[1] + pill[3]);
-        let fresh = Preview::new(&self.apps[i], anchor, pill[1], below, self.window.0, self.rtl(), title_of);
+        let mut fresh = Preview::new(&self.apps[i], anchor, pill[1], below, self.window.0, self.rtl(), title_of);
         let same = self.preview.as_ref().is_some_and(|p| p.app == app_id);
+        if let (Some(old), Some(new)) = (&self.preview, &mut fresh) {
+            if same && old.target == new.target {
+                new.set_controls(old.controls.clone());
+            } else {
+                self.preview_press = None;
+            }
+        }
         self.preview = fresh;
         if !same {
             self.preview_alpha = 0.0;
@@ -1980,7 +2020,7 @@ impl Dock {
             }
             if hovered {
                 let c = it.close;
-                let on = matches!(self.preview_press, Some((k, true)) if k == i) || preview::inside(c, self.cursor);
+                let on = self.preview_press == Some(PreviewPress::Window(i, true)) || preview::inside(c, self.cursor);
                 p.quad(Quad::new(c[0], c[1], c[2], c[3], if on { t.track } else { t.card_hover }).radius(c[2] / 2.0).opacity(a));
                 let style = TextStyle { size: 13.0 * p.s, weight: 600, icons: false };
                 let gw = m.measure("\u{00D7}", style)[0] / p.s;
@@ -1997,6 +2037,27 @@ impl Dock {
                 let style = TextStyle { size: preview::TITLE_FONT * p.s, weight: 400, icons: false };
                 let lw = m.measure(label, style)[0] / p.s;
                 p.text(m, label, preview::TITLE_FONT, 400, false, tcx - lw / 2.0, tcy + s / 2.0 + 10.0, false, with_alpha(t.muted, a));
+            }
+        }
+        for (action, r) in pv.control_buttons(rtl) {
+            use widgets::ui::glyph;
+            let hovered = preview::inside(r, self.cursor);
+            let active = self.preview_press == Some(PreviewPress::Control(action));
+            let fill = if hovered || active { t.card_hover } else { t.card };
+            p.quad(Quad::new(r[0], r[1], r[2], r[3], fill).radius(preview::ITEM_RADIUS.min(r[3] / 2.0)).opacity(a));
+            let cy = r[1] + r[3] / 2.0;
+            let color = with_alpha(t.text, a);
+            let glyph = match action {
+                PreviewAction::Previous => Some(glyph::PREV),
+                PreviewAction::Next => Some(glyph::NEXT),
+                PreviewAction::Play => Some(glyph::PLAY),
+                PreviewAction::Pause => Some(glyph::PAUSE),
+                _ => None,
+            };
+            if let Some(glyph) = glyph {
+                p.glyph(m, glyph, 16.0, r[0] + r[2] / 2.0, cy, color);
+            } else {
+                p.label(m, i18n::ui(self.lang, action.label()), 10.5, 600, r[0] + 3.0, r[2] - 6.0, cy, crate::ui::paint::Align::Center, color);
             }
         }
     }
@@ -2276,9 +2337,10 @@ impl Dock {
                 return;
             }
         }
-        if let Some(hit) = self.preview.as_ref().filter(|pv| preview::inside(pv.rect, p)).map(|pv| pv.item_at(p)) {
+        if let Some(pv) = self.preview.as_ref().filter(|pv| preview::inside(pv.rect, p)) {
             // On the card: an item (or its close button); the card's own padding takes the press and does nothing.
-            self.preview_press = hit;
+            self.preview_press = pv.control_at(p, self.rtl()).map(PreviewPress::Control)
+                .or_else(|| pv.item_at(p).map(|(i, close)| PreviewPress::Window(i, close)));
             return;
         }
         if let Some(r) = self.widgets.flyout_rect() {
@@ -2471,7 +2533,15 @@ impl Dock {
                 return Some(Command::Apply(NewSettings(Box::new(self.settings.clone()))));
             }
         }
-        if let Some((i, close)) = self.preview_press.take() {
+        if let Some(press) = self.preview_press.take() {
+            let PreviewPress::Window(i, close) = press else {
+                let PreviewPress::Control(action) = press else { return None };
+                let pv = self.preview.as_ref()?;
+                if button == Button::Left && pv.control_at(p, self.rtl()) == Some(action) {
+                    return pv.target.clone().map(|target| Command::PreviewAction(target, action));
+                }
+                return None;
+            };
             let pv = self.preview.as_mut()?;
             if button != Button::Left || pv.item_at(p) != Some((i, close)) {
                 return None;
@@ -3346,7 +3416,7 @@ mod tests {
         let mut d = dock(Lang::En);
         d.toggle_start();
         d.sbar = Some((0, 0.0));
-        d.preview_press = Some((0, false));
+        d.preview_press = Some(PreviewPress::Window(0, false));
         assert!(d.holds());
         d.dismiss();
         for _ in 0..240 {
