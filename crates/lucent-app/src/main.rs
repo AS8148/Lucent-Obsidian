@@ -1031,6 +1031,7 @@ fn copy_look(to: &mut Settings, from: &Settings) {
     to.sound_wave = from.sound_wave;
     to.music_bulge = from.music_bulge;
     to.glass_bulge = from.glass_bulge;
+    to.icon_magnify = from.icon_magnify;
     to.bar_outline = from.bar_outline;
     to.dock_radius = from.dock_radius;
     to.glass_refraction = from.glass_refraction;

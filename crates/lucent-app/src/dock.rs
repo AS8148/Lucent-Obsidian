@@ -1514,7 +1514,11 @@ impl Dock {
         let cap = magnify::max_icon_scale(self.size.height / 2.0, self.size.icon / 2.0, 0.0, self.size.height, bulge, magnify::MAG_LIFT);
         let km = 1.0 - (-dt * magnify::SPRING).exp();
         let calm = self.drag.is_none() && self.pin_slot.is_none() && self.wdrag.is_none() && self.menu.is_none();
-        let st = self.mag.step(km, &strip, cx, over && calm && !crate::motion::reduced() && !self.side(), cap);
+        let mut st = self.mag.step(km, &strip, cx, over && calm && !crate::motion::reduced() && !self.side(), cap);
+        if !self.settings.icon_magnify {
+            // « Icons grow on hover » off: the icons stay put, the name label and the droplet still follow the cursor.
+            st.slots.fill(SlotMotion { shift: 0.0, scale: 1.0, lift: 0.0 });
+        }
         moving |= st.moving;
         self.motion = st.slots;
         self.best = st.best;

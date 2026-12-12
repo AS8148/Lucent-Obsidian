@@ -270,6 +270,8 @@ pub struct Settings {
     pub show_lyrics: bool,
     /// « Effet de bulle »: the capsule swells under the cursor (shader droplet + icon room).
     pub glass_bulge: bool,
+    /// App icons grow and make room under the cursor (macOS magnification). Off: they stay put, the bubble remains.
+    pub icon_magnify: bool,
     /// « Visible dans les captures »: liquid glass refracts a still snapshot of the desktop so the dock
     /// can drop WDA_EXCLUDEFROMCAPTURE and show up in screenshots / streams.
     pub capture_visible: bool,
@@ -396,6 +398,7 @@ impl Default for Settings {
             music_ambiance: false,
             show_lyrics: false,
             glass_bulge: true,
+            icon_magnify: true,
             capture_visible: false,
             disabled_modules: Vec::new(),
             apps_scope: "all".into(),

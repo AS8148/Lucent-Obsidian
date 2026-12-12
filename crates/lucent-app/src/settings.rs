@@ -1031,6 +1031,7 @@ fn build() -> Table {
     );
     b.row(K("settings.dockHeight"), None, dock_height);
     b.row(K("sysmenu.bulge"), Some("sysmenu.bulgeHint"), toggle!(glass_bulge));
+    b.row(K("settings.iconMagnify"), Some("settings.iconMagnifyHint"), toggle!(icon_magnify));
     b.row(K("sysmenu.clear"), Some("settings.clearHint"), toggle!(clear_mode));
     b.row(K("settings.barOutline"), None, toggle!(bar_outline));
     b.row(K("sysmenu.captureVisible"), Some("sysmenu.captureVisibleHint"), toggle!(capture_visible));

@@ -186,6 +186,8 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("notifications.offHint", "Windows does not let apps read your notifications yet. In Windows settings, turn on notification access for this device, for apps, and for desktop apps. They stay on this PC.", "Windows ne laisse pas encore les applications lire vos notifications. Dans les paramètres Windows, activez l'accès aux notifications pour cet appareil, pour les applications et pour les applications de bureau. Elles restent sur ce PC."),
     ("notifications.allow", "Open Windows settings", "Ouvrir les paramètres Windows"),
     ("settings.taskbarRestore", "Show the Windows taskbar", "Afficher la barre des tâches Windows"),
+    ("settings.iconMagnify", "Icons grow on hover", "Les icônes grossissent au survol"),
+    ("settings.iconMagnifyHint", "Off: the icons stay in place under the cursor, the bubble effect still follows it.", "Désactivé : les icônes restent en place sous le curseur, l'effet de bulle le suit toujours."),
 ];
 
 /// Values are leaked: a dictionary lives for the whole process (one per language used, about 100 KB).
