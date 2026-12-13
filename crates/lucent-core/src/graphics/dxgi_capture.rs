@@ -79,6 +79,9 @@ const EXCLUDE_SETTLE: Duration = Duration::from_millis(150);
 /// Dock hidden behind a fullscreen app: nothing to composite, so nothing to capture.
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static FORCE_FULL: AtomicBool = AtomicBool::new(true);
+/// True when the foreground window changed behind the dock: the cached frame may be stale even if DWM
+/// emitted no dirty rects touching the pill, so `WAIT_TIMEOUT` must not merely `republish` it.
+static CONTENT_STALE: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static CAPTURE_RECT: Lazy<Mutex<Option<RECT>>> = Lazy::new(|| Mutex::new(None));
 static LATEST: Lazy<Mutex<FrameBuffer>> = Lazy::new(|| Mutex::new(FrameBuffer::empty()));
@@ -221,6 +224,21 @@ pub fn set_rect(rect: RECT) {
     }
 }
 
+/// Ask live captures to re-read the desktop behind the dock (e.g. after switching foreground apps, when
+/// DWM DirectFlip/MPO transitions may omit dirty rects touching the pill).
+pub fn refresh() {
+    if !ENABLED.load(Ordering::SeqCst) || PAUSED.load(Ordering::SeqCst) || SNAPSHOT.load(Ordering::SeqCst) {
+        return;
+    }
+    CONTENT_STALE.store(true, Ordering::SeqCst);
+    FORCE_FULL.store(true, Ordering::SeqCst);
+    for slot in EXTRAS.lock().values() {
+        slot.stale.store(true, Ordering::SeqCst);
+        slot.force.store(true, Ordering::SeqCst);
+    }
+    wake();
+}
+
 /// Pause while the dock is hidden (fullscreen app, auto-hide): the duplication is released and the
 /// dock is capturable again; resume re-excludes it and takes a fresh full frame once that settled.
 pub fn set_paused(paused: bool) {
@@ -292,6 +310,7 @@ struct ExtraSlot {
     rect: Mutex<RECT>,
     frame: Mutex<FrameBuffer>,
     force: AtomicBool,
+    stale: AtomicBool,
 }
 
 pub fn set_extra_enabled(enabled: bool) {
@@ -330,7 +349,7 @@ pub fn set_overlay_rect(label: &str, hwnd: isize, rect: RECT) {
         return;
     }
     // New dock, or its window was rebuilt (monitor change): a fresh slot; the old thread sees it replaced.
-    let slot = Arc::new(ExtraSlot { hwnd, rect: Mutex::new(rect), frame: Mutex::new(FrameBuffer::empty()), force: AtomicBool::new(true) });
+    let slot = Arc::new(ExtraSlot { hwnd, rect: Mutex::new(rect), frame: Mutex::new(FrameBuffer::empty()), force: AtomicBool::new(true), stale: AtomicBool::new(false) });
     map.insert(label.to_string(), slot.clone());
     drop(map);
     let label = label.to_string();
@@ -418,6 +437,9 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
         };
         let started = Instant::now();
         let force = slot.force.load(Ordering::SeqCst);
+        if slot.stale.swap(false, Ordering::SeqCst) {
+            cap.dock_read = None;
+        }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         match unsafe { cap.duplication.AcquireNextFrame(if force { 100 } else { ACQUIRE_TIMEOUT_MS }, &mut info, &mut resource) } {
@@ -701,7 +723,9 @@ impl Capture {
     fn region_changed(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO, local: &RECT) -> bool {
         let size = info.TotalMetadataBufferSize as usize;
         if size == 0 {
-            return false;
+            // A presented frame with no dirty-rect metadata (e.g. DirectFlip / MPO / full-window switch)
+            // may have replaced the entire screen; let `read_region`'s pixel-identity check filter no-ops.
+            return true;
         }
         if self.metadata.len() < size {
             self.metadata.resize(size, 0);
@@ -945,7 +969,9 @@ pub fn start(sink: Sink) {
                             set_status(&format!("error: {err}"));
                             capture = None;
                             failures += 1;
-                            std::thread::sleep(backoff(failures).max(Duration::from_millis(1000)));
+                            let delay = backoff(failures).max(Duration::from_millis(1000));
+                            let mut guard = WAKE.0.lock();
+                            WAKE.1.wait_for(&mut guard, delay);
                             continue;
                         }
                     }
@@ -979,6 +1005,9 @@ pub fn start(sink: Sink) {
                 // desktop never presents again, so the duplication is re-created below; its first
                 // AcquireNextFrame always returns the complete current image.
                 let dock_force = dock_region.is_some() && FORCE_FULL.load(Ordering::SeqCst);
+                if CONTENT_STALE.swap(false, Ordering::SeqCst) {
+                    cap.dock_read = None;
+                }
                 // Give DWM time to apply a fresh exclusion (start, resume, snapshot) before taking the picture.
                 if dock_force && EXCLUDED_AT.lock().elapsed() < EXCLUDE_SETTLE {
                     std::thread::sleep(Duration::from_millis(30));

@@ -3279,7 +3279,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Apps(list) => {
+                let active_changed = self.apps.iter().find(|a| a.is_active).map(|a| a.id.as_str())
+                    != list.iter().find(|a| a.is_active).map(|a| a.id.as_str());
                 self.apps = list;
+                if active_changed {
+                    dxgi_capture::refresh();
+                }
                 for bar in &mut self.bars {
                     for key in bar.dock.set_apps(self.apps.clone()) {
                         match self.icon_cache.get(&key) {
@@ -3687,14 +3692,29 @@ impl ApplicationHandler<UserEvent> for App {
                 if overlay::restore_if_minimized(bar.hwnd, bar.window_rect) {
                     return;
                 }
-                bar.renderer.resize(size.width, size.height);
-                // Windows (a DPI change, a size clamp, another program) gave the window another size than the one placed:
-                // draw for the real one. Drawing for the planned size stretched the bar into the window (squashed icons).
                 let r = bar.window_rect;
-                if size.width > 0 && size.height > 0 && (size.width as i32, size.height as i32) != (r.right - r.left, r.bottom - r.top) {
-                    // `window_rect` stays the planned one: the next placement asks for it again.
-                    bar.shared.set_window(RECT { left: r.left, top: r.top, right: r.left + size.width as i32, bottom: r.top + size.height as i32 });
-                    bar.dock.set_window(size.width as f32 / bar.scale as f32, size.height as f32 / bar.scale as f32);
+                let planned = (r.right - r.left, r.bottom - r.top);
+                if size.width > 0 && size.height > 0 && (size.width as i32, size.height as i32) != planned {
+                    // Stale WM_SIZE from before `overlay::place` (or Windows briefly resizing the dock during creation)
+                    // would inflate `dock.window` while `window_rect` stays at the monitor's bottom edge, pushing
+                    // `capture_rect` off-screen (`no DXGI output under the dock` -> dark flat fallback).
+                    let mut act = overlay::actual_rect(bar.hwnd);
+                    if act.is_some_and(|a| (a.right - a.left, a.bottom - a.top) != planned) {
+                        overlay::place(bar.hwnd, r);
+                        act = overlay::actual_rect(bar.hwnd);
+                    }
+                    let (w, h) = match act {
+                        Some(a) if a.right > a.left && a.bottom > a.top => {
+                            bar.shared.set_window(a);
+                            ((a.right - a.left) as u32, (a.bottom - a.top) as u32)
+                        }
+                        _ => (planned.0.max(1) as u32, planned.1.max(1) as u32),
+                    };
+                    bar.renderer.resize(w, h);
+                    bar.dock.set_window(w as f32 / bar.scale as f32, h as f32 / bar.scale as f32);
+                    bar.sync_capture();
+                } else {
+                    bar.renderer.resize(size.width, size.height);
                 }
                 bar.force();
             }
