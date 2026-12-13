@@ -24,6 +24,7 @@ use crate::ui::magnify::{self, Magnifier, SlotMotion};
 use crate::ui::menu::{self, Action, Menu, Target};
 use crate::ui::preview::{self, Preview};
 use crate::ui::theme::{self, Body, Size, Theme, with_alpha};
+pub(crate) mod tray_pins;
 use crate::ui::drag;
 
 /// Transparent canvas around the pill (`MAG_HEADROOM` + the pill's 1 px border, as around the WebGL canvas).
@@ -93,6 +94,7 @@ pub enum Command {
     Unpin(String),
     /// The new `appOrder`.
     SaveOrder(Vec<String>),
+    TrayOrder { order: Vec<String>, compact: String },
     Settings,
     /// Undo the last change to the bar (main.rs keeps the history).
     Undo,
@@ -362,6 +364,8 @@ pub struct Dock {
     label_app: Option<String>,
     press: Option<Press>,
     drag: Option<Drag>,
+    tray_press: Option<tray_pins::TrayPress>,
+    last_tray_click: Option<(String, std::time::Instant)>,
     /// Gap in the app strip for an incoming Explorer drop.
     pin_slot: Option<usize>,
     /// An app list that arrived mid-drag, applied on drop.
@@ -536,6 +540,8 @@ impl Dock {
             label_app: None,
             press: None,
             drag: None,
+            tray_press: None,
+            last_tray_click: None,
             pin_slot: None,
             pending: None,
             swallow: false,
@@ -851,7 +857,7 @@ impl Dock {
 
     /// A press or a drag holds the mouse whatever is under it.
     pub fn holds_pointer(&self) -> bool {
-        self.sbar.is_some() || self.press.is_some() || self.drag.is_some() || self.preview_press.is_some() || self.widgets.input.active.is_some() || self.grab.is_some() || self.resize.is_some() || self.pull.is_some() || self.wdrag.is_some() || self.adrag.is_some() || self.sdrag.is_some()
+        self.tray_press.is_some() || self.sbar.is_some() || self.press.is_some() || self.drag.is_some() || self.preview_press.is_some() || self.widgets.input.active.is_some() || self.grab.is_some() || self.resize.is_some() || self.pull.is_some() || self.wdrag.is_some() || self.adrag.is_some() || self.sdrag.is_some()
     }
 
     /// Something open keeps an auto-hiding dock on screen: a menu, a preview card, a press or a drag.
@@ -1701,7 +1707,7 @@ impl Dock {
         self.paint_icon_volume(&mut p, m, &slots);
         // From here on, a layer of its own: these cards hide the texts of an open flyout under them.
         let (mut quads, mut texts) = (std::mem::take(&mut p.quads), std::mem::take(&mut p.texts));
-        self.paint_label(&mut p, m, &slots);
+        if !self.tray_dragging() { self.paint_label(&mut p, m, &slots); }
         self.paint_preview(&mut p, m);
         self.paint_menu(&mut p, m);
         self.paint_pull(&mut p, &tiles);
@@ -1718,6 +1724,12 @@ impl Dock {
         let over = (quads.len(), texts.len());
         quads.append(&mut p.quads);
         texts.append(&mut p.texts);
+        if self.tray_dragging() {
+            let mut feedback = Painter::new(s, self.screen);
+            self.paint_tray_drag(&mut feedback, m);
+            quads.append(&mut feedback.quads);
+            texts.append(&mut feedback.texts);
+        }
         let focus = self.widgets.wants_focus();
         let mut load_icons = Vec::new();
         for k in std::mem::take(&mut self.widgets.want_icons) {
@@ -2088,9 +2100,10 @@ impl Dock {
     // ---------------------------------------------------------------------------------------------
 
     pub fn pointer_move(&mut self, p: (f32, f32)) {
-        let p = self.unfold(p);
-        self.cursor = p;
-        self.widgets.input.cursor = p;
+        self.cursor = self.unfold(p);
+        self.widgets.input.cursor = self.cursor;
+        if self.move_tray(p) { return; }
+        let p = self.cursor;
         if let Some((k, off)) = self.sbar {
             self.sbar_to(k, p.0 - off);
             return;
@@ -2249,6 +2262,7 @@ impl Dock {
     }
 
     pub fn pointer_down(&mut self, button: Button, p: (f32, f32)) {
+        let screen = p;
         let p = self.unfold(p);
         self.cursor = p;
         self.widgets.input.cursor = p;
@@ -2283,6 +2297,9 @@ impl Dock {
         }
         if let Some(r) = self.widgets.flyout_rect() {
             if inside(r, p) {
+                if button == Button::Left && self.press_tray(p, screen) {
+                    return;
+                }
                 self.widgets.input.pointer_down(button, p);
                 return;
             }
@@ -2392,6 +2409,9 @@ impl Dock {
     }
 
     pub fn pointer_up(&mut self, button: Button, p: (f32, f32), m: &mut dyn Measure, s: f32) -> Option<Command> {
+        if button == Button::Left && self.tray_press.is_some() {
+            return self.release_tray(p);
+        }
         let p = self.unfold(p);
         self.cursor = p;
         self.widgets.input.pointer_up(button, p);
@@ -2564,6 +2584,8 @@ impl Dock {
     pub fn dismiss(&mut self) -> bool {
         self.press = None;
         self.drag = None;
+        let tray = self.tray_press.take().is_some();
+        if tray { self.preview_pin(None); }
         self.pull = None;
         self.wdrag = None;
         self.adrag = None;
@@ -2575,7 +2597,7 @@ impl Dock {
         self.close_preview();
         let flyout = self.widgets.close();
         self.widgets.input.active = None;
-        self.menu.take().is_some() || had || flyout
+        self.menu.take().is_some() || had || flyout || tray
     }
 
     fn drop_drag(&mut self, d: Drag) -> Option<Command> {
@@ -2586,7 +2608,8 @@ impl Dock {
             self.rtl(),
         );
         let ids: Vec<String> = self.apps.iter().map(|a| a.id.clone()).collect();
-        let order = drag::move_id(&ids, d.from, to);
+        let mut order = drag::move_id(&ids, d.from, to);
+        self.preserve_tray_slots(&mut order);
         self.settings.app_order = order.clone();
         let apps = std::mem::take(&mut self.apps);
         self.apps = drag::order_by(apps, |a| a.id.as_str(), &order, 0);
@@ -2602,6 +2625,7 @@ impl Dock {
             Key::App(id) => {
                 self.close_preview();
                 self.hover_app = None;
+                if self.click_tray(&id) { return None; }
                 self.click_target(&id)
             }
             Key::Desktop => Some(Command::ShowDesktop),
@@ -2627,6 +2651,7 @@ impl Dock {
         let e = |action: Action, label: &'static str, sep: bool| menu::Entry { action, label, icon: ' ', enabled: true, separator_before: sep };
         let (target, entries, extra) = match req {
             Act::TrayMenu(id, pin, pinned, has_menu) => {
+                let pinned = pinned || self.tray_on_strip(&id);
                 let mut v = vec![if pinned { e(Action::Unpin, ui("tray.unpin"), false) } else { e(Action::Pin, ui("tray.pin"), false) }];
                 if has_menu {
                     v.push(e(Action::AppMenu, ui("tray.appMenu"), true));
@@ -2664,6 +2689,11 @@ impl Dock {
 
     fn open_menu(&mut self, key: Option<Key>, at: (f32, f32), m: &mut dyn Measure, s: f32) {
         self.close_preview();
+        if let Some(Key::App(id)) = &key {
+            if self.tray_menu(id, m, s) {
+                return;
+            }
+        }
         let app = key.as_ref().and_then(|k| if let Key::App(id) = k { self.apps.iter().find(|a| &a.id == id) } else { None });
         let (target, mut entries) = match (app, &key) {
             (Some(app), _) => {
@@ -2809,6 +2839,7 @@ impl Dock {
             use lucent_core::win32::tray_icons::Action as T;
             let act = match action {
                 Action::Pin => Act::TrayPin(pin.clone(), true),
+                Action::Unpin if self.tray_on_strip(id) => return Some(self.unpin_tray(id, pin)),
                 Action::Unpin => Act::TrayPin(pin.clone(), false),
                 Action::AppMenu => Act::Tray(id.clone(), T::Menu),
                 Action::Open => Act::Tray(id.clone(), T::Open),
@@ -3011,6 +3042,7 @@ pub fn body_of(settings: &Settings, live_ok: bool) -> Body {
 mod tests {
     use super::*;
     use lucent_core::win32::apps_enum::AppWindow;
+    mod tray_drag;
 
     struct Fixed;
     impl Measure for Fixed {

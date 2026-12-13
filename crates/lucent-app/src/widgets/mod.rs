@@ -39,7 +39,7 @@ mod search;
 mod social;
 mod start;
 pub mod system;
-mod tray;
+pub(crate) mod tray;
 mod utility;
 mod weather;
 mod workspace;
