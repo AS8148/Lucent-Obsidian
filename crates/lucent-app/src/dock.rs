@@ -384,6 +384,8 @@ pub struct Dock {
     /// Extra window height an open flyout asked for (CSS px), at most `max_room`.
     pub room: f32,
     pub max_room: f32,
+    menu_work_height: f32,
+    menu_window_y: f32,
     /// Left / right: the painted strip folded into a column (ui/fold.rs), from the last frame.
     fold: Option<Fold>,
     /// Apps scrolled past the strip's start (CSS px) when they do not all fit on screen.
@@ -550,6 +552,8 @@ impl Dock {
             layout_items: vec![Item { instance: "apps-default".into(), widget: "apps".into(), span: Span::Auto }],
             room: 0.0,
             max_room: f32::MAX,
+            menu_work_height: 1.0,
+            menu_window_y: 0.0,
             full: 0.0,
             wide: false,
             grab: None,
@@ -772,11 +776,38 @@ impl Dock {
         TOP + 2.0 * PAD + self.size.height + self.room
     }
 
+    pub fn set_menu_bounds(&mut self, work: windows::Win32::Foundation::RECT, rect: windows::Win32::Foundation::RECT, scale: f64) {
+        self.menu_work_height = ((work.bottom - work.top) as f64 / scale) as f32;
+        let new_y = ((rect.top - work.top) as f64 / scale) as f32;
+        if let Some(menu) = &mut self.menu {
+            menu.anchor_y += self.menu_window_y - new_y;
+        }
+        self.menu_window_y = new_y;
+    }
+
     pub fn set_window(&mut self, w: f32, h: f32) {
         // A side bar lays out the strip in its window turned a quarter (the screen's height is the strip's width).
         self.screen = (w.max(1.0), h.max(1.0));
         let (w, h) = if self.side() { (h, SIDE_STRIP_ROOM) } else { (w, h) };
         self.window = (w.max(1.0), h.max(1.0));
+        self.fit_context_menu();
+    }
+
+    fn fit_context_menu(&mut self) {
+        if self.menu.is_none() || self.side() || self.menu_work_height <= 1.0 {
+            return;
+        }
+        let below = self.top();
+        let lo = (-self.menu_window_y).max(0.0);
+        let hi = self.window.1.min(self.menu_work_height - self.menu_window_y);
+        let menu = self.menu.as_mut().unwrap();
+        menu.fit_vertical(lo, hi, below);
+        // Allow for the click anywhere on the bar, not just at its inner edge.
+        let needed = menu.rect[3] + self.size.height + 2.0 * PAD + 16.0;
+        let extra = (needed - self.window.1).ceil();
+        if extra > 0.0 && self.room < self.max_room {
+            self.room = (self.room + extra).min(self.max_room);
+        }
     }
 
     /// Capsule corner radius (the setting, clamped to a full pill); square corners once stretched edge to edge.
@@ -2651,6 +2682,7 @@ impl Dock {
         let style = TextStyle { size: MENU_FONT * s, weight: 400, icons: false };
         let label_w = entries.iter().map(|e| e.label).chain(extra).map(|l| m.measure(l, style)[0] / s).fold(0.0, f32::max);
         self.menu = Some(Menu::placed(target, entries, label_w, self.cursor, self.window, self.rtl(), self.top()));
+        self.fit_context_menu();
     }
 
     /// The question a Restart / Shut down row turns into: « Restart now? » (the first sentence of the confirmation).
@@ -2701,6 +2733,7 @@ impl Dock {
         let style = TextStyle { size: MENU_FONT * s, weight: 400, icons: false };
         let label_w = entries.iter().map(|e| m.measure(e.label, style)[0] / s).fold(0.0, f32::max);
         self.menu = Some(Menu::placed(target, entries, label_w, at, self.window, self.rtl(), self.top()));
+        self.fit_context_menu();
     }
 
     /// Take widget `k` off the bar: its drop melts out of the capsule while the slot closes, then main.rs drops it
@@ -3353,6 +3386,40 @@ mod tests {
             d.frame(1.0 / 60.0, &mut Fixed, 1.0);
         }
         assert!(!d.holds());
+    }
+
+    #[test]
+    fn first_context_menu_fits_after_theme_rebuild() {
+        let work = windows::Win32::Foundation::RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        for edge in ["bottom", "top"] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                for target in [Some(Key::Start), Some(Key::App("c".into())), Some(Key::Widget(0)), None] {
+                    let mut d = dock(Lang::Zh);
+                    d.settings.position = edge.into();
+                    d.max_room = 1440.0 / scale as f32 - d.window_height();
+                    let place = |d: &mut Dock| {
+                        let r = crate::overlay::bar_rect(work, scale, d.window_height() as f64, PAD as f64, d.settings.edge_offset(), &d.settings.position);
+                        d.set_menu_bounds(work, r, scale);
+                        d.set_window(2560.0 / scale as f32, (r.bottom - r.top) as f32 / scale as f32);
+                    };
+                    place(&mut d);
+                    let y = if edge == "top" { 40.0 } else { d.window.1 - 40.0 };
+                    d.open_menu(target.clone(), (12.0, y), &mut Fixed, scale as f32);
+                    place(&mut d);
+                    let m = d.menu.as_ref().unwrap();
+                    assert!(m.rect[1] + d.menu_window_y >= 0.0);
+                    assert!(m.rect[1] + m.rect[3] <= d.window.1.min(d.menu_work_height - d.menu_window_y));
+                    for (n, r) in m.rows.iter().enumerate() {
+                        assert_eq!(m.row_at((r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)), Some(n));
+                    }
+                    if matches!(target, Some(Key::Start)) {
+                        for label in ["方形按钮", "圆形按钮", "椭圆形按钮"] {
+                            assert!(m.entries.iter().any(|e| e.label == label));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

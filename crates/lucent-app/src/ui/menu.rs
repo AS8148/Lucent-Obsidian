@@ -218,7 +218,12 @@ pub fn shape_entries(lang: Lang, round: bool, width: f64, side: bool) -> Vec<Ent
     let now = if !round { Action::StartSquare } else if width > 1.0 && !side { Action::StartOval } else { Action::StartCircle };
     let rows = [(Action::StartSquare, "Bouton carré", "Square button"), (Action::StartCircle, "Bouton rond", "Circle button"), (Action::StartOval, "Bouton ovale", "Oval button")];
     let shown = if side { 2 } else { 3 };
-    rows[..shown].iter().enumerate().map(|(i, &(a, fr, en))| entry(a, i18n::bi(lang, fr, en), if a == now { '\u{E73E}' } else { ' ' }, true, i == 0)).collect()
+    rows[..shown].iter().enumerate().map(|(i, &(a, fr, en))| entry(a, match (lang, a) {
+        (Lang::Zh, Action::StartSquare) => "方形按钮",
+        (Lang::Zh, Action::StartCircle) => "圆形按钮",
+        (Lang::Zh, Action::StartOval) => "椭圆形按钮",
+        _ => i18n::bi(lang, fr, en),
+    }, if a == now { '\u{E73E}' } else { ' ' }, true, i == 0)).collect()
 }
 
 /// On the Start button: its picture, then the bar's own entries.
@@ -246,6 +251,7 @@ pub fn dock_entries(lang: Lang) -> Vec<Entry> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
     pub target: Target,
+    pub anchor_y: f32,
     pub entries: Vec<Entry>,
     /// Panel `[x, y, w, h]`.
     pub rect: [f32; 4],
@@ -257,6 +263,29 @@ pub struct Menu {
 }
 
 impl Menu {
+    /// Keep the panel and all input rectangles together when its host window grows.
+    pub fn fit_vertical(&mut self, lo: f32, hi: f32, below: bool) {
+        let height = self.rect[3];
+        let gap = ((hi - lo - height) * 0.5).clamp(0.0, 8.0);
+        let first = lo + gap;
+        let last = (hi - gap - height).max(first);
+        let above_y = self.anchor_y - 4.0 - height;
+        let below_y = self.anchor_y + 4.0;
+        let preferred = match (above_y >= first, below_y <= last) {
+            (true, false) => above_y,
+            (false, true) => below_y,
+            _ if below => below_y,
+            _ => above_y,
+        };
+        let y = preferred.clamp(first, last);
+        let dy = y - self.rect[1];
+        self.rect[1] = y;
+        for r in self.rows.iter_mut().chain(&mut self.seps) {
+            r[1] += dy;
+        }
+    }
+
+
     /// `label_w`: the widest label (CSS px); `anchor`: the cursor; `bounds`: the window size; all CSS px.
     #[cfg(test)]
     pub fn new(target: Target, entries: Vec<Entry>, label_w: f32, anchor: (f32, f32), bounds: (f32, f32), rtl: bool) -> Menu {
@@ -288,7 +317,7 @@ impl Menu {
             rows.push([left + ROW_INSET, y, if e.action.is_edge() { cell } else { w - 2.0 * ROW_INSET }, ROW_H]);
             y += ROW_H;
         }
-        Menu { target, entries, rect: [left, top, w, h], rows, seps, hover: None }
+        Menu { target, entries, anchor_y: anchor.1, rect: [left, top, w, h], rows, seps, hover: None }
     }
 
     pub fn contains(&self, p: (f32, f32)) -> bool {

@@ -614,6 +614,7 @@ impl Bar {
         self.dock.max_room = (base_h - (self.dock.window_height() - self.dock.room)).max(0.0);
         let r = overlay::bar_rect(base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
         self.dock.placed = self.dock.settings.edge_offset() as f32;
+        self.dock.set_menu_bounds(base, r, self.scale);
         self.window_rect = r;
         self.shared.set_window(r);
         overlay::place(self.hwnd, r);
@@ -806,6 +807,12 @@ impl Bar {
     fn draw(&mut self, index: usize, watch: &watch::Watch, acts: &mut Vec<Act>, load_icons: &mut Vec<String>, load_pictures: &mut Vec<(String, String)>) -> bool {
         if !self.shown || self.frame_size == (0, 0) {
             return false;
+        }
+        if self.dock.menu.is_some() {
+            let r = overlay::bar_rect(self.base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
+            if r != self.window_rect {
+                self.layout(self.base);
+            }
         }
         let now = Instant::now();
         let dt = self.last_frame.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32()).min(0.1);
