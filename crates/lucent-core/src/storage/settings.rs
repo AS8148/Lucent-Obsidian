@@ -319,6 +319,10 @@ pub struct Settings {
     /// « Adaptative »: a floating capsule over the desktop that stretches to the whole edge while a maximized or
     /// fullscreen window shares its screen (wins over `full_width`).
     pub adaptive_bar: bool,
+    /// Keep the adaptive bar stretched when snapped split-screen windows fill the monitor.
+    pub adaptive_split_stretch: bool,
+    /// Only show sound wave and music ambiance on the monitor hosting the media app window.
+    pub per_monitor_media: bool,
     /// Auto-hide motion: "slide" | "fade" | "scale" (« Moderne »: sinks while it shrinks and fades).
     pub auto_hide_style: String,
     /// « Contour » (every theme): the bar border, its inner lip, the tile rings and the glass rim. Off = no line at all.
@@ -429,6 +433,8 @@ impl Default for Settings {
             dock_offset: DEFAULT_DOCK_OFFSET,
             full_width: false,
             adaptive_bar: false,
+            adaptive_split_stretch: false,
+            per_monitor_media: false,
             auto_hide_style: "slide".into(),
             bar_outline: true,
             time_format: "auto".into(),

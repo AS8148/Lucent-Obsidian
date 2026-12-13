@@ -85,6 +85,7 @@ struct State {
     /// Over a fullscreen app, the cursor resting at the docked edge brings the dock back until it leaves.
     fullscreen_reveal: bool,
     keep_others: bool,
+    adaptive_split_stretch: bool,
 }
 
 /// What `set_docks` needs besides the docks.
@@ -100,6 +101,8 @@ pub struct Rules {
     pub fullscreen_reveal: bool,
     /// Only the screen a game or fullscreen app covers loses its dock, and for as long as it is covered.
     pub keep_others: bool,
+    /// Keep the adaptive bar stretched when snapped split-screen windows fill the monitor.
+    pub adaptive_split_stretch: bool,
 }
 
 #[derive(Clone)]
@@ -115,6 +118,7 @@ impl Watch {
         s.generation += 1;
         (s.docks, s.auto_hide, s.hide_on_fullscreen, s.edge, s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others) = (docks, r.auto_hide, r.hide_on_fullscreen, Some(r.edge), r.desktop_only, r.fullscreen_reveal, r.game_mode, r.keep_others);
         s.hide_on_maximized = r.hide_on_maximized;
+        s.adaptive_split_stretch = r.adaptive_split_stretch;
         drop(s);
         self.poke();
     }
@@ -267,7 +271,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
     let mut last_tick = Instant::now();
     let mut was_gaming = false;
     loop {
-        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others) = {
+        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others, adaptive_split_stretch) = {
             let mut s = state.lock();
             if s.generation != generation {
                 generation = s.generation;
@@ -278,7 +282,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                     st.auto = AutoHide::default();
                 }
             }
-            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others)
+            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others, s.adaptive_split_stretch)
         };
         let now = Instant::now();
         let front = unsafe { GetForegroundWindow() };
@@ -302,7 +306,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         for (i, (d, st)) in docks.iter().zip(per.iter_mut()).enumerate() {
             let edge = d.edge.unwrap_or(edge);
             let maximized = maximized_on(fg.as_ref(), d.monitor)
-                || (!desktop_in_front(fg.as_ref()) && fg.as_ref().is_some_and(|f| f.monitor == d.monitor) && any_snapped_on(d.monitor));
+                || (adaptive_split_stretch && !desktop_in_front(fg.as_ref()) && fg.as_ref().is_some_and(|f| f.monitor == d.monitor) && any_snapped_on(d.monitor));
             let fullscreen = should_hide_for(fg.as_ref(), d.monitor, d3d);
             let mut full = (hide_full && fullscreen) || (hide_max && maximized);
             full |= gaming && (!keep_others || fg.as_ref().is_some_and(|f| f.monitor == d.monitor));

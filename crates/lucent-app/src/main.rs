@@ -2089,6 +2089,7 @@ impl App {
                 }
                 if moved {
                     self.sync_watch();
+                self.sync_media_monitor();
                     self.sync_bands();
                     self.icon_rects.clear();
                     self.sync_icon_rects();
@@ -2156,7 +2157,7 @@ impl App {
         let s = &self.settings;
         // Kept on the other screens, the covered one's bar is still a rest at the edge away.
         let keep_others = s.keep_other_screens && s.dock_all_monitors;
-        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, fullscreen_reveal: s.fullscreen_dwell_reveal || keep_others, keep_others };
+        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, fullscreen_reveal: s.fullscreen_dwell_reveal || keep_others, keep_others, adaptive_split_stretch: s.adaptive_split_stretch };
         self.watch.set_docks(docks, rules);
     }
 
@@ -2233,7 +2234,7 @@ impl App {
     /// Which dock (`0..bars.len()`) should animate `soundWave` and `musicAmbiance` for `source_app`:
     /// visible window's monitor first, else minimized window's monitor, else secondary monitor (for background players).
     fn media_target_bar(&self, source_app: &str) -> Option<usize> {
-        if self.bars.len() <= 1 {
+        if !self.settings.per_monitor_media || self.bars.len() <= 1 {
             return None;
         }
         let key = lucent_core::win32::meter::exe_key(source_app);
@@ -2871,6 +2872,7 @@ impl App {
                     }
                 }
                 self.sync_watch();
+                self.sync_media_monitor();
                 // The watcher never hides a dock whose place it does not know.
                 for (i, bar) in self.bars.iter_mut().enumerate() {
                     bar.sync_hit(i, &self.watch);
