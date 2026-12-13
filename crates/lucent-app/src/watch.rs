@@ -31,7 +31,7 @@ const NEAR_PX: i32 = 240;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     /// Dock `index` is behind a fullscreen app on its monitor (true) or not any more.
-    Fullscreen(usize, bool),
+    Fullscreen(usize, isize, bool),
     AutoHide(usize, AutoHideEffect),
     /// Whatever keeps dock `index` open was left behind (`StaleHold`): close it.
     ReleaseHolds(usize),
@@ -138,8 +138,10 @@ pub fn start<E: From<Event> + Send + 'static + std::fmt::Debug>(proxy: EventLoop
     watch
 }
 
+#[derive(Default)]
 struct PerDock {
-    full: bool,
+    hwnd: isize,
+    full: Option<bool>,
     /// The window that covers this screen (`keep_others`), 0 when none.
     cover: isize,
     maximized: bool,
@@ -148,6 +150,20 @@ struct PerDock {
     peek: bool,
     dwell: EdgeDwell,
     stale: StaleHold,
+}
+
+impl PerDock {
+    fn visibility_event(&mut self, index: usize, state: bool) -> Option<Event> {
+        (self.full.replace(state) != Some(state)).then_some(Event::Fullscreen(index, self.hwnd, state))
+    }
+}
+
+fn reconcile_docks(per: &mut Vec<PerDock>, docks: &[Dock]) {
+    let mut previous = std::mem::take(per);
+    *per = docks.iter().map(|dock| {
+        let old = previous.iter().position(|p| p.hwnd == dock.hwnd);
+        old.map_or_else(|| PerDock { hwnd: dock.hwnd, ..PerDock::default() }, |i| previous.swap_remove(i))
+    }).collect();
 }
 
 /// « Seulement sur le bureau » (Lucent 2.1.5 `desktop_in_front`): the desktop, a shell surface (Start, Alt+Tab, the
@@ -187,7 +203,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             let mut s = state.lock();
             if s.generation != generation {
                 generation = s.generation;
-                per = s.docks.iter().map(|_| PerDock { full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default() }).collect();
+                reconcile_docks(&mut per, &s.docks);
             }
             for (d, st) in s.docks.iter_mut().zip(per.iter_mut()) {
                 if std::mem::take(&mut d.revealed) {
@@ -262,12 +278,11 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                     return;
                 }
             }
-            if full != st.full {
-                st.full = full;
+            if let Some(event) = st.visibility_event(i, full) {
                 if full {
                     st.auto.settle();
                 }
-                if !send(Event::Fullscreen(i, full)) {
+                if !send(event) {
                     return;
                 }
             }
@@ -325,6 +340,18 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_announces_the_free_screen_even_when_the_game_hides_the_primary() {
+        let mut per = Vec::new();
+        let docks = [1, 2].map(|hwnd| Dock { hwnd, ..Dock::default() });
+        reconcile_docks(&mut per, &docks);
+        assert_eq!(per[0].visibility_event(0, true), Some(Event::Fullscreen(0, 1, true)));
+        assert_eq!(per[1].visibility_event(1, false), Some(Event::Fullscreen(1, 2, false)));
+        reconcile_docks(&mut per, &docks);
+        assert_eq!(per[1].visibility_event(1, false), None);
+        assert_eq!(per[0].visibility_event(0, false), Some(Event::Fullscreen(0, 1, false)));
+    }
 
     fn fg(class: &str, rect: RECT, zoomed: bool) -> ForegroundInfo {
         let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };

@@ -195,8 +195,11 @@ const NOT_GAMES: &[&str] = &["riotclientservices.exe", "riotclientux.exe", "epic
 pub fn is_game_path(path: &str) -> bool {
     let p = path.to_lowercase().replace('/', "\\");
     let exe = p.rsplit('\\').next().unwrap_or("");
-    // Wallpaper Engine lives in a Steam library but draws the desktop (and its settings window is no game).
-    GAME_DIRS.iter().any(|d| p.contains(d)) && !NOT_GAMES.contains(&exe) && !p.contains("\\wallpaper_engine\\")
+    // Packaged Unreal games also ship outside a launcher's library.
+    let packaged = exe.ends_with("-win64-shipping.exe") && p.strip_suffix(exe).is_some_and(|dir| dir.ends_with("\\binaries\\win64\\"));
+    exe == "fortniteclient-win64-shipping.exe" || packaged
+        // Wallpaper Engine lives in a Steam library but draws the desktop.
+        || (GAME_DIRS.iter().any(|d| p.contains(d)) && !NOT_GAMES.contains(&exe) && !p.contains("\\wallpaper_engine\\"))
 }
 
 /// Live wallpaper engines: their window fills the screen behind (or, once clicked, in front of) the desktop icons.
@@ -476,6 +479,8 @@ mod game_tests {
         assert!(!super::is_game_path(r"C:\Riot Games\Riot Client\RiotClientServices.exe"));
         assert!(!super::is_game_path(r"C:\Program Files (x86)\Steam\steam.exe"));
         assert!(!super::is_game_path(r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"));
+        assert!(super::is_game_path(r"D:\Custom\Game\Binaries\Win64\Example-Win64-Shipping.exe"));
+        assert!(!super::is_game_path(r"D:\Custom\Game\Binaries\Win64\CrashReportClient.exe"));
         assert!(!super::is_game_path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
     }
 }
