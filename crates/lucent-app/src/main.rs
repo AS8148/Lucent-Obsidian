@@ -984,6 +984,7 @@ struct App {
     island_wake: Option<Instant>,
     /// The toast overlay; when its next timer runs out.
     toasts: toast::Toasts,
+    reset_toasts: toast::Toasts,
     toast_due: Option<Instant>,
     /// The Alt+Tab switcher, built once the dock shows and kept hidden.
     switcher: Option<switcher::Switcher>,
@@ -1249,7 +1250,7 @@ impl App {
         // The automations read the calendar, AI and revenue feeds even with no such widget (the poller only fetches
         // the providers the user configured, like the Tauri app's).
         let a = &self.settings.automations;
-        if a.pre_meeting_pause.enabled || a.renewal_reminder.enabled || a.ai_limit_warning.enabled || a.revenue_milestone.enabled {
+        if a.pre_meeting_pause.enabled || a.renewal_reminder.enabled || a.ai_limit_warning.enabled || a.ai_reset.enabled || a.revenue_milestone.enabled {
             needs.push(Need::Providers);
         }
     }
@@ -1267,6 +1268,7 @@ impl App {
         }
         if on {
             self.toasts.dismiss_all();
+            self.reset_toasts.dismiss_all();
         }
         lucent_core::win32::working_set::set_quiet(on);
         self.sync_demand();
@@ -1824,6 +1826,7 @@ impl App {
         self.island = None;
         self.pinned.clear();
         self.toasts = toast::Toasts::default();
+        self.reset_toasts = toast::Toasts::default();
         self.picker = None;
         self.settings_panel = None;
         self.wizard = None;
@@ -2000,6 +2003,7 @@ impl App {
                 // Silent over a fullscreen app (the WebView's overlay was too).
                 if i == 0 && full {
                     self.toasts.dismiss_all();
+                    self.reset_toasts.dismiss_all();
                 }
             }
             watch::Event::AutoHide(i, effect) => {
@@ -3086,19 +3090,48 @@ impl App {
         }
     }
 
+    fn reset_anchor(&self) -> Option<toast::Anchor> {
+        let bar = self.bars.first()?;
+        let (work, _) = self.base(&bar.monitor)?;
+        let scale = bar.scale;
+        let center_x = work.right - ((toast::W * 0.5 + 16.0) as f64 * scale).round() as i32;
+        let mut edge_y = work.bottom;
+        let pill = bar.to_screen(bar.dock.pill());
+        if pill[0] + pill[2] > center_x as f32 - toast::W * scale as f32 / 2.0
+            && pill[1] + pill[3] > work.bottom as f32 - 120.0 * scale as f32 {
+            edge_y = edge_y.min(pill[1] as i32);
+        }
+        Some(toast::Anchor { center_x, edge_y, up: true, scale })
+    }
+
+    fn show_reset(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(t) = self.automations.take_reset(&self.settings, self.lang) else { return };
+        if self.settings.do_not_disturb || self.gaming.is_some() || self.bars.first().is_none_or(|b| b.full) { return; }
+        let Some(anchor) = self.reset_anchor() else { return };
+        let exclude = self.panels_excluded();
+        match self.reset_toasts.push(event_loop, &mut self.gpus, t, anchor, self.lang, exclude) {
+            Ok(()) if self.settings.automations.ai_reset.sound => {
+                lucent_core::win32::notify::chime();
+            }
+            Ok(()) => {}
+            Err(e) => eprintln!("lucent-obsidian: quota notification: {e}"),
+        }
+    }
+
     fn toast_event(&mut self, id: WindowId, event: WindowEvent) {
+        let stack = if self.reset_toasts.owns(id) { &mut self.reset_toasts } else { &mut self.toasts };
         if !matches!(event, WindowEvent::RedrawRequested) {
-            self.toasts.window_event(id, &event);
+            stack.window_event(id, &event);
             return;
         }
         let Some(bar) = self.bars.first() else { return };
         let style = panel::Style { settings: &self.settings, theme: &bar.dock.theme, size: &bar.dock.size, lang: self.lang };
-        let frame = self.toasts.draw(id, &style);
+        let frame = stack.draw(id, &style);
         for a in frame.acts {
             self.runner.send(a);
         }
         if frame.moving {
-            self.toasts.redraw(id);
+            stack.redraw(id);
         }
     }
 
@@ -3140,6 +3173,7 @@ impl App {
             return;
         }
         let Some(id) = topic.strip_prefix("provider:") else { return };
+        self.automations.observe_reset(id, v, &self.settings, self.lang, chrono::Utc::now().timestamp_millis());
         // The dock has the data now (it is applied after this): read it from the event.
         let data = v.get("data").cloned().unwrap_or_default();
         match id {
@@ -3582,7 +3616,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.island.as_ref().is_some_and(|is| is.panel.window.id() == id) {
             return self.island_event(event);
         }
-        if self.toasts.owns(id) {
+        if self.toasts.owns(id) || self.reset_toasts.owns(id) {
             return self.toast_event(id, event);
         }
         if self.switcher.as_ref().is_some_and(|s| s.panel.window.id() == id) {
@@ -3933,7 +3967,15 @@ impl ApplicationHandler<UserEvent> for App {
                 self.toasts.set_anchor(a);
             }
         }
-        self.toast_due = self.toasts.tick(now);
+        if self.automations.reset_due.is_some_and(|due| now >= due) {
+            self.show_reset(event_loop);
+        }
+        if !self.reset_toasts.is_empty() {
+            if let Some(a) = self.reset_anchor() {
+                self.reset_toasts.set_anchor(a);
+            }
+        }
+        self.toast_due = self.toasts.tick(now).into_iter().chain(self.reset_toasts.tick(now)).chain(self.automations.reset_due).min();
         if self.switcher.as_mut().is_some_and(|s| s.tick(now)) {
             self.draw_switcher();
             if let Some(s) = &mut self.switcher {
@@ -4265,6 +4307,7 @@ fn main() {
         island_wake: None,
         island_item: db_island,
         toasts: toast::Toasts::default(),
+        reset_toasts: toast::Toasts::default(),
         toast_due: None,
         switcher: None,
         picker: None,

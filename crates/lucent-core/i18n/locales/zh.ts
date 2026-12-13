@@ -552,6 +552,8 @@ export const zh: Dictionary = {
   "settings.taskbar.hintAutoHide": "收起到屏幕外，指针移到边缘时出现",
   "settings.taskbar.hintKeep": "保持不变",
   "settings.keysNotice": "密钥使用 Windows DPAPI 针对你的用户账户加密，除发送给你配置的服务商外，绝不会离开本机。",
+  "settings.aiQuotaRestored": "AI 额度恢复提醒",
+  "settings.aiQuotaSound": "提醒音效",
   "settings.aiLimits": "AI 用量上限",
   "settings.localCli": "使用本地 CLI 凭据",
   "settings.localCliHint": "未设置密钥时，读取 Claude Code (~/.claude)、Codex (~/.codex) 和 Gemini CLI (~/.gemini) 的登录信息",

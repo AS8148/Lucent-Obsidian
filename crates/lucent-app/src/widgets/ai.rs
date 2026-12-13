@@ -12,7 +12,8 @@ use lucent_render::{Quad, Rgba};
 use serde_json::Value;
 
 use super::data::{list, num, text};
-use super::provider::{self, Mark, parts};
+use super::provider::{self, parts};
+use lucent_core::i18n::Lang;
 use super::ui::{AMBER, RED, Ui, glyph};
 use super::{Act, Cx, DockWidget, Need, Span, brand, format};
 use crate::ui::paint::Align;
@@ -44,6 +45,7 @@ struct Tier<'a> {
     key: &'a str,
     label: &'a str,
     percent: f64,
+    missing: bool,
     /// Unix ms of the next reset.
     resets: Option<i64>,
     window_secs: Option<f64>,
@@ -56,15 +58,27 @@ fn tiers(d: &Value) -> Vec<Tier<'_>> {
             key: text(t, "key"),
             label: text(t, "label"),
             percent: num(t, "percent").unwrap_or(0.0),
+            missing: t["usageMissing"] == true || num(t, "percent").is_none(),
             resets: DateTime::parse_from_rfc3339(text(t, "resetsAt")).ok().map(|d| d.timestamp_millis()),
             window_secs: num(t, "windowSeconds").filter(|w| *w > 0.0),
         })
         .collect()
 }
 
-/// `usageColor`: red from 90 %, amber from 70 %.
+impl Tier<'_> {
+    // The burn chart and all warnings still use consumed quota.
+    fn display(&self) -> f64 {
+        if self.missing { 0.0 } else if self.key == "credits" { self.percent } else { 100.0 - self.percent }
+    }
+
+    fn percentage(&self, lang: Lang) -> String {
+        if self.missing { "--".into() } else { format::percent(lang, self.display()) }
+    }
+}
+
+/// Remaining quota below 10% is red, 10–30% is amber.
 fn usage_color(p: f64, base: Rgba) -> Rgba {
-    if p >= 90.0 {
+    if p > 90.0 {
         RED
     } else if p >= 70.0 {
         AMBER
@@ -73,24 +87,15 @@ fn usage_color(p: f64, base: Rgba) -> Rgba {
     }
 }
 
-/// Usage runs ahead of the elapsed share of the window by 15 points or more (from 40 %).
-fn ahead_of_pace(t: &Tier, now: i64) -> bool {
-    let (Some(w), Some(reset)) = (t.window_secs, t.resets) else { return false };
-    if t.percent < 40.0 {
-        return false;
-    }
-    let elapsed = 1.0 - (reset - now) as f64 / 1000.0 / w;
-    elapsed > 0.0 && elapsed <= 1.0 && t.percent - elapsed * 100.0 >= 15.0
-}
-
 /// Straight-line burn since the window opened (usage is 0 % at every reset): `lucent_core::automations::burn`.
 fn projection(t: &Tier, now: i64) -> Option<burn::Projection> {
+    if t.missing { return None; }
     burn::projection(t.percent, t.resets, t.window_secs, now)
 }
 
 /// The tier the chart follows: the longest window, the first of equals (Weekly before Opus, like the stable JS sort).
 fn chart_tier<'t, 'a>(tiers: &'t [Tier<'a>]) -> Option<&'t Tier<'a>> {
-    tiers.iter().filter(|t| t.window_secs.is_some() && t.resets.is_some()).min_by(|a, b| b.window_secs.partial_cmp(&a.window_secs).unwrap_or(std::cmp::Ordering::Equal))
+    tiers.iter().filter(|t| !t.missing && t.window_secs.is_some() && t.resets.is_some()).min_by(|a, b| b.window_secs.partial_cmp(&a.window_secs).unwrap_or(std::cmp::Ordering::Equal))
 }
 
 /// Known tiers are localized by key; others keep the backend's English label.
@@ -130,7 +135,7 @@ impl AiUsage {
     }
 }
 
-/// `TierRow`: label, bar, pace warning, reset (or balance), percent.
+/// `TierRow`: label, bar, reset (or balance), percent.
 #[allow(clippy::too_many_arguments)]
 fn tier_row(ui: &mut Ui, r: [f32; 4], x: f32, w: f32, cy: f32, t: &Tier, now: i64, long: bool, balance: Option<&str>, base: Rgba) {
     let cx = ui.cx;
@@ -138,26 +143,20 @@ fn tier_row(ui: &mut Ui, r: [f32; 4], x: f32, w: f32, cy: f32, t: &Tier, now: i6
     let (muted, faint, text_c) = (cx.theme.muted, cx.theme.faint, cx.theme.text);
     let row = [ui.at(r, x, w), cy - crate::widgets::ls(7.0), w, 14.0];
     ui.label(tier_label(cx, t), small, 400, ui.at(row, 0.0, 44.0), 44.0, cy, Align::Start, muted);
-    let pct = format::percent(cx.lang, t.percent);
+    let pct = t.percentage(cx.lang);
     ui.label_ltr(&pct, small, 700, ui.at(row, w - 34.0, 34.0), 34.0, cy, if cx.rtl { Align::Start } else { Align::End }, text_c);
     let mut end = w - 34.0 - 6.0;
-    let pace = ahead_of_pace(t, now);
     let reset = balance.map_or_else(|| reset_label(cx, t, now, long), str::to_string);
     let rw = if reset.is_empty() { 0.0 } else { ui.measure(&reset, small, 400) + 2.0 };
     // A Small / Extra small dock has no room for it beside the 14 px bar (it was drawn under the bar): the
     // flyout still shows it.
-    if rw > 0.0 && end - rw - 6.0 - if pace { 14.0 } else { 0.0 } - 50.0 >= 14.0 {
+    if rw > 0.0 && end - rw - 6.0 - 50.0 >= 14.0 {
         end -= rw;
         ui.label_ltr(&reset, small, 400, ui.at(row, end, rw), rw, cy, Align::Start, faint);
         end -= 6.0;
     }
-    if pace {
-        end -= 10.0;
-        ui.glyph(glyph::WARNING, 9.0, ui.at(row, end, 10.0) + 5.0, cy, AMBER);
-        end -= 4.0;
-    }
     let bw = (end - 50.0).max(14.0);
-    ui.progress([ui.at(row, 50.0, bw), cy - crate::widgets::ls(2.0), bw, 4.0], (t.percent / 100.0) as f32, usage_color(t.percent, base));
+    ui.progress([ui.at(row, 50.0, bw), cy - crate::widgets::ls(2.0), bw, 4.0], (t.display() / 100.0) as f32, usage_color(t.percent, base));
 }
 
 /// A dashed line from `a` to `b`: `on` px dashes, `off` px gaps.
@@ -238,35 +237,85 @@ fn heading(ui: &mut Ui, r: [f32; 4], y: f32, label: &str) {
     ui.label(&up, 10.5, 600, r[0], r[2], y + 6.0, Align::Start, faint);
 }
 
+fn retry_note(v: &provider::View, zh: bool) -> &'static str {
+    let err = v.error.unwrap_or("").to_ascii_lowercase();
+    if v.status == "unconfigured" {
+        if zh { "请先配置账号" } else { "Set up account" }
+    } else if err.starts_with("http 401") || err.contains("expired") || err.contains("invalid_grant") {
+        if zh { "请重新登录" } else { "Sign in again" }
+    } else if err.starts_with("http 429") {
+        if zh { "请求频繁，请稍后重试" } else { "Rate limited" }
+    } else if err.contains("timeout") || err.contains("timed out") {
+        if zh { "请求超时" } else { "Timed out" }
+    } else if zh { "获取失败" } else { "Update failed" }
+}
+
+fn progress_label(cx: &Cx) -> String {
+    let dots = ["·", "··", "···"][(cx.now.timestamp_millis().div_euclid(350).rem_euclid(3)) as usize];
+    format!("{} {dots}", if cx.lang == Lang::Zh { "刷新中" } else { "Updating" })
+}
+
 impl DockWidget for AiUsage {
     fn tile(&mut self, ui: &mut Ui, r: [f32; 4], span: Span) {
         let cx = ui.cx;
         let v = provider::view(cx, self.id);
         let Some(d) = v.data else {
-            provider::state_tile(ui, r, span, self.id, Mark::Brand(self.id), self.name, &v);
+            let busy = v.status == "refreshing";
+            if ui.card(r, !busy) {
+                ui.act(Act::Refresh(self.id.to_string()));
+            }
+            let x = provider::mark(ui, r, self.id, 22.0);
+            let w = r[2] - x - 6.0;
+            let cy = r[1] + r[3] * 0.5;
+            let zh = cx.lang == Lang::Zh;
+            let top = if busy || v.status == "loading" { self.name } else { retry_note(&v, zh) };
+            let line = if busy { progress_label(cx) } else if zh { "点击重试".into() } else { "Retry".into() };
+            let small = cx.size.small;
+            ui.label(top, small, 600, ui.at(r, x, w), w, cy - 7.0, Align::Start, cx.theme.text);
+            ui.label(&line, small, 500, ui.at(r, x, w), w, cy + 7.0, Align::Start, if busy { cx.theme.muted } else { AMBER });
             return;
         };
         let now = cx.now.timestamp_millis();
         let all = tiers(d);
-        if !v.sample() {
+        if v.status == "ok" {
             if let Some(t) = chart_tier(&all) {
                 self.record(t, now);
             }
         }
-        if ui.card(r, true) {
-            ui.toggle_flyout = true;
-        }
+        let click = ui.card(r, true);
         // No alert ring round the tile (removed on request: a red / amber outline clashed with the bar); the quota
         // toasts still warn at the thresholds.
         let one = span == Span::One;
         let s = if one { 26.0 } else { 24.0 };
-        let x = provider::mark(ui, r, self.id, s);
         let cy = r[1] + r[3] / 2.0;
+        let busy = v.status == "refreshing";
+        let stale = v.status == "error";
+        let icon = [ui.at(r, 4.0, s + 12.0), r[1], s + 12.0, r[3]];
+        let x = if !busy && ui.hovered(icon) {
+            ui.glyph(glyph::REFRESH, 15.0, icon[0] + icon[2] / 2.0, cy, cx.theme.text);
+            10.0 + s + 8.0
+        } else {
+            provider::mark(ui, r, self.id, s)
+        };
+        if click {
+            if ui.clicked(icon) && !busy {
+                ui.act(Act::Refresh(self.id.to_string()));
+            } else {
+                ui.toggle_flyout = true;
+            }
+        }
+        if busy || stale {
+            let zh = cx.lang == Lang::Zh;
+            let label = if busy {
+                ["·","··","···"][cx.now.timestamp_millis().div_euclid(350).rem_euclid(3) as usize]
+            } else if zh { "旧" } else { "!" };
+            provider::badge(ui, r, s, label, if busy { GREEN } else { AMBER });
+        }
         let w = r[2] - x - 10.0;
         let (text_c, muted, small) = (cx.theme.text, cx.theme.muted, cx.size.small);
         if one {
-            let top = all.iter().max_by(|a, b| a.percent.partial_cmp(&b.percent).unwrap_or(std::cmp::Ordering::Equal));
-            let big = top.map_or_else(|| "–".to_string(), |t| format::percent(cx.lang, t.percent));
+            let top = all.iter().filter(|t| !t.missing).max_by(|a, b| a.percent.total_cmp(&b.percent));
+            let big = top.map_or_else(|| "--".to_string(), |t| t.percentage(cx.lang));
             let healthy = if self.id == "chatgpt" { cx.theme.accent } else { text_c };
             let c = top.map_or(text_c, |t| usage_color(t.percent, healthy));
             ui.label_ltr(&big, cx.size.font + 5.0, 700, ui.at(r, x, w), w, cy - crate::widgets::ls(6.0), if cx.rtl { Align::End } else { Align::Start }, c);
@@ -304,6 +353,7 @@ impl DockWidget for AiUsage {
     }
 
     fn tick(&self, cx: &Cx, _open: bool) -> Option<f32> {
+        if provider::view(cx, self.id).status == "refreshing" { return Some(0.35); }
         // Reset countdowns and the burn chart move by the minute.
         Some(super::clock::to_next_minute(cx))
     }
@@ -341,7 +391,18 @@ impl DockWidget for AiUsage {
         }
         y += 28.0 + 12.0;
 
-        heading(ui, r, y, cx.t("ai.section.usage"));
+        if v.status == "error" || v.status == "refreshing" {
+            let zh = cx.lang == Lang::Zh;
+            let note = if v.status == "refreshing" { progress_label(cx) } else {
+                format!("{} · {}", retry_note(&v, zh), if zh { "显示上次数据" } else { "Last known data" })
+            };
+            ui.label(&note, 12.0, 600, r[0], r[2], y + 7.0, Align::Start, AMBER);
+            y += 22.0;
+        }
+        let heading_text = if self.id == "grok" || self.id == "deepseek" {
+            cx.t("ai.section.usage")
+        } else if cx.lang == Lang::Zh { "剩余额度" } else { "Remaining quota" };
+        heading(ui, r, y, heading_text);
         y += 12.0 + 8.0;
         let cur = d.get("currency").and_then(Value::as_str).unwrap_or("USD");
         for t in &all {
@@ -359,12 +420,12 @@ impl DockWidget for AiUsage {
             let label = tier_label(cx, t);
             let lw = ui.measure(label, 12.5, 600) + 2.0;
             ui.label(label, 12.5, 600, ui.at(r, 0.0, lw), lw, rcy, Align::Start, text_c);
-            let pct = format::percent(cx.lang, t.percent);
+            let pct = t.percentage(cx.lang);
             ui.label_ltr(&pct, 12.5, 700, ui.at(r, r[2] - 38.0, 38.0), 38.0, rcy, if cx.rtl { Align::Start } else { Align::End }, text_c);
             let room = r[2] - lw - 38.0 - 16.0;
             let c = if p.as_ref().is_some_and(|p| p.out_at.is_some()) { AMBER } else { muted };
             ui.label(&note, 11.5, 400, ui.at(r, lw + 8.0, room), room, rcy, Align::End, c);
-            ui.progress([r[0], y + 18.0, r[2], 6.0], (t.percent / 100.0) as f32, usage_color(t.percent, self.usage_accent(cx)));
+            ui.progress([r[0], y + 18.0, r[2], 6.0], (t.display() / 100.0) as f32, usage_color(t.percent, self.usage_accent(cx)));
             y += 18.0 + 6.0 + 10.0;
         }
         y += 2.0;
@@ -383,7 +444,8 @@ impl DockWidget for AiUsage {
         }
 
         heading(ui, r, y, cx.t("ai.section.subscription"));
-        let label = cx.t("ai.refresh");
+        let busy = v.status == "refreshing";
+        let label = if busy { cx.t("common.loading") } else { cx.t("ai.refresh") };
         let bw = ui.measure(label, 12.0, 600) + 12.0 + 22.0;
         let br = [ui.at(r, r[2] - bw, bw), y + 8.0, bw, 28.0];
         let lw = r[2] - bw - 10.0;
@@ -394,7 +456,7 @@ impl DockWidget for AiUsage {
         ui.quad(Quad::new(br[0], br[1], bw, 28.0, fill).radius(14.0));
         ui.glyph(glyph::REFRESH, 11.0, ui.at(br, 11.0, 12.0) + 6.0, br[1] + 14.0, text_c);
         ui.label(label, 12.0, 600, ui.at(br, 28.0, bw - 34.0), bw - 34.0, br[1] + 14.0, Align::Start, text_c);
-        if ui.clicked(br) {
+        if !busy && ui.clicked(br) {
             ui.act(Act::Refresh(self.id.to_string()));
         }
         y + 46.0 - r[1]
@@ -408,16 +470,38 @@ mod tests {
     const H: i64 = 3_600_000;
 
     fn tier(percent: f64, resets: i64, window_h: f64) -> Tier<'static> {
-        Tier { key: "five_hour", label: "Session", percent, resets: Some(resets), window_secs: Some(window_h * 3600.0) }
+        Tier { key: "five_hour", label: "Session", percent, missing: false, resets: Some(resets), window_secs: Some(window_h * 3600.0) }
     }
 
     #[test]
-    fn pace_and_projection_follow_the_webview() {
+    fn remaining_display_does_not_change_warning_inputs() {
+        for (used, expected) in [(20.0, "80%"), (39.0, "61%"), (100.0, "0%"), (0.0, "100%")] {
+            let t = tier(used, 5 * H, 5.0);
+            assert_eq!(t.percentage(Lang::Zh), expected);
+            assert_eq!(t.percent, used);
+        }
+        let v = serde_json::json!({"tiers":[{"key":"x","percent":0,"usageMissing":true},{"key":"credits","percent":12}]});
+        let parsed = tiers(&v);
+        assert_eq!(parsed[0].percentage(Lang::Zh), "--");
+        assert_eq!(parsed[1].percentage(Lang::Zh), "12%");
+        assert_eq!(usage_color(90.0, GREEN), AMBER);
+        assert_eq!(usage_color(70.0, GREEN), AMBER);
+    }
+
+    #[test]
+    fn retry_messages_do_not_display_raw_server_errors() {
+        for (err, label) in [("HTTP 401: private", "请重新登录"), ("quota timeout", "请求超时"),
+            ("HTTP 429: private", "请求频繁，请稍后重试"), ("network error: private", "获取失败")] {
+            let v = provider::View { status: "error", error: Some(err), data: None };
+            assert_eq!(retry_note(&v, true), label);
+        }
+    }
+
+    #[test]
+    fn detail_projection_predicts_depletion() {
         // 5 h window, 1 h in (20 % elapsed): 50 % used is 30 points ahead.
         let now = 10 * H;
         let t = tier(50.0, now + 4 * H, 5.0);
-        assert!(ahead_of_pace(&t, now));
-        assert!(!ahead_of_pace(&tier(30.0, now + 4 * H, 5.0), now), "under 40 % never warns");
         let p = projection(&t, now).unwrap();
         assert_eq!((p.start, p.end), (9 * H, 14 * H));
         // 50 % in 1 h: the other 50 % lasts another hour, before the reset.
@@ -430,7 +514,7 @@ mod tests {
 
     #[test]
     fn the_chart_follows_the_longest_window() {
-        let ts = [tier(10.0, 5 * H, 5.0), tier(20.0, 100 * H, 168.0), Tier { key: "credits", label: "Credits", percent: 5.0, resets: None, window_secs: None }];
+        let ts = [tier(10.0, 5 * H, 5.0), tier(20.0, 100 * H, 168.0), Tier { key: "credits", label: "Credits", percent: 5.0, missing: false, resets: None, window_secs: None }];
         assert_eq!(chart_tier(&ts).map(|t| t.percent), Some(20.0));
         let weekly_then_opus = [tier(10.0, 5 * H, 5.0), tier(86.0, 100 * H, 168.0), tier(35.0, 90 * H, 168.0)];
         assert_eq!(chart_tier(&weekly_then_opus).map(|t| t.percent), Some(86.0), "equal windows keep the first");

@@ -25,7 +25,7 @@ use crate::widgets::ui::{AMBER, glyph, inside};
 
 const MAX_VISIBLE: usize = 3;
 const DEFAULT_MS: u64 = 8000;
-const W: f32 = 360.0;
+pub const W: f32 = 360.0;
 const RADIUS: f32 = 20.0;
 /// Card padding; inner radii are `RADIUS - INSET` (concentric).
 const INSET: f32 = 12.0;

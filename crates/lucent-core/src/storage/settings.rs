@@ -19,6 +19,35 @@ impl Default for PreMeetingRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct AiResetRule {
+    pub enabled: bool,
+    pub sound: bool,
+    pub claude: bool,
+    pub chatgpt: bool,
+    pub gemini: bool,
+    pub glm: bool,
+}
+
+impl Default for AiResetRule {
+    fn default() -> Self {
+        Self { enabled: true, sound: true, claude: true, chatgpt: true, gemini: true, glm: true }
+    }
+}
+
+impl AiResetRule {
+    pub fn allows(&self, id: &str) -> bool {
+        self.enabled && match id {
+            "claude" => self.claude,
+            "chatgpt" => self.chatgpt,
+            "gemini" => self.gemini,
+            "glm" => self.glm,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct AiLimitRule {
     pub enabled: bool,
     pub threshold_percent: f64,
@@ -66,6 +95,7 @@ impl Default for RenewalRule {
 pub struct Automations {
     pub pre_meeting_pause: PreMeetingRule,
     pub ai_limit_warning: AiLimitRule,
+    pub ai_reset: AiResetRule,
     pub revenue_milestone: RevenueRule,
     pub renewal_reminder: RenewalRule,
 }

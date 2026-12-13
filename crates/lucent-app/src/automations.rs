@@ -18,6 +18,8 @@ pub struct Automations {
     fired: Fired,
     burns: Burns,
     revenue: Revenue,
+    pending: Vec<(&'static str, &'static str, String)>,
+    pub reset_due: Option<std::time::Instant>,
 }
 
 /// What a calendar check asks for: toasts, a media pause, and when to look again.
@@ -34,6 +36,8 @@ impl Automations {
             fired: Fired::load(db.kv_get(core::KV_FIRED).as_deref(), now_ms),
             burns: Burns::load(db.kv_get(core::KV_BURN).as_deref()),
             revenue: Revenue::load(db.kv_get(core::KV_REVENUE).as_deref()),
+            pending: Vec::new(),
+            reset_due: None,
         }
     }
 
@@ -49,6 +53,8 @@ impl Automations {
     pub fn reset_history(&mut self) {
         self.fired.clear();
         self.burns.clear();
+        self.pending.clear();
+        self.reset_due = None;
     }
 
     /// Prayer alerts due now (`data` = the `prayer` provider's data), each with « is the adhan » (the chime rings for
@@ -74,6 +80,67 @@ impl Automations {
             });
         }
         (out, next)
+    }
+
+    /// Only call for live successful reads. Check the previous cycle before
+    /// record() discards expired samples, including after an overnight sleep.
+    pub fn observe_reset(&mut self, topic: &str, event: &Value, settings: &Settings, lang: Lang, now: i64) {
+        if text(event, "status") != "ok" || settings.simulation { return; }
+        let id = if topic == "update" { text(event, "id") } else { topic };
+        let Some((id, provider)) = ai::provider(id) else { return };
+        let data = &event["data"];
+        if !matches!(id, "claude" | "chatgpt" | "gemini" | "glm") { return; }
+        let name = if id == "chatgpt" { "Codex" } else { provider };
+        for t in list(data, "tiers") {
+            let key = text(t, "key");
+            let reset = text(t, "resetsAt");
+            let Some(used) = num(t, "percent").filter(|v| (0.0..=100.0).contains(v)) else { continue };
+            if key.is_empty() || t["usageMissing"] == true { continue; }
+            let Ok(end) = DateTime::parse_from_rfc3339(reset) else { continue };
+            if end.timestamp_millis() <= now { continue; }
+            // Keep a single real observation separate from warning projections and simulation.
+            let slot = format!("reset:{id}:{key}");
+            let previous = self.burns.map.remove(&slot).and_then(|mut v| v.pop());
+            self.burns.record(&slot, used, Some(reset), now);
+            let Some(old) = previous else { continue };
+            let Some(until) = old.reset.and_then(|s| DateTime::parse_from_rfc3339(&s).ok()) else { continue };
+            let at = until.timestamp_millis();
+            if old.t >= at || now < at || used >= old.p || !settings.automations.ai_reset.allows(id) {
+                continue;
+            }
+            if !self.fired.once(&format!("restored:{id}:{key}:{at}"), now) { continue; }
+            let zh = lang == Lang::Zh;
+            let label = match (zh, text(t, "label")) {
+                (true, "Weekly") => "每周",
+                (true, "Session" | "5h") => "5 小时",
+                (_, label) => label,
+            };
+            let available = ((100.0 - used) * 10.0).floor() / 10.0;
+            let line = if zh { format!("{name} · {label} 可用 {available}%") }
+                       else { format!("{name} · {label} · {available}% left") };
+            self.pending.push((id, name, line));
+            self.reset_due.get_or_insert_with(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
+        }
+    }
+
+    pub fn take_reset(&mut self, settings: &Settings, lang: Lang) -> Option<Toast> {
+        self.reset_due = None;
+        let mut lines = Vec::new();
+        let mut names = Vec::new();
+        for (id, name, line) in self.pending.drain(..) {
+            if !settings.automations.ai_reset.allows(id) { continue; }
+            if !names.contains(&name) { names.push(name); }
+            lines.push(line);
+        }
+        let zh = lang == Lang::Zh;
+        let title = if zh { "AI 额度已恢复" } else { "AI quota restored" };
+        let detail = match lines.len() {
+            0 => return None,
+            1 => lines.pop()?,
+            n if zh => format!("{} · 共 {n} 项", names.join("、")),
+            n => format!("{} · {n} limits", names.join(", ")),
+        };
+        Some(Toast::new("ai-restored", "success", title, Some(detail)).lasting(5_000))
     }
 
     /// AI quota warnings for one provider's usage data (`onAiUsage`): one toast per level per reset window, or one
@@ -267,7 +334,72 @@ mod tests {
     use serde_json::json;
 
     fn fresh() -> Automations {
-        Automations { fired: Fired::default(), burns: Burns::default(), revenue: Revenue::default() }
+        Automations { fired: Fired::default(), burns: Burns::default(), revenue: Revenue::default(), pending: Vec::new(), reset_due: None }
+    }
+
+    #[test]
+    fn quota_reset_defaults_and_saved_preferences() {
+        assert!(Settings::default().automations.ai_reset.sound);
+        let (mut old, _) = Settings::parse(r#"{"altTab":true}"#);
+        assert!(old.alt_tab && old.automations.ai_reset.enabled);
+        old.automations.ai_reset.glm = false;
+        old.automations.ai_reset.sound = false;
+        let (saved, _) = Settings::parse(&serde_json::to_string(&old).unwrap());
+        assert!(saved.alt_tab && !saved.automations.ai_reset.glm && !saved.automations.ai_reset.sound);
+    }
+
+    fn usage(id: &str, p: f64, end: i64) -> Value {
+        let reset = chrono::Utc.timestamp_millis_opt(end).unwrap().to_rfc3339();
+        json!({"id": id, "status":"ok", "data":{"tiers":[
+            {"key":"five_hour","label":"5h","percent":p,"resetsAt":reset}
+        ]}})
+    }
+
+    #[test]
+    fn quota_reset_after_sleep_merges_and_deduplicates() {
+        let mut a = fresh();
+        let mut s = Settings::default();
+        s.automations.ai_limit_warning.enabled = false;
+        let end = 3_600_000;
+        for id in ["claude","chatgpt","gemini","glm"] {
+            a.observe_reset("update", &usage(id, 30.0, end), &s, Lang::Zh, 1);
+        }
+        assert!(a.reset_due.is_none());
+        let stored = a.burns.take_save().unwrap();
+        a = fresh();
+        a.burns = Burns::load(Some(&stored));
+        for id in ["claude","chatgpt","gemini","glm"] {
+            let v = usage(id, 2.0, 12 * end);
+            a.observe_reset("update", &v, &s, Lang::Zh, 10 * end);
+            a.observe_reset("update", &v, &s, Lang::Zh, 10 * end + 1);
+        }
+        let t = a.take_reset(&s, Lang::Zh).unwrap();
+        assert_eq!(t.duration_ms, Some(5000));
+        assert_eq!(t.subtitle.unwrap(), "Claude、Codex、Gemini、GLM · 共 4 项");
+        assert!(a.take_reset(&s, Lang::Zh).is_none() && a.reset_due.is_none());
+    }
+
+    #[test]
+    fn quota_reset_requires_fresh_evidence_and_enabled_rule() {
+        for mode in ["early","error","simulated","unused","unchanged","off","muted_provider","missing","no_time","valid"] {
+            let mut a = fresh();
+            let mut s = Settings::default();
+            s.automations.ai_reset.enabled = mode != "off";
+            s.automations.ai_reset.claude = mode != "muted_provider";
+            let p = if mode == "unused" { 0.0 } else { 30.0 };
+            a.observe_reset("update", &usage("claude", p, 1000), &s, Lang::Zh, 1);
+            let mut v = usage("claude", if mode == "unchanged" { p } else { 0.0 }, 3000);
+            match mode {
+                "error" | "simulated" => v["status"] = json!(mode),
+                "missing" => v["data"]["tiers"][0]["usageMissing"] = json!(true),
+                "no_time" => v["data"]["tiers"][0]["resetsAt"] = Value::Null,
+                _ => {}
+            }
+            a.observe_reset("update", &v, &s, Lang::Zh, if mode == "early" { 999 } else { 1001 });
+            let result = a.take_reset(&s, Lang::Zh);
+            assert_eq!(result.is_some(), mode == "valid", "{mode}");
+            if let Some(t) = result { assert!(t.subtitle.unwrap().contains("100%")); }
+        }
     }
 
     #[test]
