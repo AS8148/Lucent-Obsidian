@@ -541,6 +541,8 @@ struct Bar {
     lum: f32,
     lum_target: f32,
     last_frame: Option<Instant>,
+    /// Wait until the dock is visible and the desktop has settled.
+    resume_glass_at: Option<Instant>,
     /// ShowWindow done (a hidden window's swapchain only ever reports Occluded).
     shown: bool,
     /// Hidden behind a fullscreen app on its monitor / slid away by auto-hide.
@@ -552,7 +554,6 @@ struct Bar {
     thumbs: Vec<(i64, [f32; 4])>,
     /// A hover delay ends then: draw again.
     wake_at: Option<Instant>,
-    resume_glass_at: Option<Instant>,
     /// When the bar was made: live glass that has no picture soon after falls back to the theme surface.
     made: Instant,
     /// Current blend of the cover art and when its drifting band was last uploaded.
@@ -1965,11 +1966,6 @@ impl App {
 
     fn on_watch(&mut self, event: watch::Event, event_loop: &ActiveEventLoop) {
         match event {
-            watch::Event::Coverage(hwnd, covered) => {
-                if let Some(bar) = self.bars.iter_mut().find(|b| b.hwnd.0 as isize == hwnd) {
-                    bar.resume_glass_at = (!covered).then(|| Instant::now() + Duration::from_millis(300));
-                }
-            }
             watch::Event::Fullscreen(i, full) => {
                 let Some(bar) = self.bars.get_mut(i) else { return };
                 bar.full = full;
@@ -2084,6 +2080,11 @@ impl App {
                 if self.gaming.is_some_and(|due| Instant::now() >= due) {
                     self.gaming = Some(Instant::now() + Duration::from_secs(20));
                     lucent_core::win32::working_set::trim_own_working_set();
+                }
+            }
+            watch::Event::Coverage(hwnd, covered) => {
+                if let Some(bar) = self.bars.iter_mut().find(|b| b.hwnd.0 as isize == hwnd) {
+                    bar.resume_glass_at = (!covered).then(|| Instant::now() + Duration::from_millis(300));
                 }
             }
             watch::Event::Game(on) => {
