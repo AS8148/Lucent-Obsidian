@@ -7,11 +7,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsZoomed, WS_CAPTION, WS_THICKFRAME,
+    GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, IsZoomed, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_THICKFRAME,
 };
 
 use super::from_wide;
@@ -99,6 +102,15 @@ pub const SHELL_CLASSES: &[&str] = &[
     "TopLevelWindowForOverflowXamlIsland",
 ];
 
+/// Overlay windows (GPU HUDs, Discord/Overwolf overlays) that are never a fullscreen app.
+pub const OVERLAY_CLASSES: &[&str] = &[
+    "CEF-OSC-WIDGET",
+    "AMDDVROVERLAYWINDOWCLASS",
+    "DiscordOverlayWindow",
+    "OverwolfWindow",
+    "DummyDWMListenerWindow",
+];
+
 /// Everything the hide decision needs to know about the foreground window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForegroundInfo {
@@ -123,7 +135,12 @@ pub struct ForegroundInfo {
 /// window that already covers the dock's monitor.
 pub fn should_hide_for(fg: Option<&ForegroundInfo>, dock_monitor: RECT, d3d_fullscreen: bool) -> bool {
     let Some(fg) = fg else { return false };
-    if fg.own_process || fg.wallpaper || SHELL_CLASSES.contains(&fg.class.as_str()) || fg.monitor != dock_monitor {
+    if fg.own_process
+        || fg.wallpaper
+        || SHELL_CLASSES.contains(&fg.class.as_str())
+        || OVERLAY_CLASSES.contains(&fg.class.as_str())
+        || fg.monitor != dock_monitor
+    {
         return false;
     }
     let covers = fg.rect.left <= fg.monitor.left
@@ -151,6 +168,25 @@ pub fn foreground_info(hwnd: HWND) -> Option<ForegroundInfo> {
         return None;
     }
     unsafe {
+        // Ignore hidden or minimized windows so they never trigger fullscreen hide.
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        // Ignore DWM-cloaked windows (suspended UWP apps or windows on other virtual desktops).
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, std::mem::size_of::<u32>() as u32).is_ok()
+            && cloaked != 0
+        {
+            return None;
+        }
+        // Ignore click-through layered overlay toolwindows (e.g. GPU/Discord HUDs).
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TRANSPARENT.0 != 0)
+            && (ex_style & WS_EX_LAYERED.0 != 0)
+            && (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0)
+        {
+            return None;
+        }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
@@ -512,5 +548,14 @@ mod fullscreen_tests {
         assert!(!should_hide_for(Some(&win(RECT { left: -8, top: -8, right: 1928, bottom: 1088 }, false, true, true)), m, false));
         // Borderless fullscreen.
         assert!(should_hide_for(Some(&win(m, false, false, false)), m, false));
+        // Overlays never hide the dock.
+        for cls in OVERLAY_CLASSES {
+            let mut ov = win(m, false, false, false);
+            ov.class = (*cls).into();
+            assert!(!should_hide_for(Some(&ov), m, true), "{cls}");
+        }
+        // Per-monitor isolation: fullscreen on monitor 1 never hides monitor 2.
+        let m2 = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        assert!(!should_hide_for(Some(&win(m, false, false, false)), m2, true));
     }
 }

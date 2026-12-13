@@ -80,6 +80,7 @@ const EXCLUDE_SETTLE: Duration = Duration::from_millis(150);
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static FORCE_FULL: AtomicBool = AtomicBool::new(true);
 static SEQ: AtomicU64 = AtomicU64::new(0);
+static OUTPUT_GEN: AtomicU64 = AtomicU64::new(1);
 static CAPTURE_RECT: Lazy<Mutex<Option<RECT>>> = Lazy::new(|| Mutex::new(None));
 static LATEST: Lazy<Mutex<FrameBuffer>> = Lazy::new(|| Mutex::new(FrameBuffer::empty()));
 static STATUS: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new("idle".into()));
@@ -155,6 +156,14 @@ fn set_status(s: &str) {
 fn wake() {
     let _guard = WAKE.0.lock();
     WAKE.1.notify_all();
+}
+
+/// Drop cached DXGI output bounds/duplications after monitor layout or resolution changes.
+pub fn invalidate_outputs() {
+    OUTPUT_GEN.fetch_add(1, Ordering::SeqCst);
+    FORCE_FULL.store(true, Ordering::SeqCst);
+    PANEL_FORCE.store(true, Ordering::SeqCst);
+    wake();
 }
 
 /// What to capture: the dock region (liquid-glass theme, known rect, visible dock) and the
@@ -359,7 +368,14 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
     // (like Settings). Extra docks stay on their theme surface there.
     let overlay = !label.starts_with("dock");
     let mut snapped = false;
+    let mut seen_gen = OUTPUT_GEN.load(Ordering::SeqCst);
     loop {
+        let gen_now = OUTPUT_GEN.load(Ordering::SeqCst);
+        if gen_now != seen_gen {
+            capture = None;
+            seen_gen = gen_now;
+            slot.force.store(true, Ordering::SeqCst);
+        }
         let current = EXTRAS.lock().get(&label).is_some_and(|s| Arc::ptr_eq(s, &slot));
         if !current || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
             let mut map = EXTRAS.lock();
@@ -778,32 +794,35 @@ impl Capture {
             bottom: local.bottom as u32,
             back: 1,
         };
+        let row_bytes = w as usize * 4;
+        let byte_len = row_bytes * h as usize;
         unsafe {
             self.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, frame_tex, 0, Some(&region));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("Map: {e}"))?;
-            let row_bytes = w as usize * 4;
-            let mut frame = target.lock();
             let src = mapped.pData as *const u8;
-            let row = |y: usize| std::slice::from_raw_parts(src.add(y * mapped.RowPitch as usize), row_bytes);
-            let same_size = frame.seq != 0 && frame.inner == inner && frame.width == w && frame.height == h && frame.bgra.len() == row_bytes * h as usize;
-            if same_size && frame.bgra.chunks_exact(row_bytes).enumerate().all(|(y, old)| old == row(y)) {
-                self.context.Unmap(&staging, 0);
-                return Ok(None);
+            // No-op (no allocation) unless the dock rect changed size; single read pass from write-combined D3D11 staging memory.
+            self.scratch.resize(byte_len, 0);
+            for (y, out) in self.scratch.chunks_exact_mut(row_bytes).enumerate() {
+                let row = std::slice::from_raw_parts(src.add(y * mapped.RowPitch as usize), row_bytes);
+                out.copy_from_slice(row);
             }
-            // No-op (no allocation) unless the dock rect changed size.
-            frame.bgra.resize(row_bytes * h as usize, 0);
-            for (y, out) in frame.bgra.chunks_exact_mut(row_bytes).enumerate() {
-                out.copy_from_slice(row(y));
-            }
+            // Unmap before locking `target` so render-thread reads never contend with D3D11 staging memory mapping.
             self.context.Unmap(&staging, 0);
-            frame.width = w;
-            frame.height = h;
-            frame.inner = inner;
-            frame.origin = [self.desktop.left + local.left, self.desktop.top + local.top];
-            frame.seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-            Ok(Some(frame.seq))
         }
+        let mut frame = target.lock();
+        let same_size = frame.seq != 0 && frame.inner == inner && frame.width == w && frame.height == h && frame.bgra.len() == byte_len;
+        if same_size && frame.bgra == self.scratch {
+            return Ok(None);
+        }
+        // Swap buffers in place so both `target` and `scratch` retain their heap capacities.
+        std::mem::swap(&mut frame.bgra, &mut self.scratch);
+        frame.width = w;
+        frame.height = h;
+        frame.inner = inner;
+        frame.origin = [self.desktop.left + local.left, self.desktop.top + local.top];
+        frame.seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(Some(frame.seq))
     }
 
     /// The Settings region, downsampled to RGBA into `PANEL` with its mean luminance. `pointer` (output-
@@ -906,13 +925,19 @@ fn cursor_pos() -> Option<(i32, i32)> {
 
 pub fn start(sink: Sink) {
     let _ = SINK.set(sink);
-    std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("lucent-dxgi".into())
         .spawn(move || {
             let mut capture: Option<Capture> = None;
             let mut last_panel = Instant::now() - PANEL_MIN_INTERVAL;
             let mut failures = 0u32;
+            let mut seen_gen = OUTPUT_GEN.load(Ordering::SeqCst);
             loop {
+                let gen_now = OUTPUT_GEN.load(Ordering::SeqCst);
+                if gen_now != seen_gen {
+                    capture = None;
+                    seen_gen = gen_now;
+                }
                 let (dock, panel) = targets();
                 let Some(anchor) = dock.or(panel) else {
                     // Fully paused: release the duplication + device and park until woken.
@@ -1103,7 +1128,9 @@ pub fn start(sink: Sink) {
                 }
             }
         })
-        .expect("spawn DXGI capture thread");
+    {
+        crate::win32::exit_log(&format!("[lucent] spawn DXGI capture thread failed: {err}"));
+    }
 }
 
 #[cfg(test)]

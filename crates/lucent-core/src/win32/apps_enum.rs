@@ -53,7 +53,7 @@ pub fn shell_display_name(item: &windows::Win32::UI::Shell::IShellItem, kind: wi
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppEntry {
     /// Stable id: pinned shortcut path, or lowercase exe path for unpinned running apps.
@@ -69,7 +69,7 @@ pub struct AppEntry {
     pub is_active: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppWindow {
     pub hwnd: i64,
@@ -209,9 +209,9 @@ type StaJob = Box<dyn FnOnce() + Send>;
 
 /// Dedicated single-threaded-apartment worker. Shell APIs (SHGetFileInfoW, IShellLinkW) require
 /// an STA; Tauri's blocking pool threads may already be MTA, where those calls fail.
-static STA: Lazy<Mutex<std::sync::mpsc::Sender<StaJob>>> = Lazy::new(|| {
+static STA: Lazy<Mutex<Option<std::sync::mpsc::Sender<StaJob>>>> = Lazy::new(|| {
     let (tx, rx) = std::sync::mpsc::channel::<StaJob>();
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("lucent-shell-sta".into())
         .spawn(move || {
             let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -222,9 +222,13 @@ static STA: Lazy<Mutex<std::sync::mpsc::Sender<StaJob>>> = Lazy::new(|| {
                 job();
             }
             unsafe { CoUninitialize() };
-        })
-        .expect("spawn shell STA thread");
-    Mutex::new(tx)
+        });
+    if let Err(err) = spawned {
+        super::exit_log(&format!("[lucent] spawn shell STA thread failed: {err}"));
+        Mutex::new(None)
+    } else {
+        Mutex::new(Some(tx))
+    }
 });
 
 /// Run `f` on the shell STA thread and wait for its result.
@@ -233,7 +237,8 @@ pub fn with_com<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Op
     let job: StaJob = Box::new(move || {
         let _ = tx.send(f());
     });
-    STA.lock().send(job).ok()?;
+    let sender = STA.lock().clone()?;
+    sender.send(job).ok()?;
     rx.recv_timeout(Duration::from_secs(10)).ok()
 }
 

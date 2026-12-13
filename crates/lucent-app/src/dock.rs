@@ -727,12 +727,21 @@ impl Dock {
         self.widgets.input.wheel += lines;
     }
 
+    /// Whether an app icon is currently hovered or had its volume adjusted recently (demand-driven mixer polling).
+    pub fn needs_mixer(&self) -> bool {
+        self.hover_app.is_some() || self.app_vol.as_ref().is_some_and(|(_, _, at, _)| at.elapsed().as_secs() < 5)
+    }
+
     /// The wheel over an app icon sets that app's own volume (its mixer session, matched by exe). False when the
     /// app plays no sound (no session): the wheel then does what it did before.
     fn app_volume(&mut self, id: &str, lines: f32) -> bool {
         use crate::widgets::media::{exe_key, same_app};
         let Some(app) = self.apps.iter().find(|a| a.id == id) else { return false };
         let key = exe_key(app.exe_path.as_deref().unwrap_or(&app.id));
+        if self.widgets.data.get("mixer").is_null() {
+            self.widgets.push_act(crate::widgets::Act::Poke(crate::widgets::Need::Mixer));
+            return false;
+        }
         let mixer = self.widgets.data.get("mixer");
         let Some(s) = mixer.as_array().into_iter().flatten().find(|s| !s.get("isSystem").and_then(serde_json::Value::as_bool).unwrap_or(false) && same_app(&key, &exe_key(s.get("exe").and_then(serde_json::Value::as_str).unwrap_or("")))) else {
             return false;

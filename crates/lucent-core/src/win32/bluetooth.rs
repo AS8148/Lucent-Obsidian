@@ -174,7 +174,7 @@ pub fn connected_with_battery() -> Vec<BtDevice> {
         let spawned = std::thread::Builder::new().name("lucent-bt-battery".into()).spawn(move || {
             let _ = with_com(|| {
                 let read: HashMap<String, u8> = ask.into_iter().filter_map(|a| gatt_level(&a).ok().map(|b| (a, b))).collect();
-                *LAST.lock().unwrap() = Some(read);
+                *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(read);
                 Ok(())
             });
             BUSY.store(false, Ordering::SeqCst);
@@ -185,7 +185,7 @@ pub fn connected_with_battery() -> Vec<BtDevice> {
         }
         let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
     }
-    if let Some(levels) = LAST.lock().unwrap().as_ref() {
+    if let Some(levels) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         for d in out.iter_mut().filter(|d| d.battery.is_none()) {
             d.battery = address(&d.id).and_then(|a| levels.get(&a).copied());
         }
@@ -225,7 +225,7 @@ pub fn nearby() -> Result<Vec<BtDevice>, String> {
             if !name.is_empty() {
                 let map = info.Properties()?;
                 let kind = kind_of(prop::<u16>(&map, COD_MAJOR), prop::<u16>(&map, LE_CATEGORY), &name);
-                sink.lock().unwrap().push(BtDevice { id: info.Id()?.to_string(), name, kind, connected: false, paired: false, battery: None });
+                sink.lock().unwrap_or_else(|e| e.into_inner()).push(BtDevice { id: info.Id()?.to_string(), name, kind, connected: false, paired: false, battery: None });
             }
             Ok(())
         }))?;
@@ -237,7 +237,7 @@ pub fn nearby() -> Result<Vec<BtDevice>, String> {
         watcher.Start()?;
         let _ = wait.recv_timeout(NEARBY_SCAN);
         let _ = watcher.Stop();
-        let out = std::mem::take(&mut *seen.lock().unwrap());
+        let out = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
         Ok(tidy(out))
     })
 }

@@ -484,7 +484,7 @@ impl GlassRenderer {
             self.source = Some(target(&self.device, width, height, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, "source"));
             self.chain_levels = 0;
         }
-        let source = self.source.as_ref().expect("source texture");
+        let Some(source) = self.source.as_ref() else { return };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &source.tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bgra,
@@ -538,11 +538,11 @@ impl GlassRenderer {
     }
 
     /// (Re)build the pyramid for `levels` and the bind groups that read it. Same sizes as the WebGL version.
-    fn ensure_chain(&mut self, levels: u32) {
+    fn ensure_chain(&mut self, levels: u32) -> bool {
         if self.chain_levels == levels && !self.chain.is_empty() {
-            return;
+            return true;
         }
-        let source = self.source.as_ref().expect("source texture");
+        let Some(source) = self.source.as_ref() else { return false };
         let (sw, sh) = (source.w, source.h);
         let size = |level: u32| ((sw as f32 / 2f32.powi(level as i32)).round().max(1.0) as u32, (sh as f32 / 2f32.powi(level as i32)).round().max(1.0) as u32);
         let mut sizes: Vec<(u32, u32)> = (1..=levels).map(size).collect();
@@ -582,18 +582,21 @@ impl GlassRenderer {
         }));
         self.chain_levels = levels;
         self.blur_key = None;
+        true
     }
 
     /// Record the blur chain when the frame or the optics changed since the last one.
     fn encode_blur(&mut self, encoder: &mut wgpu::CommandEncoder, frost: &Frost) {
         let levels = frost.levels.clamp(2, 6);
         let key = (self.frame_seq, levels, frost.offset.to_bits(), frost.gauss.to_bits());
-        self.ensure_chain(levels);
+        if !self.ensure_chain(levels) {
+            return;
+        }
         if self.blur_key == Some(key) {
             return;
         }
         self.blur_key = Some(key);
-        let source = self.source.as_ref().expect("source texture");
+        let Some(source) = self.source.as_ref() else { return };
         let passes = self.chain.len();
         let mut slots = [0u8; (SLOT * MAX_PASSES) as usize];
         for k in 0..passes {
@@ -664,7 +667,7 @@ impl GlassRenderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("glass") });
         self.encode_blur(&mut encoder, &look.frost);
 
-        let source = self.source.as_ref().expect("source texture");
+        let Some(source) = self.source.as_ref() else { return false };
         // The composite covers the capsule's viewport only; the rest of the (large) window stays cleared.
         let (tw, th) = (self.config.width as f32, self.config.height as f32);
         let [vx0, vy0, vw0, vh0] = glass.viewport;

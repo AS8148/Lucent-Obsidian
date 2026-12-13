@@ -41,7 +41,10 @@ pub fn prepare(hwnd: HWND, exclude_from_capture: bool) {
         }
         let _ = SetLayeredWindowAttributes(hwnd, Default::default(), 255, LWA_ALPHA);
         // A theming tool sets its blur whenever it notices the window: cleared again every second (`overlay_proc`).
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), OVERLAY_SUBCLASS, 1000, None);
+        // Arm the 5 s fallback timer only while visible; WM_SHOWWINDOW manages it on show/hide.
+        if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), OVERLAY_SUBCLASS, 5000, None);
+        }
         // Right away, before the first present: DXGI must see the desktop behind the glass, never the glass.
         if exclude_from_capture {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
@@ -147,15 +150,31 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: windows::Wi
     if msg == windows::Win32::UI::WindowsAndMessaging::WM_NCACTIVATE {
         return unsafe { DefSubclassProc(hwnd, msg, wparam, windows::Win32::Foundation::LPARAM(-1)) };
     }
-    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, WM_SHOWWINDOW, WM_TIMER};
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, KillTimer, SetTimer, WM_SHOWWINDOW, WM_TIMER};
+    const WM_THEMECHANGED: u32 = 0x031A;
+    const WM_DWMCOMPOSITIONCHANGED: u32 = 0x031E;
     if msg == WM_TIMER && wparam.0 == OVERLAY_SUBCLASS {
         if unsafe { IsWindowVisible(hwnd) }.as_bool() {
             clear_foreign_blur(hwnd);
+        } else {
+            // Stop the timer if the window became hidden outside WM_SHOWWINDOW.
+            let _ = unsafe { KillTimer(Some(hwnd), OVERLAY_SUBCLASS) };
         }
         return Default::default();
     }
-    if msg == WM_SHOWWINDOW && wparam.0 != 0 {
-        clear_foreign_blur(hwnd);
+    if msg == WM_SHOWWINDOW {
+        if wparam.0 != 0 {
+            clear_foreign_blur(hwnd);
+            let _ = unsafe { SetTimer(Some(hwnd), OVERLAY_SUBCLASS, 5000, None) };
+        } else {
+            // Kill the periodic DWM clear timer while hidden to eliminate idle wakeups.
+            let _ = unsafe { KillTimer(Some(hwnd), OVERLAY_SUBCLASS) };
+        }
+    } else if matches!(msg, WM_THEMECHANGED | WM_DWMCOMPOSITIONCHANGED) {
+        // React immediately to DWM/theme changes without waiting for the 5 s timer.
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            clear_foreign_blur(hwnd);
+        }
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
@@ -494,24 +513,34 @@ mod tests {
 
 /// Floating windows kept over every other app (the music player): re-raised to the top of the topmost band by
 /// `raise_floats` (`start_float_keeper`: on every foreground change, and once a second).
-static FLOATS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+static FLOATS: parking_lot::Mutex<Vec<isize>> = parking_lot::Mutex::new(Vec::new());
+static FLOATS_WAKE: parking_lot::Condvar = parking_lot::Condvar::new();
 
 pub fn keep_on_top(hwnd: HWND, on: bool) {
-    if let Ok(mut f) = FLOATS.lock() {
-        f.retain(|&h| h != hwnd.0 as isize);
-        if on {
-            f.push(hwnd.0 as isize);
-        }
+    let mut f = FLOATS.lock();
+    f.retain(|&h| h != hwnd.0 as isize);
+    if on {
+        f.push(hwnd.0 as isize);
+        FLOATS_WAKE.notify_all();
     }
 }
 
 /// A 150 ms watch of the foreground window: any change (an app, the Start menu, another topmost window) puts the
-/// floating windows back on top; once a second anyway.
+/// floating windows back on top; once a second anyway. Parks on a Condvar when no floating windows exist (0% idle CPU).
 pub fn start_float_keeper() {
     let _ = std::thread::Builder::new().name("lucent-float-top".into()).spawn(|| {
         let mut last = 0isize;
         let mut n = 0u32;
         loop {
+            {
+                let mut f = FLOATS.lock();
+                // Park indefinitely while FLOATS is empty so the process has zero idle polling overhead.
+                while f.is_empty() {
+                    FLOATS_WAKE.wait(&mut f);
+                    last = 0;
+                    n = 0;
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(150));
             let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
             n += 1;
@@ -526,7 +555,7 @@ pub fn start_float_keeper() {
 
 pub fn raise_floats() {
     use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE};
-    let list = FLOATS.lock().map(|f| f.clone()).unwrap_or_default();
+    let list = FLOATS.lock().clone();
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
     for h in list {
         let hwnd = HWND(h as *mut core::ffi::c_void);

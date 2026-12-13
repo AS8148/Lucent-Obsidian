@@ -42,7 +42,7 @@ const BTN: f32 = 24.0;
 /// Controls block width from the end edge: three buttons, two gaps, the end margin.
 const CONTROLS: f32 = 3.0 * BTN + 2.0 * 2.0 + 8.0;
 /// Redraw rate while a long lyrics line slides.
-const FPS: f32 = 240.0;
+const FPS: f32 = 60.0;
 /// Redraw rate while the karaoke fill runs: ~100 px/s of type, so 1.6 px a frame.
 const FILL_FPS: f32 = 60.0;
 /// Extra card height for the lyrics line.
@@ -155,9 +155,7 @@ pub fn cover_key(src: &str) -> String {
 
 impl Island {
     pub fn new(event_loop: &ActiveEventLoop, gpus: &mut Vec<Gpu>, lang: Lang, pos: (i32, i32), exclude: bool) -> Result<Island, String> {
-        let mut panel = Panel::new(event_loop, gpus, pos, (W, H), RADIUS, lang, "LucentObsidianIsland", exclude)?;
-        panel.live = Some(LABEL.into());
-        panel.sync_capture();
+        let panel = Panel::new(event_loop, gpus, pos, (W, H), RADIUS, lang, "LucentObsidianIsland", exclude)?;
         // The music player stays over every other app.
         crate::overlay::keep_on_top(panel.hwnd, true);
         Ok(Island { panel, data: Data::default(), grip: [0.0; 4], suppressed: false, dragged: false, save_at: None, asked: String::new(), lyrics: Vec::new(), line_on: None, line_prev: String::new(), line_at: None, lyrics_pause: Default::default(), vol: Default::default(), hold: None, moved: false, big: false, shown: Value::Null, leaving: None, swap_at: None, dir: 1.0, waiting: None })

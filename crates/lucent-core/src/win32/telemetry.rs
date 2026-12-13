@@ -512,7 +512,7 @@ pub fn set_dock_hidden(hidden: bool) {
 }
 
 pub fn start(sink: Sink) {
-    std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("lucent-telemetry".into())
         .spawn(move || {
             let _ = THREAD.set(std::thread::current());
@@ -588,7 +588,9 @@ pub fn start(sink: Sink) {
                 }
             }
         })
-        .expect("spawn telemetry thread");
+    {
+        super::exit_log(&format!("[lucent] spawn telemetry thread failed: {err}"));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

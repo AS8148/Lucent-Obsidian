@@ -253,6 +253,13 @@ impl Shape {
         let p = (p.0 as f32, p.1 as f32);
         self.popups.iter().any(|&m| ui::menu::inside(m, p)) || dock::in_capsule(self.pill, self.radius, p)
     }
+
+    // Check cursor proximity against the actual interactive capsule and open popups rather than the full-width transparent window.
+    fn near(&self, p: (i32, i32), margin: i32) -> bool {
+        let (x, y, m) = (p.0 as f32, p.1 as f32, margin as f32);
+        let hit = |r: [f32; 4]| r[2] > 0.0 && r[3] > 0.0 && x >= r[0] - m && x < r[0] + r[2] + m && y >= r[1] - m && y < r[1] + r[3] + m;
+        hit(self.pill) || self.popups.iter().any(|&r| hit(r))
+    }
 }
 
 #[derive(Default)]
@@ -291,9 +298,19 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
         let mut last = (i32::MIN, i32::MIN);
         let (mut was_near, mut was_down, mut was_esc) = (false, true, true);
         while !shared.gone.load(Ordering::Relaxed) {
-            let r = shared.window();
             let p = overlay::cursor();
-            let is_near = p.is_some_and(|p| r.right > r.left && p.0 >= r.left - NEAR_PX && p.0 < r.right + NEAR_PX && p.1 >= r.top - NEAR_PX && p.1 < r.bottom + NEAR_PX);
+            let menu = shared.menu_open.load(Ordering::Relaxed);
+            // Only enter fast 8 ms polling near the capsule/popups; fall back to window bounds before the first pill layout.
+            let is_near = p.is_some_and(|pt| {
+                let shape = shared.shape.lock();
+                if shape.pill[2] > 0.0 {
+                    shape.near(pt, NEAR_PX)
+                } else {
+                    drop(shape);
+                    let r = shared.window();
+                    r.right > r.left && pt.0 >= r.left - NEAR_PX && pt.0 < r.right + NEAR_PX && pt.1 >= r.top - NEAR_PX && pt.1 < r.bottom + NEAR_PX
+                }
+            });
             if let Some(p) = p {
                 if p != last && (is_near || was_near) {
                     last = p;
@@ -303,13 +320,17 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
                 }
             }
             was_near = is_near;
-            let menu = shared.menu_open.load(Ordering::Relaxed);
-            let down = key_down(VK_LBUTTON.0) || key_down(VK_RBUTTON.0) || key_down(VK_MBUTTON.0);
-            let esc = key_down(VK_ESCAPE.0) && !shared.keyboard.load(Ordering::Relaxed);
-            if menu && ((esc && !was_esc) || (down && !was_down && p.is_some_and(|p| !shared.shape.lock().contains(p)))) {
-                let _ = proxy.send_event(UserEvent::Dismiss(index));
+            // Skip GetAsyncKeyState syscalls entirely when no menu/flyout is open.
+            if menu {
+                let down = key_down(VK_LBUTTON.0) || key_down(VK_RBUTTON.0) || key_down(VK_MBUTTON.0);
+                let esc = key_down(VK_ESCAPE.0) && !shared.keyboard.load(Ordering::Relaxed);
+                if (esc && !was_esc) || (down && !was_down && p.is_some_and(|p| !shared.shape.lock().contains(p))) {
+                    let _ = proxy.send_event(UserEvent::Dismiss(index));
+                }
+                (was_down, was_esc) = (down, esc);
+            } else {
+                (was_down, was_esc) = (true, true);
             }
-            (was_down, was_esc) = (down, esc);
             std::thread::sleep(if is_near || menu { POLL_NEAR } else { POLL_FAR });
         }
     });
@@ -320,13 +341,13 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
 fn start_apps_thread(proxy: EventLoopProxy<UserEvent>, wake: Receiver<()>) {
     let _ = std::thread::Builder::new().name("lucent-apps".into()).spawn(move || {
         let own = unsafe { GetCurrentProcessId() };
-        let mut last = String::new();
+        let mut last: Option<Vec<AppEntry>> = None;
         loop {
             note_foreground(own);
             let list = apps_enum::list_apps();
-            let key = serde_json::to_string(&list).unwrap_or_default();
-            if key != last {
-                last = key;
+            // Diff structs directly via PartialEq to avoid allocating and serializing JSON every second.
+            if last.as_ref() != Some(&list) {
+                last = Some(list.clone());
                 if proxy.send_event(UserEvent::Apps(list)).is_err() {
                     return;
                 }
@@ -576,6 +597,10 @@ const FIRST_PICTURE_WAIT: Duration = Duration::from_millis(1500);
 impl Drop for Bar {
     fn drop(&mut self) {
         self.shared.gone.store(true, Ordering::Relaxed);
+        // Immediately stop extra monitor DXGI capture threads and free their D3D11 devices on bar teardown.
+        if !self.main() {
+            dxgi_capture::clear_overlay(&self.label);
+        }
         if !self.thumbs.is_empty() {
             let _ = window_previews::set_live(self.hwnd.0 as isize, self.scale, Vec::new());
         }
@@ -1237,7 +1262,10 @@ impl App {
     fn extra_needs(&self, needs: &mut Vec<Need>) {
         // The LiveIsland follows the media session whatever the dock shows; pinned widgets read what they read on the bar.
         // The wheel over app icons sets their volume: the mixer is always read.
-        needs.push(Need::Mixer);
+        // Demand-gate Need::Mixer to when an app icon is hovered or scrolled recently to avoid 1 Hz idle COM polling.
+        if self.bars.iter().any(|b| b.visible() && b.dock.needs_mixer()) {
+            needs.push(Need::Mixer);
+        }
         // The music bulge and the cover ambiance follow the player even with no music widget on the bar.
         if self.island_item.is_some() || self.settings.sound_wave || self.settings.music_ambiance {
             needs.push(Need::Media);
@@ -1618,6 +1646,36 @@ impl App {
         self.sync_icon_rects();
         self.sync_keys();
         Ok(())
+    }
+
+    /// Pull any floating panel (`island`, `pinned`, `floaters`) stranded on a disconnected monitor onto the primary work area.
+    fn clamp_panels(&mut self) {
+        let Some(fallback) = self.bars.first().map(|b| b.base) else { return };
+        let rects: Vec<RECT> = self.bars.iter().map(|b| b.monitor_rect).collect();
+        let on_any = |pos: (i32, i32), card: (f32, f32), scale: f64| {
+            let cx = pos.0 + ((card.0 as f64 * scale) / 2.0) as i32;
+            let cy = pos.1 + ((card.1 as f64 * scale) / 2.0) as i32;
+            rects.iter().any(|r| cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom)
+        };
+        let clamp_one = |p: &mut panel::Panel| {
+            if !on_any(p.pos, p.card, p.scale) {
+                let w = (p.card.0 as f64 * p.scale).round() as i32;
+                let h = (p.card.1 as f64 * p.scale).round() as i32;
+                let nx = p.pos.0.clamp(fallback.left + 8, (fallback.right - w - 8).max(fallback.left + 8));
+                let ny = p.pos.1.clamp(fallback.top + 8, (fallback.bottom - h - 8).max(fallback.top + 8));
+                p.place((nx, ny));
+            }
+        };
+        // Re-anchor stranded floating panels onto the primary work area with an 8 px margin.
+        if let Some(is) = &mut self.island {
+            clamp_one(&mut is.panel);
+        }
+        for p in &mut self.pinned {
+            clamp_one(&mut p.panel);
+        }
+        for f in &mut self.floaters {
+            clamp_one(&mut f.panel);
+        }
     }
 
     /// The keyboard helper for the keys Lucent takes over: the lone Win key (it gives the primary dock the keyboard) and
@@ -2028,9 +2086,15 @@ impl App {
                 bar.redraw();
             }
             watch::Event::Monitors => {
-                if let Err(e) = self.sync_bars(event_loop) {
-                    self.error = Some(e);
-                    self.quit(event_loop, concat!("main.rs:", line!()));
+                // Invalidate cached DXGI output rects so desktop coordinates are re-queried after display topology changes.
+                dxgi_capture::invalidate_outputs();
+                match self.sync_bars(event_loop) {
+                    Ok(()) => self.clamp_panels(),
+                    Err(e) => {
+                        // Retry transient monitor-transition errors (e.g. DisplayPort sleep/KVM switch) instead of exiting.
+                        lucent_core::win32::exit_log(&format!("lucent-obsidian: sync_bars transient error: {e}"));
+                        self.rebuild_at = Some(Instant::now() + Duration::from_secs(1));
+                    }
                 }
             }
             watch::Event::Tick => {
@@ -4019,12 +4083,31 @@ fn key_in(event: &winit::event::KeyEvent, mods: ModifiersState) -> Option<KeyIn>
 fn scene_hash(glass: &GlassDraw, quads: &[lucent_render::Quad], texts: &[lucent_render::TextDraw]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h2 = std::collections::hash_map::DefaultHasher::new();
+    let lk = &glass.look;
+    let fr = &lk.frost;
+    // Look and Hover are small plain structs: their Debug text covers every field.
+    // Hash Look, Frost, and Hover float bit patterns directly to avoid per-frame format! allocations.
+    fr.levels.hash(&mut h2);
+    lk.hollow.hash(&mut h2);
     let mut f = |v: &[f32]| v.iter().for_each(|x| x.to_bits().hash(&mut h));
     f(&glass.viewport);
     f(&glass.inner);
-    let mut h2 = std::collections::hash_map::DefaultHasher::new();
-    // Look and Hover are small plain structs: their Debug text covers every field.
-    format!("{:?}{:?}", glass.look, glass.hover).hash(&mut h2);
+    f(&[
+        fr.offset, fr.gauss, fr.tint, fr.tint_rgb[0], fr.tint_rgb[1], fr.tint_rgb[2],
+        fr.refraction, fr.clarity, fr.rim, fr.vibrancy, fr.pure,
+        lk.radius, lk.pad, lk.dpr, lk.lum,
+        lk.body[0], lk.body[1], lk.body[2],
+        lk.bulge, lk.edge_dir,
+        lk.ambient[0][0], lk.ambient[0][1], lk.ambient[0][2],
+        lk.ambient[1][0], lk.ambient[1][1], lk.ambient[1][2],
+        lk.ambient[2][0], lk.ambient[2][1], lk.ambient[2][2],
+        lk.ambient_mix, lk.tint_fill, lk.opacity,
+        lk.blob[0], lk.blob[1], lk.blob[2], lk.blob[3],
+        lk.blob_ext, lk.reach,
+    ]);
+    let hv = &glass.hover;
+    f(&[hv.active, hv.x, hv.vel, hv.y, hv.radius, hv.wave, hv.phase]);
     for q in quads {
         f(&q.rect);
         f(&q.shape);

@@ -113,10 +113,12 @@ impl Panel {
         overlay::set_click_through(hwnd, false);
         let instance = gpus.first().map(|g| g.instance.clone()).unwrap_or_else(lucent_render::instance);
         let surface = instance.create_surface(window.clone()).map_err(|e| format!("create_surface: {e}"))?;
-        let gpu = match gpus.iter().find(|g| g.serves(None, &surface)) {
+        // Match the GPU scanning out the panel's target monitor to avoid cross-adapter present copies.
+        let scanout = lucent_core::graphics::dxgi_capture::adapter_ids_for(&RECT { left: pos.0, top: pos.1, right: pos.0 + 1, bottom: pos.1 + 1 });
+        let gpu = match gpus.iter().find(|g| g.serves(scanout, &surface)) {
             Some(g) => g.clone(),
             None => {
-                let g = Gpu::new(&instance, &surface, None)?;
+                let g = Gpu::new(&instance, &surface, scanout)?;
                 gpus.push(g.clone());
                 g
             }
@@ -242,19 +244,22 @@ impl Panel {
 
     /// The window moved itself (a drag) or changed monitor: follow it.
     pub fn moved(&mut self, window_pos: (i32, i32)) {
-        let pad = (PAD as f64 * self.scale).round() as i32;
-        self.pos = (window_pos.0 + pad, window_pos.1 + pad);
-        self.sync_capture();
+        // Read the current monitor scale factor first so `pad` uses the post-DPI-change scale.
         let s = self.window.scale_factor();
-        if (s - self.scale).abs() > 1e-6 {
-            self.scale = s;
+        let dpi_changed = (s - self.scale).abs() > 1e-6;
+        self.scale = s;
+        let pad = (PAD as f64 * s).round() as i32;
+        self.pos = (window_pos.0 + pad, window_pos.1 + pad);
+        if dpi_changed {
             self.place(self.pos);
+        } else {
+            self.sync_capture();
         }
     }
 
     /// Clicks beside the card go through: the window's region is the card's rounded rect.
     fn sync_region(&mut self) {
-        use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+        use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
         let s = self.scale;
         let pad = (PAD as f64 * s).round() as i32;
         let (w, h) = ((self.card.0 as f64 * s).round() as i32, (self.card.1 as f64 * s).round() as i32);
@@ -268,8 +273,10 @@ impl Panel {
             // anti-aliased rim (2 px left pixel steps on the corners).
             let g = (6.0 * s).ceil() as i32;
             let rgn = CreateRoundRectRgn(pad - g, pad - g, pad + w + 1 + g, pad + h + 1 + g, d + 2 * g, d + 2 * g);
-            // The window owns the region from here on.
-            let _ = SetWindowRgn(self.hwnd, Some(rgn), true);
+            // The window owns the region from here on; only delete the HRGN if SetWindowRgn fails (returns 0).
+            if SetWindowRgn(self.hwnd, Some(rgn), true) == 0 {
+                let _ = DeleteObject(rgn.into());
+            }
         }
     }
 
@@ -325,6 +332,12 @@ impl Panel {
     pub fn window_event(&mut self, event: &WindowEvent, key: Option<KeyIn>) -> bool {
         let s = self.scale as f32;
         match event {
+            // Re-layout and resize swapchain when Windows changes monitor DPI scaling in place.
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale = *scale_factor;
+                self.place(self.pos);
+                true
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.input.cursor = (position.x as f32 / s, position.y as f32 / s);
                 true

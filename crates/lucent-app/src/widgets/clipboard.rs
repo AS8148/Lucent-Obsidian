@@ -89,28 +89,34 @@ impl DockWidget for Clipboard {
             y += 48.0;
         } else {
             // Rows: section label, then items (text 44 px, image 84 px).
+            enum Row<'a> {
+                Header(&'static str),
+                Item(&'a Value),
+            }
             let row_h = |i: &Value| if text(i, "kind") == "image" { 84.0 } else { 44.0 };
-            let mut rows: Vec<(Option<&'static str>, Option<&Value>)> = Vec::new();
+            let mut rows: Vec<Row<'_>> = Vec::new();
             if !pinned.is_empty() {
-                rows.push((Some("clipboard.pinned"), None));
-                rows.extend(pinned.iter().map(|i| (None, Some(*i))));
+                rows.push(Row::Header("clipboard.pinned"));
+                rows.extend(pinned.iter().map(|i| Row::Item(*i)));
                 if !recent.is_empty() {
-                    rows.push((Some("clipboard.recent"), None));
+                    rows.push(Row::Header("clipboard.recent"));
                 }
             }
-            rows.extend(recent.iter().map(|i| (None, Some(*i))));
-            let content: f32 = rows.iter().map(|(l, i)| if l.is_some() { 22.0 } else { row_h(i.unwrap()) }).sum();
+            rows.extend(recent.iter().map(|i| Row::Item(*i)));
+            let content: f32 = rows.iter().map(|row| match row { Row::Header(_) => 22.0, Row::Item(i) => row_h(i) }).sum();
             let view = content.min(340.0);
             let tf = cx.settings.time_format.clone();
             ui.scroll(1, [r[0], y, r[2], view], content, |ui, off| {
                 let mut ry = y - off;
-                for (label, item) in &rows {
-                    if let Some(l) = label {
-                        ui.label(cx.t(l), 11.0, 600, r[0] + 6.0, r[2] - 12.0, ry + 12.0, Align::Start, muted_c);
-                        ry += 22.0;
-                        continue;
-                    }
-                    let i = item.unwrap();
+                for row in &rows {
+                    let i = match row {
+                        Row::Header(l) => {
+                            ui.label(cx.t(l), 11.0, 600, r[0] + 6.0, r[2] - 12.0, ry + 12.0, Align::Start, muted_c);
+                            ry += 22.0;
+                            continue;
+                        }
+                        Row::Item(i) => *i,
+                    };
                     let h = row_h(i);
                     let b = [r[0], ry, r[2], h - 2.0];
                     if ry + h < y || ry > y + view {

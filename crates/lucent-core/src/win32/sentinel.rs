@@ -229,7 +229,7 @@ pub fn stop() {
 /// logged and the rest of the sentinel (session-end + Explorer restart handling) still runs.
 pub fn start(callback: Callback) {
     let _ = CALLBACK.set(callback);
-    std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("lucent-sentinel".into())
         .spawn(|| unsafe {
             let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -321,5 +321,7 @@ pub fn start(callback: Callback) {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_REPORT_ID);
             let _ = DestroyWindow(hwnd);
         })
-        .expect("spawn sentinel thread");
+    {
+        super::exit_log(&format!("[lucent] spawn sentinel thread failed: {err}"));
+    }
 }

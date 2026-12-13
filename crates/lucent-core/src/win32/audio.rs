@@ -595,7 +595,9 @@ pub fn start(sink: Sink) {
     if TX.set(Mutex::new(tx)).is_err() {
         return;
     }
-    std::thread::Builder::new().name("lucent-audio".into()).spawn(move || run(rx)).expect("spawn audio thread");
+    if let Err(err) = std::thread::Builder::new().name("lucent-audio".into()).spawn(move || run(rx)) {
+        super::exit_log(&format!("[lucent] spawn audio thread failed: {err}"));
+    }
 }
 
 #[cfg(test)]

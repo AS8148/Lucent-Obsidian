@@ -84,19 +84,20 @@ pub struct TextDraw {
     pub clip: [f32; 4],
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Key {
-    text: String,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StyleKey {
     size: u32,
     weight: u16,
     icons: bool,
 }
 
-impl Key {
-    fn of(text: &str, style: TextStyle) -> Key {
-        Key { text: text.to_string(), size: style.size.to_bits(), weight: style.weight, icons: style.icons }
+impl StyleKey {
+    fn of(style: TextStyle) -> Self {
+        Self { size: style.size.to_bits(), weight: style.weight, icons: style.icons }
     }
 }
+
+type TextBufferBucket = HashMap<String, (Buffer, [f32; 2], u64)>;
 
 pub struct Text {
     fonts: FontSystem,
@@ -106,7 +107,10 @@ pub struct Text {
     renderers: [TextRenderer; 2],
     viewport: Viewport,
     /// Shaped buffers by string + style, with their measured `[width, line height]`.
-    buffers: HashMap<Key, (Buffer, [f32; 2])>,
+    // Two-level map keyed by StyleKey first so cache hits borrow `&str` with zero `String` allocations.
+    buffers: HashMap<StyleKey, TextBufferBucket>,
+    total_buffers: usize,
+    tick: u64,
     /// A frame's strings are being shaped: the cache must not be cleared under them.
     preparing: bool,
     icon_family: Option<String>,
@@ -172,7 +176,7 @@ impl Text {
         let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, ColorMode::Web);
         let renderers = std::array::from_fn(|_| TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None));
         let viewport = Viewport::new(device, &cache);
-        Text { fonts, swash: SwashCache::new(), atlas, renderers, viewport, buffers: HashMap::new(), preparing: false, icon_family, family, han: han_family(locale), prepared: [false; 2] }
+        Text { fonts, swash: SwashCache::new(), atlas, renderers, viewport, buffers: HashMap::new(), total_buffers: 0, tick: 0, preparing: false, icon_family, family, han: han_family(locale), prepared: [false; 2] }
     }
 
     /// Whether menu glyphs can be drawn (an icon font is installed).
@@ -180,52 +184,85 @@ impl Text {
         self.icon_family.is_some()
     }
 
-    fn shaped(&mut self, text: &str, style: TextStyle) -> &(Buffer, [f32; 2]) {
-        let key = Key::of(text, style);
-        if !self.buffers.contains_key(&key) {
-            // Bounded: the dock shows a handful of strings; a language or DPI change starts over. Never while a
-            // frame is being prepared: its strings shaped a moment ago would be gone (that panicked the app).
-            if self.buffers.len() > 256 && !self.preparing {
-                self.buffers.clear();
-            }
-            let line = (style.size * 1.3).ceil();
-            let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, line));
-            let (text, display) = match text.strip_prefix(DISPLAY) {
-                Some(t) => (t, true),
-                None => (text, false),
-            };
-            let family = match (&self.icon_family, style.icons) {
-                (Some(name), true) => Family::Name(name),
-                _ if display => Family::Name(self.family),
-                _ if has_han(text) => Family::Name(self.han),
-                _ => Family::Name(self.family),
-            };
-            // No hinting: outlines keep their shape instead of snapping to the pixel grid (the jagged, « pixelated »
-            // look); with the subpixel positions glyphon already uses this is the smooth macOS-style rendering.
-            let weight = if family == Family::Name(self.family) { family_weight(self.family, style.weight) } else { Weight(style.weight) };
-            let attrs = Attrs::new().family(family).weight(weight).cache_key_flags(glyphon::cosmic_text::CacheKeyFlags::DISABLE_HINTING);
-            buffer.set_size(None, None);
-            buffer.set_text(text, &attrs, Shaping::Advanced, None);
-            buffer.shape_until_scroll(&mut self.fonts, false);
-            let width = buffer.layout_runs().map(|r| r.line_w).fold(0.0f32, f32::max).ceil();
-            // Sized to the text: a right-to-left line is aligned to the buffer's right edge.
-            buffer.set_size(Some(width + 1.0), Some(line));
-            buffer.shape_until_scroll(&mut self.fonts, false);
-            self.buffers.insert(key.clone(), (buffer, [width, line]));
+    fn evict_stale(&mut self) {
+        // Bounded: the dock shows a handful of strings; a language or DPI change starts over. Never while a
+        // frame is being prepared: its strings shaped a moment ago would be gone (that panicked the app).
+        if self.total_buffers <= 256 || self.preparing {
+            return;
         }
-        &self.buffers[&key]
+        // Evict entries untouched for more than 2 frames first to avoid flushing active HarfBuzz buffers.
+        let cutoff = self.tick.saturating_sub(2);
+        let mut count = 0usize;
+        self.buffers.retain(|_, map| {
+            map.retain(|_, (_, _, used)| *used >= cutoff);
+            count += map.len();
+            !map.is_empty()
+        });
+        if count > 256 {
+            let half_cutoff = self.tick;
+            count = 0;
+            self.buffers.retain(|_, map| {
+                map.retain(|_, (_, _, used)| *used >= half_cutoff);
+                count += map.len();
+                !map.is_empty()
+            });
+        }
+        if count > 256 {
+            self.buffers.clear();
+            count = 0;
+        }
+        self.total_buffers = count;
+    }
+
+    fn shaped(&mut self, text: &str, style: TextStyle) -> [f32; 2] {
+        let skey = StyleKey::of(style);
+        let tick = self.tick;
+        // Borrow `&str` without allocating on cache hits and refresh the entry's LRU tick.
+        if let Some(entry) = self.buffers.get_mut(&skey).and_then(|m| m.get_mut(text)) {
+            entry.2 = tick;
+            return entry.1;
+        }
+        self.evict_stale();
+        let line = (style.size * 1.3).ceil();
+        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, line));
+        let (stripped, display) = match text.strip_prefix(DISPLAY) {
+            Some(t) => (t, true),
+            None => (text, false),
+        };
+        let family = match (&self.icon_family, style.icons) {
+            (Some(name), true) => Family::Name(name),
+            _ if display => Family::Name(self.family),
+            _ if has_han(stripped) => Family::Name(self.han),
+            _ => Family::Name(self.family),
+        };
+        // No hinting: outlines keep their shape instead of snapping to the pixel grid (the jagged, « pixelated »
+        // look); with the subpixel positions glyphon already uses this is the smooth macOS-style rendering.
+        let weight = if family == Family::Name(self.family) { family_weight(self.family, style.weight) } else { Weight(style.weight) };
+        let attrs = Attrs::new().family(family).weight(weight).cache_key_flags(glyphon::cosmic_text::CacheKeyFlags::DISABLE_HINTING);
+        buffer.set_size(None, None);
+        buffer.set_text(stripped, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        let width = buffer.layout_runs().map(|r| r.line_w).fold(0.0f32, f32::max).ceil();
+        // Sized to the text: a right-to-left line is aligned to the buffer's right edge.
+        buffer.set_size(Some(width + 1.0), Some(line));
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        let dims = [width, line];
+        self.buffers.entry(skey).or_default().insert(text.to_string(), (buffer, dims, tick));
+        self.total_buffers += 1;
+        dims
     }
 
     /// `[width, line height]` of `text`, px.
     pub fn measure(&mut self, text: &str, style: TextStyle) -> [f32; 2] {
-        self.shaped(text, style).1
+        self.shaped(text, style)
     }
 
     /// Shape and upload this frame's strings; those from `over` on are the top layer.
     pub(crate) fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2], draws: &[TextDraw], over: usize) {
+        self.tick = self.tick.wrapping_add(1);
         // Room for this frame first, so nothing it shapes is dropped before it is drawn.
-        if self.buffers.len() + draws.len() > 256 {
-            self.buffers.clear();
+        if self.total_buffers + draws.len() > 256 {
+            self.evict_stale();
         }
         self.preparing = true;
         for d in draws {
@@ -236,7 +273,7 @@ impl Text {
         let (under, top) = draws.split_at(over);
         for (n, layer) in [under, top].into_iter().enumerate() {
             let areas = layer.iter().filter_map(|d| {
-                let (buffer, _) = self.buffers.get(&Key::of(&d.text, d.style))?;
+                let (buffer, _, _) = self.buffers.get(&StyleKey::of(d.style))?.get(d.text.as_str())?;
                 let c = d.color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
                 Some(TextArea {
                     buffer,
