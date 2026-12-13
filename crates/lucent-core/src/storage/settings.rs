@@ -555,7 +555,7 @@ impl Settings {
         settings.glass_refraction = if settings.glass_refraction.is_finite() { settings.glass_refraction.clamp(0.5, 2.0) } else { 1.0 };
         settings.minimized_opacity = if settings.minimized_opacity.is_finite() { settings.minimized_opacity.clamp(0.2, 1.0) } else { DEFAULT_MINIMIZED_OPACITY };
         settings.cap_custom_css();
-        settings.window_gap = settings.window_gap.clamp(0.0, MAX_DOCK_OFFSET);
+        settings.window_gap = if settings.window_gap.is_finite() { settings.window_gap.clamp(0.0, MAX_DOCK_OFFSET) } else { 0.0 };
         settings.dock_offset = if settings.dock_offset.is_finite() { settings.dock_offset.clamp(0.0, MAX_DRAG_OFFSET) } else { DEFAULT_DOCK_OFFSET };
         if !matches!(settings.time_format.as_str(), "12h" | "24h") {
             settings.time_format = "auto".into();

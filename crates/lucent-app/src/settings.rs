@@ -411,6 +411,10 @@ fn px(lang: Lang, v: f64) -> String {
     format!("{} px", format::int(lang, v))
 }
 
+fn step_spacing(v: f64, delta: f64) -> f64 {
+    (v + delta).round().clamp(0.0, MAX_DOCK_OFFSET)
+}
+
 /// Any colour of the spectrum as the accent: hue in degrees -> vivid `#RRGGBB` (HSV, saturation 0.85, value 1).
 fn hue_hex(h: f64) -> String {
     let c = [5.0, 3.0, 1.0].map(|n: f64| {
@@ -2330,10 +2334,11 @@ impl State {
                 for (delta, label, off) in [(-1.0, "−", controls), (1.0, "+", r[2] - button)] {
                     let b = [ui.at(r, off, button), r[1], button, button];
                     ui.quad(Quad::new(b[0], b[1], button, button, if ui.hovered(b) { t.card_hover } else { t.track }).radius(button / 2.0));
-                    ui.label_ltr(label, 15.0, 600, b[0], button, cy, Align::Center, t.text);
+                    let tw = ui.measure(label, 15.0, 600);
+                    ui.text(label, 15.0, 600, b[0] + (button - tw) / 2.0, cy, t.text);
                     ui.control_name(format!("{name} {label} {}", px(lang, 1.0)));
                     if ui.clicked(b) {
-                        next = Some((v + delta).clamp(0.0, MAX_DOCK_OFFSET));
+                        next = Some(step_spacing(v, delta));
                     }
                 }
                 if let Some(nv) = next.filter(|&nv| nv != v) {
@@ -2995,6 +3000,14 @@ mod tests {
         s.auto_hide_dock = false;
         s.window_overlap = "float".into();
         assert!(!(row.show)(&s));
+    }
+
+    #[test]
+    fn spacing_step_rounds_and_clamps_to_whole_pixels() {
+        assert_eq!(step_spacing(0.0, -1.0), 0.0);
+        assert_eq!(step_spacing(7.4, 1.0), 8.0);
+        assert_eq!(step_spacing(7.4, -1.0), 6.0);
+        assert_eq!(step_spacing(MAX_DOCK_OFFSET, 1.0), MAX_DOCK_OFFSET);
     }
 
     #[test]
