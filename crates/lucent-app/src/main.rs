@@ -849,12 +849,15 @@ impl Bar {
         let changed = self.dirty || self.last_scene.as_ref() != Some(&scene);
         if changed && !genie {
             self.dirty = false;
+            self.last_scene = Some(scene);
             self.window.pre_present_notify();
             let started = Instant::now();
-            if self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) {
-                self.last_scene = Some(scene);
-            } else {
+            // The scene cache is valid only after the swapchain accepts the frame.
+            if !self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) {
                 self.dirty = true;
+                if cfg!(debug_assertions) {
+                    eprintln!("lucent-obsidian: {} frame not presented", self.label);
+                }
             }
             // LUCENT_PERF=1: a dock frame that took long enough to compete with a genie on the same device.
             let took = started.elapsed().as_secs_f32() * 1e3;
@@ -899,7 +902,8 @@ impl Bar {
             self.wake_at = Some(self.wake_at.map_or(next, |w| w.min(next)));
         }
         if changed && (genie || self.dirty) {
-            // The frame is due but a genie holds the device: present it once the animation is over.
+            // A busy device or an occluded swapchain can reject the only startup
+            // frame. Retry even when no animation or new capture is pending.
             self.dirty = true;
             let retry = now + Duration::from_millis(120);
             self.wake_at = Some(self.wake_at.map_or(retry, |w| w.min(retry)));
