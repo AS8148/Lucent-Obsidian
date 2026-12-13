@@ -532,6 +532,7 @@ struct Bar {
     cursor: (i32, i32),
     interactive: bool,
     body: Body,
+    capture_supported: bool,
     test_pill: bool,
     /// Screen position of the last uploaded frame's top-left pixel (live capture).
     origin: [i32; 2],
@@ -576,6 +577,9 @@ const FIRST_PICTURE_WAIT: Duration = Duration::from_millis(1500);
 impl Drop for Bar {
     fn drop(&mut self) {
         self.shared.gone.store(true, Ordering::Relaxed);
+        if !self.main() && self.live() {
+            dxgi_capture::clear_overlay(&self.label);
+        }
         if !self.thumbs.is_empty() {
             let _ = window_previews::set_live(self.hwnd.0 as isize, self.scale, Vec::new());
         }
@@ -748,7 +752,7 @@ impl Bar {
             frost.rim *= 0.3;
         }
         // « Ambiance Musique » (the playing cover) wins over « Teinte du verre »; both colour the live glass only.
-        let tint = if self.live() { d.ambient.or_else(|| ui::theme::tint_palette(&d.settings.glass_tint)) } else { None };
+        let tint = glass_tint(d, self.body);
         Look {
             frost,
             radius: d.radius(),
@@ -1097,11 +1101,14 @@ fn gpu_choice(s: &Settings) -> lucent_render::GpuChoice {
     }
 }
 
-fn own_body(shared: Body, own: &Settings) -> Body {
-    match dock::body_of(own, shared == Body::Live) {
-        Body::Live => shared,
-        b => b,
-    }
+/// Each screen keeps its glass material when capture switches to a still frame.
+fn monitor_body(index: usize, own: &Settings, capture_supported: bool) -> Body {
+    dock::body_of(own, capture_supported && (index == 0 || own.glass_all_monitors))
+}
+
+fn glass_tint(dock: &Dock, body: Body) -> Option<[[f32; 3]; 3]> {
+    if body != Body::Live { return None }
+    dock.ambient.or_else(|| ui::theme::tint_palette(&dock.settings.glass_tint))
 }
 
 /// What « Annuler » puts back.
@@ -1472,9 +1479,8 @@ impl App {
             return Err("not a Win32 window".into());
         };
         let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
-        // Extra docks get live glass of their own only with « Verre liquide sur tous les écrans ».
-        let shared = if index > 0 && self.body == Body::Live && (self.snapshot() || !self.settings.glass_all_monitors) { Body::Solid } else { self.body };
-        let body = own_body(shared, &dock.settings);
+        let capture_supported = !self.options.test_pill && dxgi_capture::live_supported();
+        let body = monitor_body(index, &dock.settings, capture_supported);
         // The main dock is excluded right away (snapshot mode lets the core drop it once its still is taken); an
         // extra dock's capture thread sets its own exclusion before its first read.
         overlay::prepare(hwnd, index == 0 && body == Body::Live && !self.snapshot());
@@ -1524,6 +1530,7 @@ impl App {
             cursor: (i32::MIN / 2, i32::MIN / 2),
             interactive: false,
             body,
+            capture_supported: capture_supported && !gpu.is_software,
             test_pill: self.options.test_pill,
             origin: [0; 2],
             frame_size: (0, 0),
@@ -1597,19 +1604,7 @@ impl App {
                 self.bars.push(bar);
             }
             self.seed_bars(data);
-            if self.body == Body::Live {
-                if !self.capture_started {
-                    self.capture_started = true;
-                    graphics::start(self.sink.clone());                }
-                let extras = self.bars.len() > 1 && !self.snapshot() && self.settings.glass_all_monitors;
-                // A main bar with its own flat look (bars per screen) takes no capture and stays capturable.
-                graphics::configure(Some(self.bars[0].hwnd.0 as isize), self.bars[0].body == Body::Live, self.snapshot(), extras);
-                // Extra rects sent before `configure` enabled them were dropped.
-                for bar in &mut self.bars {
-                    bar.capture_rect = None;
-                    bar.sync_capture();
-                }
-            }
+            self.configure_capture();
             self.sync_watch();
             set_overlays_hidden(false);
         }
@@ -1740,35 +1735,22 @@ impl App {
         }
     }
 
-    /// Live glass <-> theme surface, or snapshot mode on / off, on the docks as they are (no new windows).
-    fn swap_glass(&mut self, body: Body) {
-        self.body = body;
-        let snapshot = self.snapshot();
-        let extras_live = !snapshot && self.settings.glass_all_monitors;
-        for (i, bar) in self.bars.iter_mut().enumerate() {
-            // Same rule as `create_bar`: extra docks keep live glass only with their own capture.
-            let shared = if i > 0 && body == Body::Live && !extras_live { Body::Solid } else { body };
-            bar.body = own_body(shared, &bar.dock.settings);
+    /// Reconcile the capture workers after creating or updating all bars. A flat
+    /// primary bar can coexist with a glass bar on another output.
+    fn configure_capture(&mut self) {
+        let Some(main) = self.bars.first() else { return };
+        let extras = self.bars.iter().skip(1).any(Bar::live);
+        if (main.live() || extras || self.body == Body::Live) && !self.capture_started {
+            self.capture_started = true;
+            graphics::start(self.sink.clone());
         }
-        if body == Body::Live {
-            if !self.capture_started {
-                self.capture_started = true;
-                graphics::start(self.sink.clone());
-            }
-            let extras = self.bars.len() > 1 && extras_live;
-            graphics::configure(Some(self.bars[0].hwnd.0 as isize), self.bars[0].body == Body::Live, snapshot, extras);
-            for bar in &mut self.bars {
-                bar.capture_rect = None;
-                bar.sync_capture();
-            }
-        } else if self.capture_started {
-            graphics::configure(None, false, false, false);
-        }
+        if !self.capture_started { return }
+        graphics::set_paused(!main.visible());
+        graphics::configure(Some(main.hwnd.0 as isize), main.live(), self.snapshot(), extras);
+        // Rects sent before the extra workers were enabled need to be sent again.
         for bar in &mut self.bars {
-            if !bar.live() {
-                bar.upload_flat();
-            }
-            bar.redraw();
+            bar.capture_rect = None;
+            bar.sync_capture();
         }
     }
 
@@ -2751,9 +2733,6 @@ impl App {
         let same_docks = new.dock_all_monitors == old.dock_all_monitors && new.glass_all_monitors == old.glass_all_monitors;
         let swappable = |b: Body| matches!(b, Body::Live | Body::Solid);
         let rebuild = rebuild && (gpu_changed || !(same_docks && swappable(body) && swappable(self.body) && !self.bars.is_empty()));
-        if !rebuild && (body != self.body || new.capture_visible != old.capture_visible) {
-            self.swap_glass(body);
-        }
         if rebuild {
             // Live glass on / off, snapshot mode, the monitors with a dock: new windows and a new capture.
             if body != Body::Live && self.capture_started {
@@ -2785,18 +2764,16 @@ impl App {
             }
         } else {
             let apps = new.apps_max != old.apps_max || new.app_order != old.app_order || new.apps_scope != old.apps_scope;
-            let n_bars = self.bars.len();
+            let mut capture_changed = body != self.body || new.capture_visible != old.capture_visible;
+            self.body = body;
             for i in 0..self.bars.len() {
                 let own = self.settings_for(&self.bars[i].monitor);
                 let bar = &mut self.bars[i];
-                // A screen with its own look may need another body (a matte theme over live glass).
-                let shared = if i > 0 && self.body == Body::Live && (self.options.snapshot || new.capture_visible || !new.glass_all_monitors) { Body::Solid } else { self.body };
-                let was = bar.body;
-                bar.body = own_body(shared, &own);
-                // The main bar left (or came back to) live glass on its own: its capture follows.
-                if i == 0 && was != bar.body && self.body == Body::Live && self.capture_started {
-                    let extras = n_bars > 1 && !self.options.snapshot && !new.capture_visible && new.glass_all_monitors;
-                    graphics::configure(Some(bar.hwnd.0 as isize), bar.body == Body::Live, self.options.snapshot || new.capture_visible, extras);
+                let was_live = bar.live();
+                bar.body = monitor_body(i, &own, bar.capture_supported);
+                capture_changed |= was_live != bar.live();
+                if i > 0 && was_live && !bar.live() {
+                    dxgi_capture::clear_overlay(&bar.label);
                 }
                 bar.dock.apply_settings(own, lang);
                 if new.disabled_modules != old.disabled_modules || new.bars_per_screen != old.bars_per_screen {
@@ -2813,6 +2790,9 @@ impl App {
                 for key in load {
                     self.want_icon(i, key);
                 }
+            }
+            if capture_changed {
+                self.configure_capture();
             }
             // With a bar per screen, a screen's own edge may have moved: the watcher always hears it.
             if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.fullscreen_dwell_reveal) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.fullscreen_dwell_reveal) {
@@ -4333,6 +4313,32 @@ mod tests {
         assert!(insert_pins(pins, vec![pin("x")], &order, &apps, 0).is_none());
         let (_, order) = insert_pins(vec![], vec![pin("z")], &[], &apps, 1).unwrap();
         assert_eq!(order, ["c", "z"]);
+    }
+
+    #[test]
+    fn music_ambiance_follows_both_glass_bars_and_restores_each_tint() {
+        let palette = [[0.8, 0.1, 0.2], [0.1, 0.8, 0.4], [0.2, 0.1, 0.8]];
+        for capture_visible in [true, false] {
+            for (index, tint) in ["clear", "mint"].into_iter().enumerate() {
+                let mut s = Settings {
+                    theme: "liquid-glass".into(), glass_tint: tint.into(),
+                    glass_all_monitors: true, capture_visible, ..Default::default()
+                };
+                let body = monitor_body(index, &s, true);
+                assert_eq!(body, Body::Live);
+                let mut dock = Dock::new(s.clone(), Lang::En);
+                dock.ambient = Some(palette);
+                assert_eq!(glass_tint(&dock, body), Some(palette));
+                dock.ambient = None;
+                assert_eq!(glass_tint(&dock, body), ui::theme::tint_palette(tint));
+                assert_eq!(monitor_body(index, &s, false), Body::Solid);
+                s.glass_all_monitors = false;
+                assert_eq!(monitor_body(index, &s, true), if index == 0 { Body::Live } else { Body::Solid });
+                s.glass_all_monitors = true;
+                s.theme = "black".into();
+                assert_eq!(monitor_body(index, &s, true), Body::Pure);
+            }
+        }
     }
 
     #[test]

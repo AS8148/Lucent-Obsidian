@@ -34,7 +34,8 @@
 //! * « Verre liquide sur tous les écrans » (off by default): each extra dock (`dock-1`…, one per other
 //!   monitor) gets its own thread, D3D device and duplication of its own output (`extra_loop`), excluded
 //!   from capture like the main dock, served as `glass://capture?dock=<label>`. Same idle gating, at most 30 fps (15 in eco mode); it polls
-//!   every 250 ms instead of parking while its dock is hidden. Off: threads end, exclusions are dropped.
+//!   every 250 ms instead of parking while its dock is hidden. Snapshot mode takes a still on that
+//!   output and releases the duplication. Off: threads end, exclusions are dropped.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -300,7 +301,10 @@ pub fn set_extra_enabled(enabled: bool) {
         return;
     }
     // Off: each thread sees its slot gone and ends; the docks show in captures again.
-    let slots: Vec<Arc<ExtraSlot>> = EXTRAS.lock().drain().map(|(_, s)| s).collect();
+    let slots: Vec<_> = EXTRAS.lock()
+        .extract_if(|label, _| label.starts_with("dock"))
+        .map(|(_, slot)| slot)
+        .collect();
     for slot in slots {
         set_affinity(slot.hwnd, WDA_NONE);
     }
@@ -315,7 +319,7 @@ pub fn set_extra_rect(label: &str, hwnd: isize, rect: RECT) {
 }
 
 /// A floating card with live glass (the mini player): its own capture behind `rect`, whatever « tous les écrans » says.
-/// Like every live glass it needs a liquid-glass theme and « Visible dans les captures » off.
+/// With capture visibility enabled, use a still behind the card.
 pub fn set_overlay_rect(label: &str, hwnd: isize, rect: RECT) {
     if !live_supported() {
         return;
@@ -355,10 +359,9 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
     let hwnd = HWND(slot.hwnd as *mut core::ffi::c_void);
     let mut capture: Option<Capture> = None;
     let mut failures = 0u32;
-    // Floating cards (island, pinned widgets) keep glass in snapshot mode: one still per placement, then capturable
-    // (like Settings). Extra docks stay on their theme surface there.
     let overlay = !label.starts_with("dock");
-    let mut snapped = false;
+    let mut snapped: Option<RECT> = None;
+    let mut was_snapshot = false;
     loop {
         let current = EXTRAS.lock().get(&label).is_some_and(|s| Arc::ptr_eq(s, &slot));
         if !current || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
@@ -368,20 +371,35 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
             }
             return;
         }
-        // Nothing to draw: not liquid glass, snapshot mode, or the dock hidden (fullscreen on its screen).
         let snap = SNAPSHOT.load(Ordering::SeqCst);
-        if !snap || slot.force.load(Ordering::SeqCst) {
-            snapped = false;
-        }
-        if snap && overlay && snapped {
-            // Still taken: shows in captures, nothing duplicated until the card moves.
-            capture = None;
-            set_affinity(slot.hwnd, WDA_NONE);
-            std::thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-        let glass = ENABLED.load(Ordering::SeqCst) && (!snap || overlay);
+        let glass = if overlay { ENABLED.load(Ordering::SeqCst) } else { EXTRA_ENABLED.load(Ordering::SeqCst) };
         let active = glass && unsafe { IsWindowVisible(hwnd) }.as_bool();
+        if was_snapshot != snap || !active {
+            was_snapshot = snap;
+            snapped = None;
+            capture = None;
+            slot.force.store(true, Ordering::SeqCst);
+        }
+        if let Some(read) = snapped {
+            // A changing clock, track title or lyrics line can resize a dock without
+            // changing the screen pixels behind it. Reuse this monitor's own still.
+            if slot.force.load(Ordering::SeqCst) {
+                let rect = slot.rect.lock();
+                if !overlay && let Some(seq) = republish(&slot.frame, &read, &rect) {
+                    slot.force.store(false, Ordering::SeqCst);
+                    drop(rect);
+                    notify(&label, "glass:frame", seq);
+                } else {
+                    snapped = None;
+                }
+            }
+            if snapped.is_some() {
+                capture = None;
+                set_affinity(slot.hwnd, WDA_NONE);
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        }
         // Excluded only while its live glass is on screen (see the module notes on NVIDIA capture).
         if set_affinity(slot.hwnd, if active { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) && active {
             // DWM applies the exclusion on a later composition: a capture now would still contain the dock.
@@ -390,8 +408,6 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
             continue;
         }
         if !active {
-            capture = None;
-            slot.force.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
@@ -412,7 +428,8 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
             }
         }
         let Some(cap) = capture.as_mut() else { continue };
-        let Some((local, pill)) = cap.local_rect(&inflate(&rect, BLUR_MARGIN)).zip(cap.local_rect(&rect)) else {
+        let region = dock_region(&rect, &cap.desktop, snap && !overlay);
+        let Some((local, pill)) = cap.local_rect(&region).zip(cap.local_rect(&rect)) else {
             std::thread::sleep(Duration::from_millis(200));
             continue;
         };
@@ -428,7 +445,11 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
                     // `republish`). Otherwise a new duplication, whose first frame is the whole image.
                     match cap.dock_read.and_then(|read| republish(&slot.frame, &read, &pill)) {
                         Some(seq) => {
-                            slot.force.store(false, Ordering::SeqCst);
+                            let current = slot.rect.lock();
+                            if *current == rect {
+                                slot.force.store(false, Ordering::SeqCst);
+                            }
+                            drop(current);
                             notify(&label, "glass:frame", seq);
                         }
                         None => capture = None,
@@ -451,8 +472,15 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
                     cap.dock_read = Some(local);
                     cap.read_at = Instant::now();
                     if force {
-                        slot.force.store(false, Ordering::SeqCst);
-                        snapped = snap && overlay;
+                        // A new placement may have arrived while acquiring this frame.
+                        let current = slot.rect.lock();
+                        if *current == rect {
+                            slot.force.store(false, Ordering::SeqCst);
+                        }
+                        if snap {
+                            let d = cap.desktop;
+                            snapped = Some(RECT { left: local.left + d.left, top: local.top + d.top, right: local.right + d.left, bottom: local.bottom + d.top });
+                        }
                     }
                     if let Some(seq) = seq {
                         notify(&label, "glass:frame", seq);
@@ -519,6 +547,20 @@ fn inflate(rect: &RECT, by: i32) -> RECT {
 /// Bounding box of two rects.
 fn union(a: &RECT, b: &RECT) -> RECT {
     RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+}
+
+/// A still covers the dock's long axis so that changes along the bar can reuse it.
+/// Keep absolute screen coordinates, including monitors left of or above the primary.
+fn dock_region(rect: &RECT, desktop: &RECT, snapshot: bool) -> RECT {
+    let mut region = inflate(rect, BLUR_MARGIN);
+    if snapshot {
+        if rect.right - rect.left >= rect.bottom - rect.top {
+            (region.left, region.right) = (desktop.left, desktop.right);
+        } else {
+            (region.top, region.bottom) = (desktop.top, desktop.bottom);
+        }
+    }
+    region
 }
 
 /// A forced refresh on a static desktop (the pill resized or moved a few px, nothing presented since): when the new
@@ -786,7 +828,8 @@ impl Capture {
             let mut frame = target.lock();
             let src = mapped.pData as *const u8;
             let row = |y: usize| std::slice::from_raw_parts(src.add(y * mapped.RowPitch as usize), row_bytes);
-            let same_size = frame.seq != 0 && frame.inner == inner && frame.width == w && frame.height == h && frame.bgra.len() == row_bytes * h as usize;
+            let origin = [self.desktop.left + local.left, self.desktop.top + local.top];
+            let same_size = frame.seq != 0 && frame.origin == origin && frame.inner == inner && frame.width == w && frame.height == h && frame.bgra.len() == row_bytes * h as usize;
             if same_size && frame.bgra.chunks_exact(row_bytes).enumerate().all(|(y, old)| old == row(y)) {
                 self.context.Unmap(&staging, 0);
                 return Ok(None);
@@ -800,7 +843,7 @@ impl Capture {
             frame.width = w;
             frame.height = h;
             frame.inner = inner;
-            frame.origin = [self.desktop.left + local.left, self.desktop.top + local.top];
+            frame.origin = origin;
             frame.seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(Some(frame.seq))
         }
@@ -952,13 +995,10 @@ pub fn start(sink: Sink) {
                 }
                 let Some(cap) = capture.as_mut() else { continue };
                 // Dock: a margin around the pill; `inner` tells the shader where the pill is.
-                // Snapshot mode reads the whole screen width once: later pill sizes re-point that still (`set_rect`).
+                // Snapshot mode reads a band once: later pill sizes re-point that still (`set_rect`).
                 let snap = SNAPSHOT.load(Ordering::SeqCst);
                 let dock_region = dock.and_then(|rect| {
-                    let mut wide = inflate(&rect, BLUR_MARGIN);
-                    if snap {
-                        (wide.left, wide.right) = (cap.desktop.left, cap.desktop.right);
-                    }
+                    let wide = dock_region(&rect, &cap.desktop, snap);
                     Some((cap.local_rect(&wide)?, cap.local_rect(&rect)?))
                 });
                 // Settings: exactly its own rect (clamped to this output).
@@ -1143,6 +1183,98 @@ mod tests {
         frame.lock().seq = 0;
         assert!(republish(&frame, &read, &pill).is_none());
         assert_eq!(union(&read, &RECT { left: 50, top: 950, right: 1200, bottom: 1100 }), RECT { left: 50, top: 900, right: 1300, bottom: 1100 });
+    }
+
+    #[test]
+    fn snapshot_bands_follow_their_own_output_and_axis() {
+        let desktop = RECT { left: -1920, top: -240, right: 0, bottom: 840 };
+        let pill = RECT { left: -1100, top: 700, right: -820, bottom: 750 };
+        let band = dock_region(&pill, &desktop, true);
+        assert_eq!((band.left, band.right), (-1920, 0));
+        assert_eq!((band.top, band.bottom), (700 - BLUR_MARGIN, 750 + BLUR_MARGIN));
+        assert_eq!(dock_region(&pill, &desktop, false), inflate(&pill, BLUR_MARGIN));
+        let side = RECT { left: -1900, top: 10, right: -1850, bottom: 600 };
+        let vertical = dock_region(&side, &desktop, true);
+        assert_eq!((vertical.top, vertical.bottom), (-240, 840));
+        assert_eq!((vertical.left, vertical.right), (-1900 - BLUR_MARGIN, -1850 + BLUR_MARGIN));
+    }
+
+    #[test]
+    #[ignore = "requires a Windows desktop with two DXGI outputs, run in its own process"]
+    fn two_monitors_keep_independent_glass_snapshots() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+        // Test windows are offscreen. Inspect frame geometry only, never save desktop pixels.
+        let mut screens = Vec::new();
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().unwrap();
+            let mut a = 0;
+            while let Ok(adapter) = factory.EnumAdapters1(a) {
+                let mut o = 0;
+                while let Ok(output) = adapter.EnumOutputs(o) {
+                    let desc = output.GetDesc().unwrap();
+                    if desc.AttachedToDesktop.as_bool() {
+                        screens.push(desc.DesktopCoordinates);
+                    }
+                    o += 1;
+                }
+                a += 1;
+            }
+        }
+        screens.sort_by_key(|r| (r.left != 0 || r.top != 0, r.left));
+        assert!(screens.len() >= 2, "{screens:?}");
+        let windows = [0, 1].map(|_| unsafe {
+            CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!("Static"), w!(""),
+                WS_POPUP | WS_VISIBLE, -32000, -32000, 32, 32, None, None, None, None).unwrap()
+        });
+        let pill = |r: RECT| RECT { left: r.left + 100, right: r.left + 480, top: r.bottom - 100, bottom: r.bottom - 50 };
+        start(Arc::new(crate::events::NullSink));
+        set_snapshot(true);
+        set_enabled(Some(windows[0].0 as isize), true);
+        set_paused(false);
+        set_rect(pill(screens[0]));
+        set_extra_enabled(true);
+        set_extra_rect("dock-1", windows[1].0 as isize, pill(screens[1]));
+        let wait = |ready: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !ready() {
+                assert!(start.elapsed() < Duration::from_secs(8), "DXGI timeout on {screens:?}, {}", status());
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let info = |f: &FrameBuffer| (f.origin, f.width, f.inner, f.seq);
+        wait(&|| with_latest(info).is_some() && with_extra("dock-1", info).is_some());
+        let frames = [with_latest(info).unwrap(), with_extra("dock-1", info).unwrap()];
+        for (i, (origin, width, inner, _)) in frames.iter().enumerate() {
+            eprintln!("dock {i} on {:?}: origin {origin:?}, width {width}, inner {inner:?}", screens[i]);
+            assert_eq!(origin[0], screens[i].left);
+            assert_eq!(*width as i32, screens[i].right - screens[i].left);
+            assert_eq!(inner[0], 100);
+        }
+        let mut wide = pill(screens[1]);
+        wide.right += 100;
+        set_extra_rect("dock-1", windows[1].0 as isize, wide);
+        wait(&|| with_extra("dock-1", info).is_some_and(|f| f.2[2] == 480));
+        assert_eq!(with_latest(info).unwrap(), frames[0]);
+        wait(&|| windows.iter().all(|hwnd| unsafe {
+            let mut value = 0;
+            GetWindowDisplayAffinity(*hwnd, &mut value).is_ok() && value == WDA_NONE.0
+        }));
+        // Turning off glass on the primary must leave the other screen independent.
+        set_enabled(Some(windows[0].0 as isize), false);
+        set_snapshot(false);
+        wait(&|| with_extra("dock-1", info).is_some_and(|f| f.1 < frames[1].1));
+        set_snapshot(true);
+        wait(&|| with_extra("dock-1", info).is_some_and(|f| f.1 == frames[1].1));
+        set_extra_enabled(false);
+        set_enabled(None, false);
+        for hwnd in windows { unsafe { DestroyWindow(hwnd).unwrap() } }
     }
 
     #[test]
