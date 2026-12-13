@@ -1160,8 +1160,10 @@ impl Dock {
     /// The Start menu's Â« Pinned Â» grid: Lucent's own Start pins once the user chose any (`kv.start_pins`), else the
     /// dock pins in dock order (as before the choice existed).
     fn publish_start_pins(&mut self) {
+        // Whatever the list holds, an app that is not installed any more is not a tile.
+        let alive = |p: &serde_json::Value| p.get("path").and_then(|v| v.as_str()).is_some_and(lucent_core::win32::apps_enum::target_alive);
         let pins: Vec<serde_json::Value> = match &self.start_list {
-            Some(list) => list.clone(),
+            Some(list) => list.iter().filter(|p| alive(p)).cloned().collect(),
             None => self.apps.iter().filter_map(|a| a.pinned_path.as_ref().map(|p| serde_json::json!({ "name": a.name, "path": p, "iconKey": a.icon_key }))).collect(),
         };
         self.start_pins = pins.iter().filter_map(|p| p.get("path").and_then(|v| v.as_str()).map(str::to_string)).collect();

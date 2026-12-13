@@ -175,6 +175,35 @@ pub fn pins() -> Vec<Pin> {
     PINS.lock().get_or_insert(seed).clone()
 }
 
+/// Is a pin's target still there? Uninstalling an app takes its shortcut with it, and Windows drops such a pin too;
+/// a packaged app is asked through its AUMID, which ends up in no folder once the package is gone.
+pub fn target_alive(target: &str) -> bool {
+    let Some(aumid) = target.strip_prefix(APPS_FOLDER_PREFIX) else {
+        return Path::new(target).exists();
+    };
+    // Asked once per half minute: the bar lists its pins a few times a second.
+    static SEEN: Lazy<Mutex<std::collections::HashMap<String, (bool, Instant)>>> = Lazy::new(Default::default);
+    let now = Instant::now();
+    if let Some((alive, at)) = SEEN.lock().get(aumid).copied() {
+        if now.duration_since(at) < Duration::from_secs(30) {
+            return alive;
+        }
+    }
+    let name = format!("{APPS_FOLDER_PREFIX}{aumid}");
+    let alive = with_com(move || unsafe {
+        let wname = wide(&name);
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let found = SHParseDisplayName(PCWSTR(wname.as_ptr()), None, &mut pidl, 0, None).is_ok();
+        if !pidl.is_null() {
+            ILFree(Some(pidl as *const ITEMIDLIST));
+        }
+        found
+    })
+    .unwrap_or(false);
+    SEEN.lock().insert(aumid.to_string(), (alive, now));
+    alive
+}
+
 /// Executable behind a launch target, for matching its windows.
 pub fn target_exe(target: &str) -> Option<String> {
     let target = target.to_string();
@@ -601,6 +630,19 @@ fn stable_order<T>(order: &mut Vec<String>, groups: &mut [(String, T)]) {
 }
 
 #[cfg(test)]
+mod alive_tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_to_a_missing_app_is_not_alive() {
+        assert!(!target_alive("C:\\definitely-not-installed\\app.lnk"));
+        assert!(target_alive("C:\\Windows\\notepad.exe"));
+        // A package that is not on the machine answers with nothing to bind.
+        assert!(!target_alive("shell:AppsFolder\\NoSuchPackage_0000000000000!App"));
+    }
+}
+
+#[cfg(test)]
 mod order_tests {
     use super::stable_order;
 
@@ -644,6 +686,10 @@ pub fn list_apps() -> Vec<AppEntry> {
     let mut out = Vec::new();
 
     for pin in pins() {
+        // The pin of an app that is no longer installed goes, as it does from the Windows taskbar.
+        if !target_alive(&pin.target) {
+            continue;
+        }
         let pin_aumid = pin.target.strip_prefix(APPS_FOLDER_PREFIX);
         let mut windows = Vec::new();
         for (i, w) in raw.iter().enumerate() {
