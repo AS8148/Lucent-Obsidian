@@ -160,6 +160,24 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: windows::Wi
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
+/// A bar is not closed by Alt+F4 (like the shell's own taskbar): only that keyboard path (WM_SYSCOMMAND / SC_CLOSE) is
+/// swallowed, so a plain WM_CLOSE (graceful `taskkill`, the installer) still quits. Panels keep closing on Alt+F4.
+pub fn ignore_alt_f4(hwnd: HWND) {
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(no_alt_f4_proc), NO_ALT_F4_SUBCLASS, 0);
+    }
+}
+
+const NO_ALT_F4_SUBCLASS: usize = 0x4C46_3446;
+
+unsafe extern "system" fn no_alt_f4_proc(hwnd: HWND, msg: u32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM, _id: usize, _data: usize) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{SC_CLOSE, WM_SYSCOMMAND};
+    if msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_CLOSE as usize {
+        return Default::default();
+    }
+    unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
 /// Move + size in physical px, then move again: on a monitor with another scale the first move triggers
 /// WM_DPICHANGED, whose suggested rect would otherwise win (same as `window_manager::place`).
 pub fn place(hwnd: HWND, r: RECT) {
