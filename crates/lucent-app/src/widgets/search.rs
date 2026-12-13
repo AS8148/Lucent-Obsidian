@@ -108,6 +108,63 @@ pub(super) fn said(item: &Item, q: &str) -> bool {
     }
 }
 
+use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+
+const HISTORY_NOTE: &str = "search:history";
+const MAX_HISTORY: usize = 200;
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct History {
+    #[serde(default)]
+    by_query: HashMap<String, String>,
+    #[serde(default)]
+    counts: HashMap<String, u32>,
+}
+
+impl History {
+    fn parse(raw: &str) -> Self {
+        serde_json::from_str(raw).unwrap_or_default()
+    }
+
+    fn record(&mut self, query: &str, key: &str) {
+        let q = fold(query.trim());
+        if !q.is_empty() {
+            if self.by_query.len() >= MAX_HISTORY && !self.by_query.contains_key(&q) {
+                if let Some(old) = self.by_query.keys().next().cloned() {
+                    self.by_query.remove(&old);
+                }
+            }
+            self.by_query.insert(q, key.to_string());
+        }
+        if self.counts.len() >= MAX_HISTORY && !self.counts.contains_key(key) {
+            if let Some(min_k) = self.counts.iter().min_by_key(|(_, c)| **c).map(|(k, _)| k.clone()) {
+                self.counts.remove(&min_k);
+            }
+        }
+        *self.counts.entry(key.to_string()).or_insert(0) += 1;
+    }
+
+    fn boost(&self, q_folded: &str, key: &str) -> i32 {
+        let mut score = 0i32;
+        if !q_folded.is_empty() {
+            if self.by_query.get(q_folded).map(String::as_str) == Some(key) {
+                score += 10_000;
+            } else if q_folded.len() >= 2
+                && self.by_query.iter().any(|(saved_q, saved_k)| {
+                    saved_k == key && saved_q.len() >= 2 && (saved_q.starts_with(q_folded) || q_folded.starts_with(saved_q.as_str()))
+                })
+            {
+                score += 2_000;
+            }
+        }
+        if let Some(&c) = self.counts.get(key) {
+            score += (c.min(100) as i32) * 50;
+        }
+        score
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Search {
     pub(super) query: String,
@@ -118,6 +175,9 @@ pub(super) struct Search {
     /// The tile is the magnifying glass only: the flyout carries the input.
     compact: bool,
     rates_asked: bool,
+    history_asked: bool,
+    history_raw: Option<String>,
+    history: History,
 }
 
 impl Search {
@@ -143,11 +203,38 @@ impl Search {
         let says: Vec<Say> = say::rows(q, fr).into_iter().filter(|s| !answers.iter().any(|a| matches!(a, Answer::Tweak { tweak, .. } if s.act == Act::Tweak(tweak.clone())))).collect();
         let said = |c: Cmd| says.iter().any(|s| s.act == c.act());
         let actions: Vec<Item> = ACTIONS.iter().enumerate().filter(|(_, a)| matches_word(q, a.3) && !said(a.0)).map(|(i, _)| Item::Action(i)).collect();
-        let mut out: Vec<Item> = says.into_iter().map(Item::Say).chain(answers.into_iter().map(Item::Answer)).collect();
-        out.extend(hits
+        let mut out: Vec<Item> = says.into_iter().map(Item::Say).collect();
+        let mut pages: Vec<Item> = Vec::new();
+        for a in answers {
+            if matches!(a, Answer::Page { .. }) {
+                pages.push(Item::Answer(a));
+            } else {
+                out.push(Item::Answer(a));
+            }
+        }
+        // Installed apps rank ahead of generic Windows settings pages, and user-trained picks float to the top.
+        let history = cx
+            .data
+            .get(&format!("note:{HISTORY_NOTE}"))
+            .as_str()
+            .filter(|raw| self.history_raw.as_deref() != Some(*raw))
+            .map(History::parse);
+        let hist = history.as_ref().unwrap_or(&self.history);
+        let q_folded = fold(q);
+        let mut ranked: Vec<(i32, Item)> = hits
             .iter()
-            .map(|h| Item::App { name: text(h, "name").into(), path: text(h, "path").into(), folder: h.get("folder").and_then(Value::as_str).map(str::to_string) })
-            );
+            .map(|h| {
+                let item = Item::App { name: text(h, "name").into(), path: text(h, "path").into(), folder: h.get("folder").and_then(Value::as_str).map(str::to_string) };
+                let score = 500 + hist.boost(&q_folded, &Self::key_of(&item));
+                (score, item)
+            })
+            .chain(pages.into_iter().map(|item| {
+                let score = hist.boost(&q_folded, &Self::key_of(&item));
+                (score, item)
+            }))
+            .collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0));
+        out.extend(ranked.into_iter().map(|(_, item)| item));
         let files: &[Value] = if fresh { list(r, "files") } else { &[] };
         out.extend(files.iter().map(|h| Item::File { name: text(h, "name").into(), path: text(h, "path").into(), is_dir: flag(h, "isDir") }));
         // Widgets work right inside search: « weather » offers to put the weather on the dock.
@@ -177,6 +264,12 @@ impl Search {
 
     /// Run a row. False: it waits for a second Enter (Restart, Shut down).
     pub(super) fn run(&mut self, ui: &mut Ui, item: &Item) -> bool {
+        if let Some(raw) = ui.cx.data.get(&format!("note:{HISTORY_NOTE}")).as_str() {
+            if self.history_raw.as_deref() != Some(raw) {
+                self.history_raw = Some(raw.to_string());
+                self.history = History::parse(raw);
+            }
+        }
         match item {
             Item::Path { path, .. } => ui.act(Act::OpenPath(path.clone())),
             Item::App { path, .. } => ui.act(Act::Launch(path.clone())),
@@ -207,6 +300,14 @@ impl Search {
             Item::File { path, .. } => ui.act(Act::Open(path.clone())),
             Item::Url(u) => ui.act(Act::Open(if u.starts_with("http://") || u.starts_with("https://") { u.clone() } else { format!("https://{u}") })),
             Item::Web(q) => ui.act(Act::Open(format!("https://www.bing.com/search?q={}", encode(q)))),
+        }
+        if matches!(item, Item::App { .. } | Item::Answer(Answer::Page { .. }) | Item::Path { .. } | Item::File { .. }) {
+            let key = Self::key_of(item);
+            self.history.record(&self.query, &key);
+            if let Ok(json) = serde_json::to_string(&self.history) {
+                self.history_raw = Some(json.clone());
+                ui.act(Act::NoteSave(HISTORY_NOTE.into(), json));
+            }
         }
         true
     }
@@ -361,9 +462,13 @@ impl DockWidget for Search {
         Some(380.0)
     }
 
-    fn opened(&mut self, _acts: &mut Vec<Act>) {
+    fn opened(&mut self, acts: &mut Vec<Act>) {
         self.selected = 0;
         self.armed = None;
+        if !self.history_asked {
+            self.history_asked = true;
+            acts.push(Act::LoadNote(HISTORY_NOTE.into()));
+        }
     }
 
     fn flyout(&mut self, ui: &mut Ui, r: [f32; 4]) -> f32 {
