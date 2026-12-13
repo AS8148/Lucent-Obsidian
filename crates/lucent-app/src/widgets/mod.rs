@@ -39,7 +39,7 @@ mod search;
 mod social;
 mod start;
 pub mod system;
-mod tray;
+pub(crate) mod tray;
 mod utility;
 mod weather;
 mod workspace;
@@ -515,6 +515,11 @@ impl Widgets {
         self.flyout.as_ref().filter(|f| !f.closing).map(|f| f.index)
     }
 
+    /// Widget id of the currently open (not closing) flyout, if any.
+    pub fn open_widget_id(&self) -> Option<&str> {
+        self.open_index().map(|i| self.items[i].widget.as_str())
+    }
+
     pub fn takes_right_click(&self, i: usize, p: (f32, f32)) -> bool {
         self.inst.get(i).is_some_and(|w| w.takes_right_click(p))
     }
@@ -555,6 +560,20 @@ impl Widgets {
         if let Some(i) = self.items.iter().position(|it| it.widget == widget) {
             self.toggle(i, true, &mut Vec::new());
         }
+    }
+
+    /// Ensure the first instance of `widget` has its flyout open without closing it when already open.
+    /// Returns `(found, opened_now, acts)`.
+    pub fn ensure_widget_open(&mut self, widget: &str) -> (bool, bool, Vec<Act>) {
+        let Some(i) = self.items.iter().position(|it| it.widget == widget) else {
+            return (false, false, Vec::new());
+        };
+        let mut acts = Vec::new();
+        let opened_now = self.open_index() != Some(i);
+        if opened_now {
+            self.toggle(i, true, &mut acts);
+        }
+        (true, opened_now, acts)
     }
 
     /// Tile widths for this frame (CSS px).
@@ -855,5 +874,21 @@ mod tests {
         assert_eq!(place_flyout([4.0, 300.0, 36.0, 38.0], 320.0, 100.0, 1920.0, false)[0], EDGE);
         // Wider than the window: pinned to the start edge.
         assert_eq!(place_flyout([4.0, 300.0, 36.0, 38.0], 400.0, 100.0, 300.0, false)[0], EDGE);
+    }
+
+    #[test]
+    fn ensure_widget_open_is_idempotent() {
+        let mut w = Widgets::new(vec![Item { instance: "t1".into(), widget: "hidden-tray".into(), span: Span::Auto }]);
+        assert_eq!(w.open_widget_id(), None);
+        assert_eq!(w.ensure_widget_open("missing").0, false);
+
+        let (found, opened_now, _) = w.ensure_widget_open("hidden-tray");
+        assert!(found && opened_now);
+        assert_eq!(w.open_widget_id(), Some("hidden-tray"));
+
+        // Second call keeps the flyout open instead of toggling it closed.
+        let (found, opened_now, _) = w.ensure_widget_open("hidden-tray");
+        assert!(found && !opened_now);
+        assert_eq!(w.open_widget_id(), Some("hidden-tray"));
     }
 }

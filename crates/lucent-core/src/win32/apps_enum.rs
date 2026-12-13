@@ -851,9 +851,10 @@ fn icon_size(icon: HICON) -> i32 {
     }
 }
 
-/// Render an HICON into straight-alpha RGBA and encode as PNG.
+/// Render an HICON into straight-alpha RGBA and encode as PNG, preserving native small icon dimensions (e.g. 16x16
+/// notification-area icons) instead of letting GDI `DrawIconEx` upscale them.
 pub fn hicon_to_png(icon: HICON) -> Option<Vec<u8>> {
-    let size = icon_size(icon).min(64).max(32);
+    let size = icon_size(icon).clamp(16, 64);
     unsafe {
         let color = DibCanvas::new(size)?;
         DrawIconEx(color.dc, 0, 0, icon, size, size, 0, None, DI_NORMAL).ok()?;

@@ -190,6 +190,9 @@ pub const MIN_BAR_HEIGHT: f64 = 30.0;
 pub const MAX_BAR_HEIGHT: f64 = 96.0;
 /// Room the top rim may add to the bar without growing its content (CSS px).
 pub const MAX_BAR_EXTRA: f64 = 48.0;
+/// Hidden Icons panel icon size range (logical px) for the continuous slider.
+pub const MIN_TRAY_ICON_SIZE: f64 = 14.0;
+pub const MAX_TRAY_ICON_SIZE: f64 = 36.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -306,6 +309,8 @@ pub struct Settings {
     pub admin_keys: bool,
     /// Hidden icons kept on the bar: exe names without `.exe`, lower case.
     pub tray_pinned: Vec<String>,
+    /// Hidden icons panel size: "small" (16 px) | "medium" (default) | "large" (28 px) | "<14..=36>".
+    pub tray_icon_size: String,
     /// Alt+Space opens Lucent search (off by default: it is Windows' window menu and PowerToys Run's shortcut).
     pub search_hotkey: bool,
     /// "float": windows go under the dock (full-height work area); "reserve": the dock's band is taken off the
@@ -423,6 +428,7 @@ impl Default for Settings {
             alt_tab_hover: true,
             admin_keys: false,
             tray_pinned: Vec::new(),
+            tray_icon_size: "medium".into(),
             win_key_menu: true, // on by default (also for WinGlass users, whose settings never had the key)
             search_hotkey: false,
             window_overlap: "float".into(),
@@ -561,6 +567,20 @@ impl Settings {
         }
         if !matches!(settings.gpu_preference.as_str(), "integrated" | "discrete") {
             settings.gpu_preference = "auto".into();
+        }
+        let valid_tray = matches!(settings.tray_icon_size.as_str(), "small" | "medium" | "large")
+            || settings
+                .tray_icon_size
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .is_some_and(|v| {
+                    let n = v.round().clamp(MIN_TRAY_ICON_SIZE, MAX_TRAY_ICON_SIZE) as u32;
+                    settings.tray_icon_size = n.to_string();
+                    true
+                });
+        if !valid_tray {
+            settings.tray_icon_size = "medium".into();
         }
         if !matches!(settings.auto_hide_style.as_str(), "fade" | "scale") {
             settings.auto_hide_style = "slide".into();
@@ -883,5 +903,19 @@ mod tests {
         assert_eq!(Settings::parse(r#"{"schema":11,"gpuPreference":"integrated"}"#).0.gpu_preference, "integrated");
         assert_eq!(Settings::parse(r#"{"schema":11,"gpuPreference":"discrete"}"#).0.gpu_preference, "discrete");
         assert_eq!(Settings::parse(r#"{"schema":11,"gpuPreference":"bogus"}"#).0.gpu_preference, "auto");
+    }
+
+    #[test]
+    fn tray_icon_size_validates_against_small_medium_large() {
+        assert_eq!(Settings::default().tray_icon_size, "medium");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"small"}"#).0.tray_icon_size, "small");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"medium"}"#).0.tray_icon_size, "medium");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"large"}"#).0.tray_icon_size, "large");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"20"}"#).0.tray_icon_size, "20");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"24.6"}"#).0.tray_icon_size, "25");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"99"}"#).0.tray_icon_size, "36");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"4"}"#).0.tray_icon_size, "14");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"NaN"}"#).0.tray_icon_size, "medium");
+        assert_eq!(Settings::parse(r#"{"schema":11,"trayIconSize":"huge"}"#).0.tray_icon_size, "medium");
     }
 }

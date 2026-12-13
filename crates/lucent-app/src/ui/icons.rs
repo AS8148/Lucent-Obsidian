@@ -81,6 +81,13 @@ pub fn lucide_mips(name: &str) -> Option<Vec<Vec<u8>>> {
         .collect()
 }
 
+fn fit_square(img: &RgbaImage, n: u32, filter: FilterType) -> RgbaImage {
+    let fitted = fit(img, n, n, filter);
+    let mut level = RgbaImage::new(n, n);
+    image::imageops::overlay(&mut level, &fitted, ((n - fitted.width()) / 2) as i64, ((n - fitted.height()) / 2) as i64);
+    level
+}
+
 pub fn icon_mips(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut img = image::load_from_memory(bytes).ok()?.to_rgba8();
     if img.width() == 0 || img.height() == 0 {
@@ -88,14 +95,26 @@ pub fn icon_mips(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     }
     // Premultiplied before filtering: transparent pixels never bleed their colour into the edge.
     premultiply(&mut img);
-    let fitted = fit(&img, ICON_SIZE, ICON_SIZE, FilterType::Lanczos3);
-    let mut level = RgbaImage::new(ICON_SIZE, ICON_SIZE);
-    image::imageops::overlay(&mut level, &fitted, ((ICON_SIZE - fitted.width()) / 2) as i64, ((ICON_SIZE - fitted.height()) / 2) as i64);
+    let src_edge = img.width().max(img.height());
     let mut mips = Vec::with_capacity(ICON_MIPS as usize);
-    for _ in 0..ICON_MIPS {
-        let next = half(&level);
-        mips.push(level.into_raw());
-        level = next;
+    let mut down: Option<RgbaImage> = None;
+    for k in 0..ICON_MIPS {
+        let n = (ICON_SIZE >> k).max(1);
+        let level = if n > src_edge {
+            // Upscaling a small source (e.g. a 16x16 or 24x24 tray icon): avoid Lanczos3 ringing.
+            fit_square(&img, n, FilterType::Triangle)
+        } else if let Some(prev) = down.take() {
+            // Once at or below source resolution, keep the standard 2x2 box mip chain.
+            half(&prev)
+        } else {
+            // First mip at or below source resolution: exact 1:1 copy when matching (e.g. 16x16 -> mip 16,
+            // 32x32 -> mip 32), or a single Lanczos3 downscale from a larger source.
+            fit_square(&img, n, FilterType::Lanczos3)
+        };
+        mips.push(level.as_raw().clone());
+        if n <= src_edge {
+            down = Some(level);
+        }
     }
     Some(mips)
 }
@@ -363,6 +382,23 @@ mod tests {
         // The 1 px level averages the whole square: half of it is covered.
         assert_eq!(mips[6], [64, 0, 0, 64]);
         assert!(icon_mips(b"not an image").is_none());
+    }
+
+    #[test]
+    fn small_16px_icons_keep_exact_pixels_in_their_native_mip_without_ringing() {
+        // 16x16 checkerboard of sharp opaque pixels (like a 16x16 tray icon with digits): mip 2 (16x16) must hold the
+        // exact 1:1 pixels rather than an upscaled-then-box-filtered blur.
+        let mut img = RgbaImage::new(16, 16);
+        for y in 0..16 {
+            for x in 0..16 {
+                let c = if (x + y) % 2 == 0 { [0, 220, 80, 255] } else { [20, 20, 20, 255] };
+                img.put_pixel(x, y, image::Rgba(c));
+            }
+        }
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        let mips = icon_mips(&bytes).expect("decoded");
+        assert_eq!(mips[2], img.into_raw(), "mip 16 keeps exact 1:1 pixels of a 16x16 tray icon");
     }
 
     #[test]
