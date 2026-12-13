@@ -612,8 +612,8 @@ impl Bar {
         // A flyout may grow the window up to the top of its area.
         let base_h = (base.bottom - base.top) as f32 / self.scale as f32;
         self.dock.max_room = (base_h - (self.dock.window_height() - self.dock.room)).max(0.0);
-        let r = overlay::bar_rect(base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
-        self.dock.placed = self.dock.settings.edge_offset() as f32;
+        let r = self.dock.placement(base, self.scale);
+        self.dock.set_placement(base, r, self.scale);
         self.window_rect = r;
         self.shared.set_window(r);
         overlay::place(self.hwnd, r);
@@ -877,7 +877,7 @@ impl Bar {
             overlay::set_focusable(self.hwnd, frame.focus);
         }
         // An open flyout taller than the room above the capsule grows the window; it shrinks back once it closed.
-        let r = overlay::bar_rect(self.base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
+        let r = self.dock.placement(self.base, self.scale);
         if r != self.window_rect {
             let base = self.base;
             self.layout(base);
@@ -1447,7 +1447,9 @@ impl App {
         let mut dock = Dock::new(self.settings_for(&monitor), self.lang);
         dock.media = self.media.clone();
         dock.set_start_list(self.start_list.clone());
-        let r = overlay::bar_rect(base, monitor.scale_factor(), dock.window_height() as f64, PAD as f64, dock.settings.edge_offset(), &dock.settings.position);
+        dock.set_primary(index == 0);
+        let r = dock.placement(base, monitor.scale_factor());
+        dock.set_placement(base, r, monitor.scale_factor());
         let label = if index == 0 { MAIN.to_string() } else { format!("{MAIN}-{index}") };
         let attrs = Window::default_attributes()
             .with_title("Lucent Obsidian")
@@ -1779,6 +1781,7 @@ impl App {
         let bands = if s.reserves_space() {
             self.bars
                 .iter()
+                .filter(|bar| !bar.dock.free_position())
                 .map(|b| {
                     let m = b.monitor_rect;
                     let o = &b.dock.settings;

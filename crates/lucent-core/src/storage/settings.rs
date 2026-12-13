@@ -191,12 +191,20 @@ pub const MAX_BAR_HEIGHT: f64 = 96.0;
 /// Room the top rim may add to the bar without growing its content (CSS px).
 pub const MAX_BAR_EXTRA: f64 = 48.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DockAnchor {
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub theme: String,
     pub size: String,
     pub position: String,
+    pub dock_snap: bool,
+    pub floating_dock_anchor: Option<DockAnchor>,
     pub monitor: Option<String>,
     /// The screen was picked in Settings › Dock: the dock stays there instead of following the cursor to another
     /// screen's edge (auto-hide then reacts on that screen only). Off: it follows, as before.
@@ -369,6 +377,8 @@ impl Default for Settings {
             theme: "beige".into(), // the Lucent icon colour; a new install starts in Lucent, not the WinGlass glass
             size: "medium".into(),
             position: "bottom".into(),
+            dock_snap: true,
+            floating_dock_anchor: None,
             monitor: None,
             monitor_pinned: false,
             taskbar_mode: "completely_hidden".into(),
@@ -552,6 +562,7 @@ impl Settings {
         settings.glass_refraction = if settings.glass_refraction.is_finite() { settings.glass_refraction.clamp(0.5, 2.0) } else { 1.0 };
         settings.minimized_opacity = if settings.minimized_opacity.is_finite() { settings.minimized_opacity.clamp(0.2, 1.0) } else { DEFAULT_MINIMIZED_OPACITY };
         settings.cap_custom_css();
+        settings.floating_dock_anchor = settings.floating_dock_anchor.filter(|p| p.x.is_finite() && p.y.is_finite()).map(|p| DockAnchor { x: p.x.clamp(0.0, 1.0), y: p.y.clamp(0.0, 1.0) });
         settings.dock_offset = if settings.dock_offset.is_finite() { settings.dock_offset.clamp(0.0, MAX_DRAG_OFFSET) } else { DEFAULT_DOCK_OFFSET };
         if !matches!(settings.time_format.as_str(), "12h" | "24h") {
             settings.time_format = "auto".into();

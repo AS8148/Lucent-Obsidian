@@ -9,9 +9,10 @@
 use std::collections::HashMap;
 
 use lucent_core::i18n::{self, Dock as Str, Lang};
-use lucent_core::storage::settings::Settings;
+use lucent_core::storage::settings::{DockAnchor, Settings};
 use lucent_core::win32::apps_enum::AppEntry;
 use lucent_render::{Hover, Quad, Text, TextDraw, TextStyle};
+use windows::Win32::Foundation::RECT;
 
 use crate::hover::Droplet;
 use crate::ui::icons::{Layers, Media};
@@ -167,6 +168,25 @@ struct Grab {
     /// `Dock::placed` then.
     win: f32,
     moved: bool,
+    free: Option<FreeGrab>,
+}
+
+struct FreeGrab {
+    left: f32,
+    top: f32,
+    press_x: f32,
+    press_y: f32,
+    width: f32,
+    height: f32,
+}
+
+fn anchor_fraction(start: f32, delta: f32, span: f32, size: f32) -> f64 {
+    let travel = (span - size).max(0.0);
+    if travel > 0.0 { f64::from(((start + delta) / travel).clamp(0.0, 1.0)) } else { 0.5 }
+}
+
+fn anchored_position(span: f32, size: f32, anchor: f64) -> f32 {
+    (span - size).max(0.0) * anchor.clamp(0.0, 1.0) as f32
 }
 
 /// The Start button's trailing edge dragged: its width in tiles follows.
@@ -416,6 +436,9 @@ pub struct Dock {
     start_list: Option<Vec<serde_json::Value>>,
     /// The window's distance from its edge as main.rs last placed it (CSS px, toward the screen centre).
     pub placed: f32,
+    primary: bool,
+    work_height: f32,
+    window_y: f32,
     /// A second command an action asked for (Â« Ã‰pingler au dock et au menu DÃ©marrer Â»).
     pub pending_cmd: Option<Command>,
     /// Widget side effects chosen in the dock's own menu (hidden icons, Start power): sent with the next frame.
@@ -564,6 +587,9 @@ impl Dock {
             start_pins: Vec::new(),
             start_list: None,
             placed: 0.0,
+            primary: false,
+            work_height: 1.0,
+            window_y: 0.0,
             pending_cmd: None,
             pending_acts: Vec::new(),
             fold: None,
@@ -576,10 +602,45 @@ impl Dock {
         dock
     }
 
-    /// A top dock: the capsule hangs from the top of its window, menus and flyouts open downward.
+    pub fn set_primary(&mut self, primary: bool) {
+        self.primary = primary;
+    }
+
+    /// Only the primary horizontal capsule can move freely.
+    pub fn free_position(&self) -> bool {
+        self.primary && !self.settings.dock_snap && !self.side() && !self.settings.full_bar()
+    }
+
+    fn free_anchor(&self) -> DockAnchor {
+        self.settings.floating_dock_anchor.unwrap_or(DockAnchor { x: 0.5, y: if self.settings.top() { 0.0 } else { 1.0 } })
+    }
+
+    /// Keep the transparent strip monitor-wide and give popups room toward the screen centre.
+    pub fn placement(&self, work: RECT, scale: f64) -> RECT {
+        if !self.free_position() {
+            return crate::overlay::bar_rect(work, scale, f64::from(self.window_height()), f64::from(PAD), self.settings.edge_offset(), &self.settings.position);
+        }
+        let span = work.bottom - work.top;
+        let height = ((f64::from(self.window_height()) * scale).round() as i32).clamp(1, span.max(1));
+        let pill_h = (f64::from(self.size.height) * scale).round() as f32;
+        let pill_y = anchored_position(span as f32, pill_h, self.free_anchor().y);
+        let pad = (f64::from(PAD) * scale).round() as f32;
+        let before = if self.top() { pad } else { height as f32 - pill_h - pad };
+        let y = ((pill_y - before).round() as i32).clamp(0, (span - height).max(0));
+        RECT { top: work.top + y, bottom: work.top + y + height, ..work }
+    }
+
+    /// Record the actual native strip origin so subsequent pointer moves remain in work-area coordinates.
+    pub fn set_placement(&mut self, work: RECT, rect: RECT, scale: f64) {
+        self.placed = self.settings.edge_offset() as f32;
+        self.work_height = ((work.bottom - work.top) as f64 / scale) as f32;
+        self.window_y = ((rect.top - work.top) as f64 / scale) as f32;
+    }
+
+    /// A top dock opens menus and flyouts downward.
     pub fn top(&self) -> bool {
         // A left bar is folded from a top strip (its popups open away from the edge), a right one from a bottom strip.
-        self.settings.top() || self.settings.position == "left"
+        if self.free_position() { self.free_anchor().y <= 0.5 } else { self.settings.top() || self.settings.position == "left" }
     }
 
     /// Left / right: a column (ui/fold.rs).
@@ -636,7 +697,7 @@ impl Dock {
     /// 1 while the bar should span its whole edge (Â« Pleine largeur Â», or adaptive with a maximized app in front).
     fn full_target(&self) -> f32 {
         let s = &self.settings;
-        if s.side() {
+        if s.side() || self.free_position() {
             return 0.0;
         }
         if s.full_bar() || (s.adaptive_bar && !s.side() && self.wide) { 1.0 } else { 0.0 }
@@ -786,12 +847,17 @@ impl Dock {
 
     /// How far an adaptive capsule floats above its window's edge now (0 once stretched).
     fn lift(&self) -> f32 {
-        self.settings.adaptive_lift() as f32 * (1.0 - self.full)
+        if self.free_position() { 0.0 } else { self.settings.adaptive_lift() as f32 * (1.0 - self.full) }
     }
 
     /// The capsule at its resting place (no auto-hide slide): centred, stretched toward the window's width as it fills.
     fn rest_pill(&self, w: f32) -> [f32; 4] {
         let h = self.size.height;
+        if self.free_position() {
+            let a = self.free_anchor();
+            let y = anchored_position(self.work_height, h, a.y) - self.window_y;
+            return [anchored_position(self.window.0, w, a.x), y, w, h];
+        }
         let w = w + (self.window.0 - w).max(0.0) * self.full;
         let y = if self.top() { PAD + self.lift() } else { self.window.1 - PAD - h - self.lift() };
         [(self.window.0 - w) / 2.0, y, w, h]
@@ -1669,7 +1735,13 @@ impl Dock {
             let r = self.rect_of(&Key::Start, node.w);
             self.widgets.set_menu_anchor(r);
         }
-        let parts = CxParts { settings: &self.settings, theme: &self.theme, size: &self.size, lang: self.lang, now: chrono::Local::now(), card_radius, icons: &self.icons, pictures: &self.pictures };
+        // Match the capsule direction without changing the saved snap edge.
+        let free_settings = (self.widgets.flyout.is_some() && self.free_position() && self.top() != self.settings.top()).then(|| {
+            let mut settings = self.settings.clone();
+            settings.position = if self.top() { "top" } else { "bottom" }.into();
+            settings
+        });
+        let parts = CxParts { settings: free_settings.as_ref().unwrap_or(&self.settings), theme: &self.theme, size: &self.size, lang: self.lang, now: chrono::Local::now(), card_radius, icons: &self.icons, pictures: &self.pictures };
         // A scrolling widget strip: tiles cut to its visible part (flyouts are not).
         self.widgets.tile_clip = self.strip_window(1).map(|(x, w)| ([x, pill[1] - 200.0, w, pill[3] + 400.0], self.fades(1)));
         let mut wf = widgets::Frame { painter: &mut p, acts: Vec::new(), moving: false, wake: None };
@@ -2156,6 +2228,19 @@ impl Dock {
             return;
         }
         if let Some(g) = &mut self.grab {
+            if let Some(free) = &g.free {
+                let dx = p.0 - free.press_x;
+                let dy = p.1 + self.window_y - free.press_y;
+                if g.moved || dx.hypot(dy) >= 3.0 {
+                    g.moved = true;
+                    self.settings.floating_dock_anchor = Some(DockAnchor {
+                        x: anchor_fraction(free.left, dx, self.window.0, free.width),
+                        y: anchor_fraction(free.top, dy, self.work_height, free.height),
+                    });
+                    self.close_preview();
+                }
+                return;
+            }
             // The window follows the offset (main.rs re-places it), and a window-local y moves with it: the pointer's
             // screen travel is its local travel plus how far the window itself moved since the press.
             let moved = self.placed - g.win;
@@ -2310,7 +2395,15 @@ impl Dock {
                 }
                 // The bar's own background (not a full-width taskbar): grab it to move the dock.
                 if key.is_none() && !self.settings.full_bar() {
-                    self.grab = Some(Grab { offset: self.settings.dock_offset as f32, y: p.1, win: self.placed, moved: false });
+                    let free = self.free_position().then(|| FreeGrab {
+                        left: pill[0],
+                        top: pill[1] + self.window_y,
+                        press_x: p.0,
+                        press_y: p.1 + self.window_y,
+                        width: pill[2],
+                        height: pill[3],
+                    });
+                    self.grab = Some(Grab { offset: self.settings.dock_offset as f32, y: p.1, win: self.placed, moved: false, free });
                 }
             }
             self.press = Some(Press { key, at: p, button });
@@ -2392,6 +2485,12 @@ impl Dock {
     }
 
     pub fn pointer_up(&mut self, button: Button, p: (f32, f32), m: &mut dyn Measure, s: f32) -> Option<Command> {
+        if self.grab.as_ref().is_some_and(|g| g.free.is_some()) {
+            if button != Button::Left {
+                return None;
+            }
+            self.pointer_move(p);
+        }
         let p = self.unfold(p);
         self.cursor = p;
         self.widgets.input.pointer_up(button, p);
@@ -2464,7 +2563,7 @@ impl Dock {
                 // middle (Lucent's Â« faire glisser le dock verticalement pour l'ancrer en haut ou en bas Â»).
                 let span = self.max_room + self.room + self.window_height() - self.room;
                 let off = self.settings.dock_offset as f32;
-                if off + self.size.height / 2.0 > span / 2.0 {
+                if g.free.is_none() && off + self.size.height / 2.0 > span / 2.0 {
                     self.settings.position = if self.top() { "bottom" } else { "top" }.into();
                     self.settings.dock_offset = (span - off - self.size.height - 2.0 * PAD).clamp(0.0, lucent_core::storage::settings::MAX_DOCK_OFFSET as f32) as f64;
                 }
@@ -3057,6 +3156,46 @@ mod tests {
         d.pointer_move(p);
         d.pointer_down(b, p);
         d.pointer_up(b, p, &mut Fixed, 1.0)
+    }
+
+    #[test]
+    fn free_primary_drag_retains_its_position_without_changing_the_snap_edge() {
+        let mut d = dock(Lang::En);
+        d.settings.position = "bottom".into();
+        d.settings.dock_snap = false;
+        assert!(!d.free_position());
+        d.set_primary(true);
+        let work = RECT { left: -1600, top: -100, right: 0, bottom: 800 };
+        let place = |d: &mut Dock| {
+            let r = d.placement(work, 1.0);
+            d.set_placement(work, r, 1.0);
+            d.set_window((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        };
+        place(&mut d);
+        let [x, y, w, h] = d.pill();
+        let press = (x + w / 2.0, y + h - 2.0);
+        d.pointer_down(Button::Left, press);
+        assert!(d.grab.as_ref().is_some_and(|g| g.free.is_some()));
+        let release_y = press.1 + d.window_y - 500.0;
+        d.pointer_move((press.0 + 150.0, release_y - d.window_y));
+        place(&mut d);
+        let command = d.pointer_up(Button::Left, (press.0 + 150.0, release_y - d.window_y), &mut Fixed, 1.0);
+        let Some(Command::Apply(settings)) = command else { panic!("expected a saved free position") };
+        assert_eq!(settings.0.position, "bottom");
+        let anchor = settings.0.floating_dock_anchor.unwrap();
+        assert!(anchor.x > 0.5 && anchor.y < 0.5);
+        assert!(d.top());
+        assert_eq!(d.pill()[0].round(), (x + 150.0).round());
+        assert_eq!((d.pill()[1] + d.window_y).round(), (900.0 - h - 500.0).round());
+    }
+
+    #[test]
+    fn free_anchor_stays_in_bounds_after_a_resize() {
+        assert_eq!(anchor_fraction(200.0, -900.0, 1000.0, 250.0), 0.0);
+        assert_eq!(anchor_fraction(200.0, 900.0, 1000.0, 250.0), 1.0);
+        assert_eq!(anchor_fraction(0.0, 10.0, 200.0, 250.0), 0.5);
+        assert_eq!(anchored_position(650.0, 250.0, 1.0), 400.0);
+        assert_eq!(anchored_position(200.0, 250.0, 1.0), 0.0);
     }
 
     #[test]
