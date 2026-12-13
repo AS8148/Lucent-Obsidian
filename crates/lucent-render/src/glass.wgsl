@@ -70,7 +70,9 @@ fn fs_gauss(v: VsOut) -> @location(0) vec4f {
     var sum = tap(v.uv);
     var wsum = 1.0;
     let k = -0.5 / (bu.sigma * bu.sigma);
-    for (var i = 1; i <= 12; i++) {
+    // Beyond 3.5 sigma, Gaussian weight is < 0.0022 (< 1/255 in 8-bit colour); skip zero-weight taps.
+    let taps = clamp(i32(ceil(3.5 * bu.sigma)), 1, 12);
+    for (var i = 1; i <= taps; i++) {
         let x = f32(i);
         let w = exp(k * x * x);
         sum += (tap(v.uv + bu.dir * x) + tap(v.uv - bu.dir * x)) * w;
@@ -228,6 +230,25 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let p = uv_gl * cu.size - half_size - cu.geo.zw;
     let r = min(u_radius(), min(hp.x, hp.y));
     let d = sdShape(p, hp, r);
+    let op = cu.fx.x;
+    let amb = cu.amb0.rgb;
+
+    // Outside the anti-aliased capsule edge (alpha == 0): skip all glass shading, normal SDFs and texture taps,
+    // computing only the drop shadow and optional music glow in the surrounding pad.
+    if (d >= 1.0 * dpr) {
+        if (cu.fx.y > 0.5) {
+            return vec4f(0.0);
+        }
+        let ds = sdShape(p + vec2f(0.0, 2.0 * dpr), hp, r);
+        let dsw = sdShape(p + vec2f(0.0, 5.0 * dpr), hp, r);
+        let contact = 0.13 * (1.0 - smoothstep(-1.0 * dpr, 5.0 * dpr, ds));
+        let penumbra = 1.0 - smoothstep(-4.0 * dpr, 16.0 * dpr, dsw);
+        let shadow = contact + 0.1 * penumbra * penumbra - contact * 0.1 * penumbra * penumbra;
+        let glow = 0.55 * u_ambientMix() * (1.0 - smoothstep(-6.0 * dpr, 20.0 * dpr, d));
+        let outA = shadow + glow - shadow * glow;
+        return op * vec4f(glow * amb, outA);
+    }
+
     // Near a widget drop the glass turns thick crystal, like the reference: deep lens, wide prism, bright rim.
     let dd = sdRoundedBox(p - cu.blob.xy, vec2f(cu.blob.z + cu.fx.z, cu.blob.z), cu.blob.z);
     let dropW = step(0.001, cu.blob.z) * (1.0 - smoothstep(0.0, 14.0 * dpr, dd));
@@ -285,7 +306,6 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let innerSh = smoothstep(-16.0 * dpr, 0.0, d);
     col *= 1.0 - 0.07 * innerSh * innerSh * (0.55 + 0.45 * clamp(-n.y, 0.0, 1.0));
 
-    let amb = cu.amb0.rgb;
     let hl = mix(vec3f(1.0), amb, 0.62 * u_ambientMix());
     col += amb * pw(rimF, 2.0) * 0.14 * u_ambientMix();
 
@@ -317,12 +337,16 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
 
     col = mix(col, cu.body.rgb, cu.body.w);
     let alpha = 1.0 - smoothstep(-1.0 * dpr, 1.0 * dpr, d);
-    let op = cu.fx.x;
     if (cu.fx.y > 0.5) {
         // « Transparent »: no fill, a 1 px white hairline (brighter on the top lip) and the droplet still bends it.
         let line = smoothstep(-1.25 * dpr, -0.25 * dpr, d) * (1.0 - smoothstep(0.0, 0.75 * dpr, d));
         let a = line * (0.18 + 0.12 * top) * op;
         return vec4f(vec3f(a), a);
+    }
+    let bodyCol = clamp(col, vec3f(0.0), vec3f(1.0));
+    // Strictly inside the opaque capsule (alpha == 1): skip the two shadow SDF evaluations.
+    if (d <= -1.0 * dpr) {
+        return op * vec4f(bodyCol, 1.0);
     }
     // Two-layer drop shadow from the same deformed capsule (light from above), premultiplied black.
     let ds = sdShape(p + vec2f(0.0, 2.0 * dpr), hp, r);
@@ -332,5 +356,5 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let shadow = contact + 0.1 * penumbra * penumbra - contact * 0.1 * penumbra * penumbra;
     let glow = 0.55 * u_ambientMix() * (1.0 - smoothstep(-6.0 * dpr, 20.0 * dpr, d));
     let outA = shadow + glow - shadow * glow;
-    return op * vec4f(clamp(col, vec3f(0.0), vec3f(1.0)) * alpha + (1.0 - alpha) * glow * amb, alpha + (1.0 - alpha) * outA);
+    return op * vec4f(bodyCol * alpha + (1.0 - alpha) * glow * amb, alpha + (1.0 - alpha) * outA);
 }

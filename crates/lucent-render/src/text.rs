@@ -6,7 +6,9 @@
 //! YaHei and Malgun Gothic for CJK (cosmic-text's Windows fallback names), and Segoe Fluent Icons / MDL2 Assets
 //! for menu glyphs. Sizes are physical px: the caller multiplies by the DPI scale.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use glyphon::{Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, fontdb};
@@ -84,12 +86,65 @@ pub struct TextDraw {
     pub clip: [f32; 4],
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 struct Key {
     text: String,
     size: u32,
     weight: u16,
     icons: bool,
+}
+
+/// Borrowed lookup key so `measure()` and `prepare()` never allocate a `String` on cache hits.
+trait KeyLookup {
+    fn key_parts(&self) -> (&str, u32, u16, bool);
+}
+
+impl KeyLookup for Key {
+    fn key_parts(&self) -> (&str, u32, u16, bool) {
+        (&self.text, self.size, self.weight, self.icons)
+    }
+}
+
+struct KeyRef<'a>(&'a str, u32, u16, bool);
+
+impl KeyLookup for KeyRef<'_> {
+    fn key_parts(&self) -> (&str, u32, u16, bool) {
+        (self.0, self.1, self.2, self.3)
+    }
+}
+
+impl<'a> Borrow<dyn KeyLookup + 'a> for Key {
+    fn borrow(&self) -> &(dyn KeyLookup + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn KeyLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+impl Eq for dyn KeyLookup + '_ {}
+
+impl Hash for dyn KeyLookup + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key_parts().hash(state);
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key_parts().hash(state);
+    }
 }
 
 impl Key {
@@ -98,6 +153,12 @@ impl Key {
     }
 }
 
+fn key_ref(text: &str, style: TextStyle) -> KeyRef<'_> {
+    KeyRef(text, style.size.to_bits(), style.weight, style.icons)
+}
+
+const MAX_BUFFERS: usize = 256;
+
 pub struct Text {
     fonts: FontSystem,
     swash: SwashCache,
@@ -105,9 +166,10 @@ pub struct Text {
     /// One per layer (`GlassRenderer::render`): the strings under the menu, then its own.
     renderers: [TextRenderer; 2],
     viewport: Viewport,
-    /// Shaped buffers by string + style, with their measured `[width, line height]`.
-    buffers: HashMap<Key, (Buffer, [f32; 2])>,
-    /// A frame's strings are being shaped: the cache must not be cleared under them.
+    /// Shaped buffers by string + style, with their measured `[width, line height]` and LRU tick.
+    buffers: HashMap<Key, (Buffer, [f32; 2], u64)>,
+    tick: u64,
+    /// A frame's strings are being shaped: the cache must not be evicted under them.
     preparing: bool,
     icon_family: Option<String>,
     /// The interface font (`set_font`).
@@ -172,7 +234,7 @@ impl Text {
         let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, ColorMode::Web);
         let renderers = std::array::from_fn(|_| TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None));
         let viewport = Viewport::new(device, &cache);
-        Text { fonts, swash: SwashCache::new(), atlas, renderers, viewport, buffers: HashMap::new(), preparing: false, icon_family, family, han: han_family(locale), prepared: [false; 2] }
+        Text { fonts, swash: SwashCache::new(), atlas, renderers, viewport, buffers: HashMap::new(), tick: 0, preparing: false, icon_family, family, han: han_family(locale), prepared: [false; 2] }
     }
 
     /// Whether menu glyphs can be drawn (an icon font is installed).
@@ -180,40 +242,59 @@ impl Text {
         self.icon_family.is_some()
     }
 
-    fn shaped(&mut self, text: &str, style: TextStyle) -> &(Buffer, [f32; 2]) {
-        let key = Key::of(text, style);
-        if !self.buffers.contains_key(&key) {
-            // Bounded: the dock shows a handful of strings; a language or DPI change starts over. Never while a
-            // frame is being prepared: its strings shaped a moment ago would be gone (that panicked the app).
-            if self.buffers.len() > 256 && !self.preparing {
-                self.buffers.clear();
-            }
-            let line = (style.size * 1.3).ceil();
-            let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, line));
-            let (text, display) = match text.strip_prefix(DISPLAY) {
-                Some(t) => (t, true),
-                None => (text, false),
-            };
-            let family = match (&self.icon_family, style.icons) {
-                (Some(name), true) => Family::Name(name),
-                _ if display => Family::Name(self.family),
-                _ if has_han(text) => Family::Name(self.han),
-                _ => Family::Name(self.family),
-            };
-            // No hinting: outlines keep their shape instead of snapping to the pixel grid (the jagged, « pixelated »
-            // look); with the subpixel positions glyphon already uses this is the smooth macOS-style rendering.
-            let weight = if family == Family::Name(self.family) { family_weight(self.family, style.weight) } else { Weight(style.weight) };
-            let attrs = Attrs::new().family(family).weight(weight).cache_key_flags(glyphon::cosmic_text::CacheKeyFlags::DISABLE_HINTING);
-            buffer.set_size(None, None);
-            buffer.set_text(text, &attrs, Shaping::Advanced, None);
-            buffer.shape_until_scroll(&mut self.fonts, false);
-            let width = buffer.layout_runs().map(|r| r.line_w).fold(0.0f32, f32::max).ceil();
-            // Sized to the text: a right-to-left line is aligned to the buffer's right edge.
+    /// Evict the oldest half of cached buffers instead of clearing the whole cache (avoids reshaping every
+    /// visible dock string whenever a ticking clock or scrolling list crosses `MAX_BUFFERS`).
+    fn evict_lru(&mut self, keep: usize) {
+        if self.buffers.len() <= keep {
+            return;
+        }
+        let mut ticks: Vec<u64> = self.buffers.values().map(|(_, _, t)| *t).collect();
+        let drop_n = ticks.len() - keep;
+        let (_, cutoff, _) = ticks.select_nth_unstable(drop_n);
+        let cutoff = *cutoff;
+        self.buffers.retain(|_, (_, _, t)| *t >= cutoff);
+    }
+
+    fn shaped(&mut self, text: &str, style: TextStyle) -> &(Buffer, [f32; 2], u64) {
+        self.tick = self.tick.wrapping_add(1);
+        let now = self.tick;
+        let lookup = key_ref(text, style);
+        if let Some(entry) = self.buffers.get_mut(&lookup as &dyn KeyLookup) {
+            entry.2 = now;
+            return self.buffers.get(&lookup as &dyn KeyLookup).expect("just touched");
+        }
+        // Bounded: evict cold entries only when not in the middle of preparing a frame.
+        if self.buffers.len() >= MAX_BUFFERS && !self.preparing {
+            self.evict_lru(MAX_BUFFERS / 2);
+        }
+        let line = (style.size * 1.3).ceil();
+        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, line));
+        let (text_body, display) = match text.strip_prefix(DISPLAY) {
+            Some(t) => (t, true),
+            None => (text, false),
+        };
+        let family = match (&self.icon_family, style.icons) {
+            (Some(name), true) => Family::Name(name),
+            _ if display => Family::Name(self.family),
+            _ if has_han(text_body) => Family::Name(self.han),
+            _ => Family::Name(self.family),
+        };
+        // No hinting: outlines keep their shape instead of snapping to the pixel grid (the jagged, « pixelated »
+        // look); with the subpixel positions glyphon already uses this is the smooth macOS-style rendering.
+        let weight = if family == Family::Name(self.family) { family_weight(self.family, style.weight) } else { Weight(style.weight) };
+        let attrs = Attrs::new().family(family).weight(weight).cache_key_flags(glyphon::cosmic_text::CacheKeyFlags::DISABLE_HINTING);
+        buffer.set_size(None, None);
+        buffer.set_text(text_body, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        let (width, has_rtl) = buffer.layout_runs().fold((0.0f32, false), |(w, rtl), r| (w.max(r.line_w), rtl || r.rtl));
+        let width = width.ceil();
+        // Only RTL lines need a second shape pass to align to the buffer's right edge; LTR lines already sit at x = 0.
+        if has_rtl {
             buffer.set_size(Some(width + 1.0), Some(line));
             buffer.shape_until_scroll(&mut self.fonts, false);
-            self.buffers.insert(key.clone(), (buffer, [width, line]));
         }
-        &self.buffers[&key]
+        let key = Key::of(text, style);
+        self.buffers.entry(key).or_insert((buffer, [width, line], now))
     }
 
     /// `[width, line height]` of `text`, px.
@@ -224,8 +305,8 @@ impl Text {
     /// Shape and upload this frame's strings; those from `over` on are the top layer.
     pub(crate) fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2], draws: &[TextDraw], over: usize) {
         // Room for this frame first, so nothing it shapes is dropped before it is drawn.
-        if self.buffers.len() + draws.len() > 256 {
-            self.buffers.clear();
+        if self.buffers.len() + draws.len() > MAX_BUFFERS {
+            self.evict_lru(MAX_BUFFERS.saturating_sub(draws.len()).min(MAX_BUFFERS / 2));
         }
         self.preparing = true;
         for d in draws {
@@ -236,7 +317,8 @@ impl Text {
         let (under, top) = draws.split_at(over);
         for (n, layer) in [under, top].into_iter().enumerate() {
             let areas = layer.iter().filter_map(|d| {
-                let (buffer, _) = self.buffers.get(&Key::of(&d.text, d.style))?;
+                let lookup = key_ref(&d.text, d.style);
+                let (buffer, _, _) = self.buffers.get(&lookup as &dyn KeyLookup)?;
                 let c = d.color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
                 Some(TextArea {
                     buffer,
@@ -296,6 +378,17 @@ mod tests {
             assert_eq!(looks.len(), 1, "{text}: {looks:?}");
         }
         assert!(!has_han("Welcome to Lucent") && !has_han("العربية") && !has_han("한국어"));
+    }
+
+    #[test]
+    fn borrowed_key_lookup_matches_owned_key() {
+        let style = TextStyle { size: 13.0, weight: 500, icons: false };
+        let mut map = HashMap::new();
+        map.insert(Key::of("12:34", style), 42u32);
+        let lookup = key_ref("12:34", style);
+        assert_eq!(map.get(&lookup as &dyn KeyLookup), Some(&42));
+        let miss = key_ref("12:35", style);
+        assert_eq!(map.get(&miss as &dyn KeyLookup), None);
     }
 }
 

@@ -787,14 +787,23 @@ impl Capture {
             let src = mapped.pData as *const u8;
             let row = |y: usize| std::slice::from_raw_parts(src.add(y * mapped.RowPitch as usize), row_bytes);
             let same_size = frame.seq != 0 && frame.inner == inner && frame.width == w && frame.height == h && frame.bgra.len() == row_bytes * h as usize;
-            if same_size && frame.bgra.chunks_exact(row_bytes).enumerate().all(|(y, old)| old == row(y)) {
-                self.context.Unmap(&staging, 0);
-                return Ok(None);
-            }
-            // No-op (no allocation) unless the dock rect changed size.
-            frame.bgra.resize(row_bytes * h as usize, 0);
-            for (y, out) in frame.bgra.chunks_exact_mut(row_bytes).enumerate() {
-                out.copy_from_slice(row(y));
+            if same_size {
+                // Single-pass compare: find the first differing row and copy only from there down, avoiding
+                // reading unchanged prefix rows twice from mapped GPU staging memory.
+                let first_diff = frame.bgra.chunks_exact(row_bytes).enumerate().find_map(|(y, old)| (old != row(y)).then_some(y));
+                let Some(y0) = first_diff else {
+                    self.context.Unmap(&staging, 0);
+                    return Ok(None);
+                };
+                for (dy, out) in frame.bgra[y0 * row_bytes..].chunks_exact_mut(row_bytes).enumerate() {
+                    out.copy_from_slice(row(y0 + dy));
+                }
+            } else {
+                // No-op (no allocation) unless the dock rect changed size.
+                frame.bgra.resize(row_bytes * h as usize, 0);
+                for (y, out) in frame.bgra.chunks_exact_mut(row_bytes).enumerate() {
+                    out.copy_from_slice(row(y));
+                }
             }
             self.context.Unmap(&staging, 0);
             frame.width = w;
