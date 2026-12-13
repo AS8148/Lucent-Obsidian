@@ -412,10 +412,19 @@ pub struct Flyout {
     pub slide: Option<([f32; 4], f32)>,
 }
 
+/// Visible clip window for the scrolling widget strip (screen CSS px), fade widths at its two ends,
+/// and the widget indices belonging to that contiguous scrolled run.
+#[derive(Clone, Debug)]
+pub struct TileClip {
+    pub rect: [f32; 4],
+    pub fades: [f32; 2],
+    pub widgets: Vec<usize>,
+}
+
 /// The widgets of one dock.
 pub struct Widgets {
-    /// Tiles are cut to this (screen CSS px) while the widget strip scrolls, faded over these widths at its two ends.
-    pub tile_clip: Option<([f32; 4], [f32; 2])>,
+    /// Tiles belonging to the scrolling widget strip are cut to this (screen CSS px), faded over these widths at its two ends.
+    pub tile_clip: Option<TileClip>,
     pub items: Vec<Item>,
     inst: Vec<Box<dyn DockWidget>>,
     pub widths: Vec<f32>,
@@ -568,19 +577,36 @@ impl Widgets {
         &self.widths
     }
 
+    /// True when point `p` hits tile `i`'s visible (unclipped) area.
+    pub fn tile_hit(&self, i: usize, p: (f32, f32)) -> bool {
+        let Some(&r) = self.tiles.get(i) else { return false };
+        if !ui::inside(r, p) {
+            return false;
+        }
+        match &self.tile_clip {
+            Some(c) if c.widgets.contains(&i) => ui::inside(c.rect, p),
+            _ => true,
+        }
+    }
+
     /// Paint every tile (rects from the dock layout) and the open flyout. `window` = its size, CSS px.
     pub fn paint(&mut self, out: &mut Frame, cx: &CxParts, m: &mut dyn Measure, tiles: &[(usize, [f32; 4])], window: (f32, f32), dt: f32) {
         out.acts.append(&mut self.pending);
         let mut toggles = Vec::new();
         let open = self.open_index();
-        let clip = self.tile_clip.map(|(c, _)| out.painter.push_clip(c));
-        let from = (out.painter.quads.len(), out.painter.texts.len());
         // Tiles of a resized bar: their line offsets grow with its font (flyouts keep theirs).
         set_line_scale((cx.size.font / 13.0).max(1.0));
         for &(i, r) in tiles {
             self.tiles[i] = r;
+            let clipped = self.tile_clip.as_ref().filter(|c| c.widgets.contains(&i));
+            let old_clip = clipped.map(|c| out.painter.push_clip(c.rect));
+            let from = (out.painter.quads.len(), out.painter.texts.len());
             let c = cx.cx(&self.data, &self.items[i].instance);
             let mut ui = Ui::new(out.painter, m, &mut self.input, &mut out.acts, &c, 1.0);
+            if let Some(tc) = clipped {
+                // Scrolled-out tiles must not receive clicks, hovers, or wheel events outside their clip window.
+                ui.enabled = ui::inside(tc.rect, ui.input.cursor);
+            }
             ui.id_base = i as u64 * 1_000_003;
             ui.open = open == Some(i);
             self.inst[i].tile(&mut ui, r, span_on(self.items[i].span, self.side));
@@ -593,18 +619,18 @@ impl Widgets {
             let wake = ui.wake;
             out.wake_at(wake);
             out.wake_at(self.inst[i].tick(&c, self.open_index() == Some(i)));
+            if let Some(old) = old_clip {
+                out.painter.pop_clip(old);
+            }
+            if let Some(tc) = clipped {
+                out.painter.fade_ends(m, from, tc.rect, tc.fades);
+            }
         }
         set_line_scale(1.0);
-        if let Some(old) = clip {
-            out.painter.pop_clip(old);
-        }
-        if let Some((r, ends)) = self.tile_clip {
-            out.painter.fade_ends(m, from, r, ends);
-        }
         // A click released on another tile that opened nothing: the open flyout closes.
         if toggles.is_empty() {
             if let (Some(o), Some((x, y, _))) = (self.open_index(), self.input.release) {
-                if self.tiles.iter().enumerate().any(|(j, t)| j != o && ui::inside(*t, (x, y))) {
+                if (0..self.tiles.len()).any(|j| j != o && self.tile_hit(j, (x, y))) {
                     self.close();
                 }
             }

@@ -3699,12 +3699,16 @@ impl ApplicationHandler<UserEvent> for App {
                 bar.force();
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                let (mut dx, mut dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 / 40.0, p.y as f32 / 40.0),
                 };
+                if self.mods.shift_key() && dx == 0.0 && dy != 0.0 {
+                    dx = dy;
+                    dy = 0.0;
+                }
                 let bar = &mut self.bars[i];
-                bar.dock.wheel(lines);
+                bar.dock.wheel(dx, dy);
                 bar.redraw();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
