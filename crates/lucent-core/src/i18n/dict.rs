@@ -98,6 +98,30 @@ type Dict = HashMap<&'static str, &'static str>;
 pub const NATIVE: &[(&str, &str, &str)] = &[
     ("menu.pinStart", "Pin to Start menu", "Épingler au menu Démarrer"),
     ("settings.hideMaximized", "Also hide over maximized windows", "Masquer aussi devant les fenêtres agrandies"),
+    ("settings.adaptiveKeepStretched", "Keep adaptive bar stretched", "Garder la barre adaptative étirée"),
+    (
+        "settings.adaptiveKeepStretchedHint",
+        "Stay stretched while any visible maximized window is on the screen, even behind smaller windows",
+        "Reste étirée tant qu'une fenêtre agrandie est visible sur l'écran, même derrière une plus petite fenêtre",
+    ),
+    ("settings.hideIdleMedia", "Hide media widget when idle", "Masquer le widget média à l'arrêt"),
+    (
+        "settings.hideIdleMediaHint",
+        "Collapse the media tile out of the bar when nothing is playing",
+        "Retire la tuile média de la barre lorsqu'aucune lecture n'est en cours",
+    ),
+    ("settings.autoBalanceSearch", "Auto-balance Search bar width", "Équilibrer la largeur de la recherche"),
+    (
+        "settings.autoBalanceSearchHint",
+        "Dynamically resize the Search tile left of the divider so both sides stay symmetrical",
+        "Ajuste dynamiquement la largeur de la recherche à gauche du séparateur pour garder les deux côtés symétriques",
+    ),
+    ("settings.winKeyOpensSearch", "Open Search on Windows key & Start", "Ouvrir la recherche avec Win et Démarrer"),
+    (
+        "settings.winKeyOpensSearchHint",
+        "Open the Search widget instead of the Start menu when Search is on the bar",
+        "Ouvre le widget Recherche au lieu du menu Démarrer lorsqu'il est présent dans la barre",
+    ),
     ("menu.runAsAdmin", "Run as administrator", "Exécuter en tant qu'administrateur"),
     ("menu.endTask", "End task", "Fin de tâche"),
     ("prayer.jakimZone", "JAKIM zone", "Zone JAKIM"),

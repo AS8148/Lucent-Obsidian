@@ -397,6 +397,8 @@ pub struct Dock {
     screen: (f32, f32),
     /// Adaptive bar: 0 = floating capsule, 1 = stretched along the whole edge; `wide` = a maximized app is in front.
     full: f32,
+    /// Eased width of the auto-balanced Search widget (0 = inactive / uninitialized).
+    search_w: f32,
     pub wide: bool,
     grab: Option<Grab>,
     resize: Option<Resize>,
@@ -524,6 +526,7 @@ impl Dock {
             app_vol: None,
             app_vol_wheel: None,
             pill_w: 0.0,
+            search_w: 0.0,
             layout: DockLayout { width: 0.0, items: Vec::new() },
             pos: HashMap::new(),
             alpha: HashMap::new(),
@@ -695,9 +698,12 @@ impl Dock {
     fn strip(&self) -> Vec<Strip> {
         Widgets::strip(&self.layout_items, &self.widgets)
             .into_iter()
-            .map(|e| match e {
-                widgets::StripEntry::Apps => Strip::Apps(self.apps.len()),
-                widgets::StripEntry::Widget(k) => Strip::Widget(k, self.widgets.widths[k]),
+            .filter_map(|e| match e {
+                widgets::StripEntry::Apps => Some(Strip::Apps(self.apps.len())),
+                widgets::StripEntry::Widget(k) => {
+                    let w = self.widgets.widths[k];
+                    (w > 0.0).then_some(Strip::Widget(k, w))
+                }
             })
             .collect()
     }
@@ -1382,8 +1388,13 @@ impl Dock {
         }
         for it in &self.layout.items {
             if let Node::Widget(k) = it.node {
-                let r = self.rect_of(&Key::Widget(k), it.w);
-                caps.push([r[0], pill[1] + (pill[3] - th) / 2.0, it.w, th]);
+                let w = if self.settings.auto_balance_search && self.search_w > 0.0 && self.widgets.items.get(k).is_some_and(|w| w.widget == "search") {
+                    self.search_w
+                } else {
+                    it.w
+                };
+                let r = self.rect_of(&Key::Widget(k), w);
+                caps.push([r[0], pill[1] + (pill[3] - th) / 2.0, w, th]);
             }
         }
         let t = &self.theme;
@@ -1414,11 +1425,39 @@ impl Dock {
         let card_radius = widgets::card_radius(self.radius(), &self.size);
         let parts = CxParts { settings: &self.settings, theme: &self.theme, size: &self.size, lang: self.lang, now: chrono::Local::now(), card_radius, icons: &self.icons, pictures: &self.pictures };
         self.widgets.measure(&parts, m);
-        let strip = self.strip();
+        let mut strip = self.strip();
         let start_w = if self.side() { 1.0 } else { self.settings.start_button_width as f32 };
+        let mut moving = false;
+        if self.settings.auto_balance_search && !self.side() {
+            let apps_pos = strip.iter().position(|e| matches!(e, Strip::Apps(_)));
+            let search_pos = strip.iter().position(|e| {
+                matches!(e, Strip::Widget(k, _) if self.widgets.items.get(*k).is_some_and(|it| it.widget == "search"))
+            });
+            if let (Some(si), Some(ai)) = (search_pos, apps_pos) {
+                if si < ai && ai + 1 < strip.len() {
+                    let probe = layout::dock(&self.size, start_w, self.settings.start_slot as usize, &strip, empty_w, self.rtl());
+                    if let Some(sep) = probe.items.iter().find(|p| matches!(p.node, Node::Separator)) {
+                        let left_w = sep.x;
+                        let right_w = probe.width - (sep.x + sep.w);
+                        let delta = if self.rtl() { left_w - right_w } else { right_w - left_w };
+                        if let Strip::Widget(wi, ref mut w) = strip[si] {
+                            let target = (*w + delta).clamp(40.0, 260.0);
+                            if first || self.search_w == 0.0 {
+                                self.search_w = target;
+                            } else {
+                                moving |= approach(&mut self.search_w, target, k, 0.05);
+                            }
+                            *w = target;
+                            self.widgets.widths[wi] = target;
+                        }
+                    }
+                }
+            }
+        } else {
+            self.search_w = 0.0;
+        }
         let _ = rtl;
         self.layout = self.fit_layout(start_w, &strip, empty_w);
-        let mut moving = false;
         if first {
             self.pill_w = self.layout.width;
         }
@@ -1653,6 +1692,11 @@ impl Dock {
             .iter()
             .filter_map(|it| if let Node::Widget(k) = it.node { Some((k, it.w)) } else { None })
             .map(|(k, w)| {
+                let w = if self.settings.auto_balance_search && self.search_w > 0.0 && self.widgets.items.get(k).is_some_and(|it| it.widget == "search") {
+                    self.search_w
+                } else {
+                    w
+                };
                 let r = self.rect_of(&Key::Widget(k), w);
                 let mut y = pill[1] + (pill[3] - th) / 2.0;
                 let mut x = r[0];
@@ -2553,11 +2597,21 @@ impl Dock {
         }
     }
 
-    /// Open or close the Start menu (Start button, Win key); true = now open.
+    /// Whether the Win-key / Start-button target (Start menu, or Search when `win_key_opens_search` is on) is open.
+    pub fn win_target_open(&self) -> bool {
+        self.widgets.win_target_open(self.settings.win_key_opens_search)
+    }
+
+    /// Open or close the Start menu (or Search when `win_key_opens_search` is on); true = now open.
     pub fn toggle_start(&mut self) -> bool {
         self.close_preview();
         self.menu = None;
-        self.widgets.toggle_menu()
+        if self.settings.win_key_opens_search {
+            self.widgets.input.release = None;
+            self.widgets.toggle_win_target(true)
+        } else {
+            self.widgets.toggle_menu()
+        }
     }
 
     /// Escape, or a click in another window.

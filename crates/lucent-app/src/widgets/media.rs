@@ -222,6 +222,16 @@ impl Media {
 }
 
 impl DockWidget for Media {
+    fn width(&mut self, cx: &Cx, _m: &mut dyn Measure, span: Span, size: &Size) -> f32 {
+        if cx.settings.hide_idle_media {
+            let m = cx.data.get("media:state");
+            if !flag(m, "available") || text(m, "title").is_empty() {
+                return 0.0;
+            }
+        }
+        super::span_width(size, span)
+    }
+
     fn expanded(&mut self, ui: &mut Ui, r: [f32; 4]) -> bool {
         let cx = ui.cx;
         let m = cx.data.get("media:state");
@@ -299,6 +309,9 @@ impl DockWidget for Media {
         let art = [ui.at(r, 4.0, art_side), r[1] + 4.0, art_side, art_side];
         let inner_radius = (cx.card_radius - 4.0).max(6.0);
         if idle {
+            if cx.settings.hide_idle_media || r[2] <= 0.0 {
+                return;
+            }
             ui.card(r, false);
             ui.quad(Quad::new(art[0], art[1], art[2], art[3], cx.theme.card_hover).radius(inner_radius));
             ui.music_note(art, text_c);

@@ -465,8 +465,22 @@ impl Widgets {
         self.inst.len() - 1
     }
 
+    /// Target for Windows key / Start button when `win_key_opens_search` is on: the Search widget if present, else Start.
+    fn win_target_index(&self, prefer_search: bool) -> usize {
+        if prefer_search {
+            if let Some(i) = self.items.iter().position(|it| it.widget == "search") {
+                return i;
+            }
+        }
+        self.menu_index()
+    }
+
     pub fn menu_open(&self) -> bool {
         self.open_index() == Some(self.menu_index())
+    }
+
+    pub fn win_target_open(&self, prefer_search: bool) -> bool {
+        self.open_index() == Some(self.win_target_index(prefer_search))
     }
 
     /// The Start button moved (it glides with the layout): the menu opens over it.
@@ -487,6 +501,14 @@ impl Widgets {
         self.toggle(i, true, &mut acts);
         self.pending.extend(acts);
         self.menu_open()
+    }
+
+    pub fn toggle_win_target(&mut self, prefer_search: bool) -> bool {
+        let i = self.win_target_index(prefer_search);
+        let mut acts = Vec::new();
+        self.toggle(i, true, &mut acts);
+        self.pending.extend(acts);
+        self.win_target_open(prefer_search)
     }
 
     /// The strip with the dock's app list where `apps` sits in the stored layout.

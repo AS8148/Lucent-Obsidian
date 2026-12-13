@@ -319,6 +319,14 @@ pub struct Settings {
     /// « Adaptative »: a floating capsule over the desktop that stretches to the whole edge while a maximized or
     /// fullscreen window shares its screen (wins over `full_width`).
     pub adaptive_bar: bool,
+    /// Keep the adaptive bar stretched while any visible, uncloaked maximized window exists on the monitor.
+    pub adaptive_keep_stretched: bool,
+    /// Hide the in-bar media widget (width 0) while nothing is playing.
+    pub hide_idle_media: bool,
+    /// Windows key and Start button open the Search widget instead of the Start menu when Search is on the bar.
+    pub win_key_opens_search: bool,
+    /// Dynamically resize the Search widget left of the divider (40..260 px) so both sides stay balanced.
+    pub auto_balance_search: bool,
     /// Auto-hide motion: "slide" | "fade" | "scale" (« Moderne »: sinks while it shrinks and fades).
     pub auto_hide_style: String,
     /// « Contour » (every theme): the bar border, its inner lip, the tile rings and the glass rim. Off = no line at all.
@@ -429,6 +437,10 @@ impl Default for Settings {
             dock_offset: DEFAULT_DOCK_OFFSET,
             full_width: false,
             adaptive_bar: false,
+            adaptive_keep_stretched: false,
+            hide_idle_media: false,
+            win_key_opens_search: false,
+            auto_balance_search: false,
             auto_hide_style: "slide".into(),
             bar_outline: true,
             time_format: "auto".into(),
