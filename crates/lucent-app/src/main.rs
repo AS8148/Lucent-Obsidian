@@ -564,7 +564,6 @@ struct Bar {
     thumbs: Vec<(i64, [f32; 4])>,
     /// A hover delay ends then: draw again.
     wake_at: Option<Instant>,
-    /// Time origin for the animated cover.
     made: Instant,
     /// Current blend of the cover art and when its drifting band was last uploaded.
     cover: Option<Arc<image::RgbaImage>>,
@@ -578,7 +577,7 @@ struct Bar {
     /// The GPU side changed (capture, icon, picture, size): present even if the scene is the same.
     dirty: bool,
     /// Hash of the last presented scene.
-    last_scene: Option<u64>,
+    last_scene: u64,
     /// Theme whose stone is in the Start picture's texture (None: the user's picture, or none).
     stone: Option<String>,
 }
@@ -871,17 +870,14 @@ impl Bar {
         // back meanwhile: measured on the RTX 5070, the bar's 16-49 ms frames cost the genie eight of its
         // forty-five frames (33-67 ms gaps), and holding them put every frame back on 16.7 ms.
         let genie = lucent_core::win32::genie::busy();
-        let changed = self.dirty || Some(scene) != self.last_scene;
+        let changed = self.dirty || scene != self.last_scene;
         if changed && !genie {
             self.dirty = false;
+            self.last_scene = scene;
             self.window.pre_present_notify();
             let started = Instant::now();
-            if self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) {
-                if self.last_scene.is_none() {
-                    lucent_core::win32::exit_log(&format!("lucent-obsidian: {} first frame presented at {:?} ({} quads, {} texts)", self.label, Self::rect_of(screen), frame.quads.len(), frame.texts.len()));
-                }
-                self.last_scene = Some(scene);
-            } else {
+            // The scene cache is valid only after the swapchain accepts the frame.
+            if !self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) {
                 self.dirty = true;
                 if cfg!(debug_assertions) {
                     eprintln!("lucent-obsidian: {} frame not presented", self.label);
@@ -1577,7 +1573,7 @@ impl App {
             focused: false,
             accepts_files: false,
             dirty: true,
-            last_scene: None,
+            last_scene: 0,
             stone: None,
         };
         bar.dock.set_layout(self.layout_of(&bar.monitor));
@@ -1630,7 +1626,6 @@ impl App {
                     self.capture_started = true;
                     graphics::start(self.sink.clone());                }
                 let extras = self.bars.len() > 1 && !self.snapshot() && self.settings.glass_all_monitors;
-                graphics::set_paused(!self.bars[0].shown);
                 // A main bar with its own flat look (bars per screen) takes no capture and stays capturable.
                 graphics::configure(Some(self.bars[0].hwnd.0 as isize), self.bars[0].body == Body::Live, self.snapshot(), extras);
                 // Extra rects sent before `configure` enabled them were dropped.
@@ -1640,6 +1635,8 @@ impl App {
                 }
             }
             self.sync_watch();
+            // No desktop capture until the watcher allows the first show.
+            graphics::set_paused(true);
             set_overlays_hidden(false);
         }
         self.sync_bands();
@@ -3235,7 +3232,7 @@ impl App {
     fn on_first_show(&mut self, index: usize, event_loop: &ActiveEventLoop) {
         let Some(t) = self.taskbar.as_mut().filter(|t| !t.applied()) else { return };
         let Some(bar) = self.bars.get(index) else { return };
-        if !bar.shown || !bar.visible() || bar.dirty || bar.last_scene.is_none()
+        if !bar.shown || !bar.visible() || bar.dirty
             || !pill_on_monitor(bar.to_screen(bar.dock.screen_pill()), bar.monitor_rect) {
             return;
         }
@@ -4360,28 +4357,6 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_startup_uses_current_client_size_after_a_temporary_resize() {
-        let placed = RECT { left: -1920, top: 820, right: 0, bottom: 1104 };
-        let left = RECT { left: -1920, top: 8, right: 0, bottom: 1088 };
-        let mut dock = Dock::new(Settings::default(), Lang::En);
-        for (size, visible) in [(PhysicalSize::new(1440, 790), false), (PhysicalSize::new(1920, 284), true), (PhysicalSize::new(0, 0), true)] {
-            let client = dock_client_rect(placed, size);
-            dock.set_window((client.right - client.left) as f32, (client.bottom - client.top) as f32);
-            let [_, y, _, h] = dock.screen_target_pill();
-            assert_eq!(pill_on_monitor([-1600.0, placed.top as f32 + y, 1280.0, h], left), visible);
-        }
-    }
-
-    #[test]
-    fn startup_accepts_the_left_monitor_but_not_a_slid_away_bar() {
-        let left = RECT { left: -1920, top: 8, right: 0, bottom: 1088 };
-        assert!(pill_on_monitor([-1600.0, 1020.0, 1280.0, 62.0], left));
-        assert!(!pill_on_monitor([-1600.0, 1086.0, 1280.0, 62.0], left));
-        assert!(!pill_on_monitor([320.0, 1020.0, 1280.0, 60.0], left));
-        assert!(!pill_on_monitor([-960.0, 1020.0, 0.0, 0.0], left));
-    }
-
-    #[test]
     fn all_bars_changes_reach_a_screen_with_its_own_look() {
         let old = Settings::default();
         let mut own = Settings { theme: "black".into(), dock_offset: 7.0, ..old.clone() };
@@ -4414,6 +4389,28 @@ mod tests {
         assert_eq!(pill_luminance(&px, 8, [0, 0, 2, 2]), 0.0);
         // Pure blue (B first in BGRA) weighs 0.0722.
         assert!((pill_luminance(&[255, 0, 0, 255], 1, [0, 0, 1, 1]) - 0.0722).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fullscreen_startup_uses_current_client_size_after_a_temporary_resize() {
+        let placed = RECT { left: -1920, top: 820, right: 0, bottom: 1104 };
+        let left = RECT { left: -1920, top: 8, right: 0, bottom: 1088 };
+        let mut dock = Dock::new(Settings::default(), Lang::En);
+        for (size, visible) in [(PhysicalSize::new(1440, 790), false), (PhysicalSize::new(1920, 284), true), (PhysicalSize::new(0, 0), true)] {
+            let client = dock_client_rect(placed, size);
+            dock.set_window((client.right - client.left) as f32, (client.bottom - client.top) as f32);
+            let [_, y, _, h] = dock.screen_target_pill();
+            assert_eq!(pill_on_monitor([-1600.0, placed.top as f32 + y, 1280.0, h], left), visible);
+        }
+    }
+
+    #[test]
+    fn startup_accepts_the_left_monitor_but_not_a_slid_away_bar() {
+        let left = RECT { left: -1920, top: 8, right: 0, bottom: 1088 };
+        assert!(pill_on_monitor([-1600.0, 1020.0, 1280.0, 62.0], left));
+        assert!(!pill_on_monitor([-1600.0, 1086.0, 1280.0, 62.0], left));
+        assert!(!pill_on_monitor([320.0, 1020.0, 1280.0, 60.0], left));
+        assert!(!pill_on_monitor([-960.0, 1020.0, 0.0, 0.0], left));
     }
 
     #[test]
