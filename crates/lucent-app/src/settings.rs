@@ -860,6 +860,7 @@ fn build() -> Table {
         }),
     )
     .show = |s| s.auto_hide_dock || s.desktop_only;
+    b.row(K("settings.appAttentionFlash"), None, toggle!(app_attention_flash));
     b.row(K("settings.desktopOnly"), Some("settings.desktopOnlyHint"), toggle!(desktop_only));
     b.row(K("settings.dwellReveal"), None, toggle!(fullscreen_dwell_reveal)).show = |s| (s.hide_on_fullscreen || s.hide_on_maximized) && !(s.keep_other_screens && s.dock_all_monitors);
     b.row(

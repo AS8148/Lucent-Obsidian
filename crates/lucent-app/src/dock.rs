@@ -6,12 +6,16 @@
 //! at the bottom of a window as wide as the monitor's work area, so it can grow and menus can open anywhere without
 //! a swapchain resize. Every item glides to its slot (exponential spring); the capsule width follows the row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use lucent_core::i18n::{self, Dock as Str, Lang};
 use lucent_core::storage::settings::Settings;
 use lucent_core::win32::apps_enum::AppEntry;
 use lucent_render::{Hover, Quad, Text, TextDraw, TextStyle};
+
+#[path = "dock_attention.rs"]
+pub mod attention;
 
 use crate::hover::Droplet;
 use crate::ui::icons::{Layers, Media};
@@ -49,6 +53,7 @@ const VOL_SHOWN: f32 = 1.4;
 
 /// The app-name label's gap above the capsule (clears the magnified icon and the glass bulge).
 const LABEL_GAP: f32 = 12.0;
+const ATTENTION_HALF_PERIOD: Duration = Duration::from_millis(500);
 
 /// Text shaping for layout; `lucent_render::Text` in the app, a stub in tests.
 pub trait Measure {
@@ -416,6 +421,8 @@ pub struct Dock {
     start_list: Option<Vec<serde_json::Value>>,
     /// The window's distance from its edge as main.rs last placed it (CSS px, toward the screen centre).
     pub placed: f32,
+    attention_apps: HashSet<String>,
+    attention_phase: Option<(bool, Instant)>,
     /// A second command an action asked for (Â« Ã‰pingler au dock et au menu DÃ©marrer Â»).
     pub pending_cmd: Option<Command>,
     /// Widget side effects chosen in the dock's own menu (hidden icons, Start power): sent with the next frame.
@@ -564,6 +571,8 @@ impl Dock {
             start_pins: Vec::new(),
             start_list: None,
             placed: 0.0,
+            attention_apps: HashSet::new(),
+            attention_phase: None,
             pending_cmd: None,
             pending_acts: Vec::new(),
             fold: None,
@@ -1127,6 +1136,30 @@ impl Dock {
         }).map(|(k, _)| k).filter(|k| *k != Key::Separator && *k != Key::Empty)
     }
 
+    /// Returns whether an attention change needs a redraw. The app list and drag order stay intact.
+    pub fn set_attention_apps(&mut self, apps: HashSet<String>) -> bool {
+        if self.attention_apps == apps {
+            return false;
+        }
+        self.attention_apps = apps;
+        true
+    }
+
+    fn attention_frame(&mut self, now: Instant, slots: &[(usize, f32, f32)]) -> (f32, Option<f32>) {
+        let active = self.settings.app_attention_flash && !self.attention_apps.is_empty() && self.slide_target == 0.0
+            && slots.iter().any(|&(i, _, _)| self.apps.get(i).is_some_and(|a| self.attention_apps.contains(&a.id)));
+        if !active {
+            self.attention_phase = None;
+            return (1.0, None);
+        }
+        let (dim, due) = self.attention_phase.get_or_insert((true, now + ATTENTION_HALF_PERIOD));
+        if now >= *due {
+            *dim = !*dim;
+            *due = now + ATTENTION_HALF_PERIOD;
+        }
+        (if *dim { 0.2 } else { 1.0 }, Some((*due - now).as_secs_f32()))
+    }
+
     /// Apply a fresh app list (saved order first); returns the icon keys the loader must fetch.
     pub fn set_apps(&mut self, list: Vec<AppEntry>) -> Vec<String> {
         if self.drag.is_some() {
@@ -1514,6 +1547,7 @@ impl Dock {
         let (cx, cy) = (self.cursor.0 - pill[0], self.cursor.1 - pill[1]);
         let over = in_capsule(pill, self.radius(), self.cursor);
         let slots: Vec<(usize, f32, f32)> = self.layout.slots();
+        let (attention_opacity, attention_wake) = self.attention_frame(Instant::now(), &slots);
         let strip: Vec<(f32, f32)> = slots.iter().map(|&(i, _, w)| (pill[2] / 2.0 + self.pos.get(&self.key(Node::App(i))).copied().unwrap_or(0.0) - w / 2.0, w)).collect();
         let bulge = if self.settings.glass_bulge { magnify::GLASS_BULGE } else { 0.0 };
         let cap = magnify::max_icon_scale(self.size.height / 2.0, self.size.icon / 2.0, 0.0, self.size.height, bulge, magnify::MAG_LIFT);
@@ -1633,10 +1667,10 @@ impl Dock {
             Some((x, w)) => {
                 let pill = self.pill();
                 let (r, from) = ([x, pill[1] - 200.0, w, pill[3] + 400.0], (p.quads.len(), p.texts.len()));
-                p.clipped(r, |p| self.paint_apps(p, m, &slots, hovered.as_ref()));
+                p.clipped(r, |p| self.paint_apps(p, m, &slots, hovered.as_ref(), attention_opacity));
                 p.fade_ends(m, from, r, self.fades(0));
             }
-            None => self.paint_apps(&mut p, m, &slots, hovered.as_ref()),
+            None => self.paint_apps(&mut p, m, &slots, hovered.as_ref(), attention_opacity),
         }
         self.paint_end(&mut p, m, hovered.as_ref());
         // Widget tiles: their slot, the card height centred in the capsule.
@@ -1743,7 +1777,7 @@ impl Dock {
                 t.color[3] *= fade;
             }
         }
-        let wake = [wake, wave_wake].into_iter().flatten().reduce(f32::min);
+        let wake = [wake, wave_wake, attention_wake].into_iter().flatten().reduce(f32::min);
         Frame { pill: self.screen_pill(), hover: if self.side() { Hover::default() } else { self.hover() }, quads, texts, over, moving, wake: if moving { None } else { wake }, acts, focus, load_icons, load_pictures }
     }
 
@@ -1826,7 +1860,7 @@ impl Dock {
         }
     }
 
-    fn paint_apps(&self, p: &mut Painter, m: &mut dyn Measure, slots: &[(usize, f32, f32)], hovered: Option<&Key>) {
+    fn paint_apps(&self, p: &mut Painter, m: &mut dyn Measure, slots: &[(usize, f32, f32)], hovered: Option<&Key>, attention_opacity: f32) {
         let t = &self.theme;
         let pill = self.pill();
         let pill_cy = pill[1] + pill[3] / 2.0;
@@ -1847,11 +1881,12 @@ impl Dock {
             let size = self.size.icon * mo.scale * press;
             let (icx, icy) = (r[0] + r[2] / 2.0, if self.top() { pill_cy - mo.lift } else { pill_cy + mo.lift });
             let all_min = !app.windows.is_empty() && app.windows.iter().all(|w| w.is_minimized);
-            let icon = Quad::new(icx - size / 2.0, icy - size / 2.0, size, size, [0.0; 4]).opacity(a * if all_min && self.settings.dim_minimized { self.settings.minimized_opacity as f32 } else { 1.0 });
+            let glyph_alpha = if self.attention_apps.contains(&app.id) { a * attention_opacity } else { a };
+            let icon = Quad::new(icx - size / 2.0, icy - size / 2.0, size, size, [0.0; 4]).opacity(glyph_alpha * if all_min && self.settings.dim_minimized { self.settings.minimized_opacity as f32 } else { 1.0 });
             let layers = self.icons.peek(&app.icon_key);
             quads.push(match layers {
                 Some(layer) => icon.icon(layer),
-                None => Quad::new(icx - size / 2.0, icy - size / 2.0, size, size, t.track).radius(size * 0.22).opacity(a),
+                None => Quad::new(icx - size / 2.0, icy - size / 2.0, size, size, t.track).radius(size * 0.22).opacity(glyph_alpha),
             });
             // Running / focused indicator under the icon, with a soft accent glow on the focused app.
             let dw = self.dots.get(&app.id).copied().unwrap_or(0.0);
@@ -3057,6 +3092,20 @@ mod tests {
         d.pointer_move(p);
         d.pointer_down(b, p);
         d.pointer_up(b, p, &mut Fixed, 1.0)
+    }
+
+    #[test]
+    fn attention_only_wakes_while_a_listed_icon_needs_it() {
+        let mut d = dock(Lang::En);
+        d.settings.app_attention_flash = true;
+        let slots = d.layout.slots();
+        let now = Instant::now();
+        assert!(d.set_attention_apps(HashSet::from(["a".to_string()])));
+        assert_eq!(d.attention_frame(now, &slots), (0.2, Some(0.5)));
+        assert_eq!(d.attention_frame(now + ATTENTION_HALF_PERIOD, &slots), (1.0, Some(0.5)));
+        assert!(!d.set_attention_apps(HashSet::from(["a".to_string()])));
+        assert!(d.set_attention_apps(HashSet::from(["absent".to_string()])));
+        assert_eq!(d.attention_frame(now, &slots), (1.0, None));
     }
 
     #[test]

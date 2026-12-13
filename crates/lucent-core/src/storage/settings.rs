@@ -197,6 +197,7 @@ pub struct Settings {
     pub theme: String,
     pub size: String,
     pub position: String,
+    pub app_attention_flash: bool,
     pub monitor: Option<String>,
     /// The screen was picked in Settings › Dock: the dock stays there instead of following the cursor to another
     /// screen's edge (auto-hide then reacts on that screen only). Off: it follows, as before.
@@ -369,6 +370,7 @@ impl Default for Settings {
             theme: "beige".into(), // the Lucent icon colour; a new install starts in Lucent, not the WinGlass glass
             size: "medium".into(),
             position: "bottom".into(),
+            app_attention_flash: false,
             monitor: None,
             monitor_pinned: false,
             taskbar_mode: "completely_hidden".into(),
