@@ -647,28 +647,30 @@ impl<'a> Ui<'a> {
 
     /// Switch, 34 x 20 (`x` = its start). True on a click. Same look as `glass_toggle`.
     pub fn toggle(&mut self, x: f32, cy: f32, on: bool) -> bool {
-        self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on, Self::SILVER_TRACK)
+        self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on, Self::SILVER_TRACK, None)
     }
 
-    /// The Settings window's larger switch, 46 x 26 (`x` = its start).
-    pub fn toggle_large(&mut self, x: f32, cy: f32, on: bool) -> bool {
-        self.lens_switch([x, cy - crate::widgets::ls(13.0), 46.0, 26.0], on, Self::SILVER_TRACK)
+    /// Settings switch keyed by a stable logical id so scrolling never reuses another row's animation state.
+    pub fn toggle_large_id(&mut self, id: u64, x: f32, cy: f32, on: bool) -> bool {
+        self.lens_switch([x, cy - crate::widgets::ls(13.0), 46.0, 26.0], on, Self::SILVER_TRACK, Some(id))
     }
 
     /// The Start menu's switch, 36 x 20.
     pub fn glass_toggle(&mut self, x: f32, cy: f32, on: bool) -> bool {
         let track = self.t().track;
         let off = [lighten(track, 0.06), track, lighten(track, -0.05)];
-        self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on, off)
+        self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on, off, None)
     }
 
     const SILVER_TRACK: [Rgba; 3] = [[0.93, 0.94, 0.96, 0.96], [0.84, 0.85, 0.88, 0.95], [0.76, 0.77, 0.81, 0.95]];
 
     /// Every switch: a smoky glass pill and a clear glass lens, taller than the pill, that slides over it and lights
     /// a glowing core when on (accent underglow beneath). The lens eases across in ~0.2 s.
-    fn lens_switch(&mut self, r: [f32; 4], on: bool, off: [Rgba; 3]) -> bool {
-        // Keyed by place: a scrolled switch gets a new key and simply starts at rest.
-        let key = self.id_base ^ ((r[0].round() as i64 as u64) << 32) ^ (r[1].round() as i64 as u64) ^ 0x5717_c400;
+    fn lens_switch(&mut self, r: [f32; 4], on: bool, off: [Rgba; 3], stable_id: Option<u64>) -> bool {
+        let key = match stable_id {
+            Some(id) => self.id_base ^ id ^ 0x5717_c400,
+            None => self.id_base ^ ((r[0].round() as i64 as u64) << 32) ^ (r[1].round() as i64 as u64) ^ 0x5717_c400,
+        };
         let target = if on { 1.0 } else { 0.0 };
         let now = std::time::Instant::now();
         let mut p = match self.input.anim.get(&key) {
