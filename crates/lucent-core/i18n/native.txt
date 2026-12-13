@@ -144,3 +144,4 @@ In use|En uso|In Verwendung|Kullanımda|قيد الاستخدام|使用中|Em u
 Automatic|Automático|Automatisch|Otomatik|تلقائي|自動|Automático|Automatico|Автоматически|자동|自动|Automatisch|خودکار|Автоматично|Automatycznie
 Integrated (iGPU)|Integrada (iGPU)|Integriert (iGPU)|Tümleşik (iGPU)|مدمجة (iGPU)|内蔵 (iGPU)|Integrada (iGPU)|Integrata (iGPU)|Встроенная (iGPU)|내장 (iGPU)|核显 (iGPU)|Geïntegreerd (iGPU)|یکپارچه (iGPU)|Вбудована (iGPU)|Zintegrowana (iGPU)
 Discrete (dGPU)|Dedicada (dGPU)|Dediziert (dGPU)|Ayrık (dGPU)|منفصلة (dGPU)|外付け (dGPU)|Dedicada (dGPU)|Dedicata (dGPU)|Дискретная (dGPU)|외장 (dGPU)|独显 (dGPU)|Apart (dGPU)|مستقل (dGPU)|Дискретна (dGPU)|Dedykowana (dGPU)
+Extra dock height|Altura adicional del dock|Zusätzliche Dock-Höhe|Ek çubuk yüksekliği|ارتفاع إضافي للشريط|ドックの追加の高さ|Altura adicional da barra|Altezza aggiuntiva del dock|Дополнительная высота панели|독 추가 높이|程序坞额外高度|Extra dockhoogte|ارتفاع اضافی نوار|Додаткова висота дока|Dodatkowa wysokość paska
