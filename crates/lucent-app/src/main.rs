@@ -2860,7 +2860,7 @@ impl App {
                 }
             }
             // With a bar per screen, a screen's own edge may have moved: the watcher always hears it.
-            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.fullscreen_dwell_reveal) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.fullscreen_dwell_reveal) {
+            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.fullscreen_dwell_reveal, new.adaptive_split_stretch) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.fullscreen_dwell_reveal, old.adaptive_split_stretch) {
                 // A dock slid away while auto-hide goes off comes back now (desktop-only: the watcher decides).
                 if !new.auto_hide_dock && !new.desktop_only {
                     for bar in self.bars.iter_mut().filter(|b| b.auto_hidden) {
@@ -2872,11 +2872,13 @@ impl App {
                     }
                 }
                 self.sync_watch();
-                self.sync_media_monitor();
                 // The watcher never hides a dock whose place it does not know.
                 for (i, bar) in self.bars.iter_mut().enumerate() {
                     bar.sync_hit(i, &self.watch);
                 }
+            }
+            if new.per_monitor_media != old.per_monitor_media {
+                self.sync_media_monitor();
             }
             self.sync_bands();
         }
