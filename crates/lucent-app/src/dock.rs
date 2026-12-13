@@ -2597,13 +2597,20 @@ impl Dock {
         }
     }
 
-    /// Whether the Win-key / Start-button target (Start menu, or Search when `win_key_opens_search` is on) is open.
+    /// Whether the Win-key target (Start menu, or Search when `win_key_opens_search` is on) is open.
     pub fn win_target_open(&self) -> bool {
         self.widgets.win_target_open(self.settings.win_key_opens_search)
     }
 
-    /// Open or close the Start menu (or Search when `win_key_opens_search` is on); true = now open.
+    /// Open or close the Start menu (clicking the Lucent/Start mark); true = now open.
     pub fn toggle_start(&mut self) -> bool {
+        self.close_preview();
+        self.menu = None;
+        self.widgets.toggle_menu()
+    }
+
+    /// Open or close the Windows-key target (Search when `win_key_opens_search` is on, else Start menu).
+    pub fn toggle_win_key(&mut self) -> bool {
         self.close_preview();
         self.menu = None;
         if self.settings.win_key_opens_search {
