@@ -688,15 +688,6 @@ mod tests {
     use super::{DEFAULT_FROST_LEVEL, DEFAULT_MINIMIZED_OPACITY, MAX_CUSTOM_CSS, Settings};
 
     #[test]
-    fn settings_window_pinning_is_opt_in_and_persists() {
-        let (mut settings, _) = Settings::parse("{}");
-        assert!(!settings.settings_always_on_top);
-        settings.settings_always_on_top = true;
-        let (saved, _) = Settings::parse(&serde_json::to_string(&settings).unwrap());
-        assert!(saved.settings_always_on_top);
-    }
-
-    #[test]
     fn the_start_button_picture_is_only_ever_one_of_our_media_files() {
         let (s, _) = Settings::parse(r#"{"schema":7,"startButtonImagePath":"frame-17.gif","startButtonWide":true,"startButtonFit":"contain"}"#);
         assert_eq!(s.start_button_image_path.as_deref(), Some("frame-17.gif"));
@@ -821,6 +812,15 @@ mod tests {
             s.size = size.into();
             assert_eq!(s.dock_height(), height);
         }
+    }
+
+    #[test]
+    fn settings_window_pinning_is_opt_in_and_persists() {
+        let (mut settings, _) = Settings::parse("{}");
+        assert!(!settings.settings_always_on_top);
+        settings.settings_always_on_top = true;
+        let (saved, _) = Settings::parse(&serde_json::to_string(&settings).unwrap());
+        assert!(saved.settings_always_on_top);
     }
 
     #[test]
