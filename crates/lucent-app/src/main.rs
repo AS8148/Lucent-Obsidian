@@ -20,6 +20,14 @@
 //! settings in `%APPDATA%\lucent\lucent.db`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// Signals RivaTuner Statistics Server (RTSS) not to hook this process or draw its OSD overlay
+/// over the dock's DirectComposition/DX12 swapchain. Users can still override with `ForceHooking=1`
+/// in RTSS if desired.
+#[used]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static RTSSHooksCompatibility: u32 = 0;
+
 mod ambiance;
 mod automations;
 mod diag;
