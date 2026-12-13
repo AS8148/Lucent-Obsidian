@@ -569,7 +569,9 @@ impl Widgets {
     }
 
     /// Paint every tile (rects from the dock layout) and the open flyout. `window` = its size, CSS px.
-    pub fn paint(&mut self, out: &mut Frame, cx: &CxParts, m: &mut dyn Measure, tiles: &[(usize, [f32; 4])], window: (f32, f32), dt: f32) {
+    /// `flyout_theme` is used for the flyout card so adaptive dark bar ink never turns dark-on-dark inside
+    /// a dark glass flyout.
+    pub fn paint(&mut self, out: &mut Frame, cx: &CxParts, flyout_theme: &crate::ui::theme::Theme, m: &mut dyn Measure, tiles: &[(usize, [f32; 4])], window: (f32, f32), dt: f32) {
         out.acts.append(&mut self.pending);
         let mut toggles = Vec::new();
         let open = self.open_index();
@@ -616,7 +618,8 @@ impl Widgets {
             out.acts.extend(acts);
             out.moving = true;
         }
-        self.paint_flyout(out, cx, m, window, dt);
+        let flyout_cx = CxParts { theme: flyout_theme, ..*cx };
+        self.paint_flyout(out, &flyout_cx, m, window, dt);
     }
 
     fn paint_flyout(&mut self, out: &mut Frame, cx: &CxParts, m: &mut dyn Measure, window: (f32, f32), dt: f32) {

@@ -272,18 +272,20 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let luma = dot(col, vec3f(0.2126, 0.7152, 0.0722));
     col = max(mix(vec3f(luma), col, u_vibrancy()), vec3f(0.0));
 
-    // Adaptive veil from the scene luminance, then a faint white lift.
+    // Adaptive veil from the scene luminance; the faint white lift keeps the pane visible on pitch black
+    // and fades out over bright backdrops so white windows are not pushed back to flat white.
+    let bright = smoothstep(0.45, 0.95, u_lum());
     let veil = clamp(0.26 * cu.tint.a + 0.07 * smoothstep(0.35, 0.95, u_lum()) + 0.04 * smoothstep(0.55, 0.98, luma), 0.0, 0.9);
     col = mix(col, cu.tint.rgb, veil);
-    col = mix(col, vec3f(1.0), 0.02 + 0.2 * cu.tint.a);
+    col = mix(col, vec3f(1.0), (0.02 + 0.2 * cu.tint.a) * (1.0 - smoothstep(0.35, 0.85, u_lum())));
 
     // Chosen glass tint sweeping left -> right across the palette.
     let sweep = mix(mix(cu.amb0.rgb, cu.amb1.rgb, clamp(puv.x * 2.0, 0.0, 1.0)), cu.amb2.rgb, clamp(puv.x * 2.0 - 1.0, 0.0, 1.0));
     col = mix(col, mix(col * sweep * 1.7, sweep, 0.5), 0.6 * u_tintFill());
 
-    // Soft inner ambient shadow, heavier along the bottom.
+    // Soft inner ambient shadow, heavier along the bottom (slightly stronger over bright windows for separation).
     let innerSh = smoothstep(-16.0 * dpr, 0.0, d);
-    col *= 1.0 - 0.07 * innerSh * innerSh * (0.55 + 0.45 * clamp(-n.y, 0.0, 1.0));
+    col *= 1.0 - (0.07 + 0.05 * bright) * innerSh * innerSh * (0.55 + 0.45 * clamp(-n.y, 0.0, 1.0));
 
     let amb = cu.amb0.rgb;
     let hl = mix(vec3f(1.0), amb, 0.62 * u_ambientMix());
@@ -291,18 +293,20 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
 
     let top = smoothstep(0.0, 0.95, n.y);
     let bottom = smoothstep(0.25, 0.9, -n.y);
+    // White speculars clip to flat white on bright windows; ease them back there while dark scenes stay untouched.
+    let specScale = 1.0 - 0.35 * bright * (1.0 - u_ambientMix());
     // Layer 1: crisp 1px Fresnel edge, brightest on top.
     let fresnel = smoothstep(-1.0 * dpr, 0.0, d) * (1.0 - smoothstep(0.0, 0.6 * dpr, d));
-    col = mix(col, hl, min(fresnel * max(u_rim(), dropW) * (0.18 + 0.34 * top + 0.12 * bottom) * (1.0 + 1.6 * dropW), 1.0));
-    // Definition line just inside the rim, only over bright desktops.
-    let defLine = smoothstep(-2.4 * dpr, -1.6 * dpr, d) * (1.0 - smoothstep(-1.2 * dpr, -0.8 * dpr, d));
-    col *= 1.0 - defLine * 0.2 * smoothstep(0.45, 0.95, u_lum()) * step(0.001, u_rim());
+    col = mix(col, hl, min(fresnel * max(u_rim(), dropW) * (0.18 + 0.34 * top + 0.12 * bottom) * (1.0 + 1.6 * dropW) * specScale, 1.0));
+    // Definition line along the rim, only over bright desktops so white windows do not swallow the outline.
+    let defLine = smoothstep(-2.4 * dpr, -1.2 * dpr, d) * (1.0 - smoothstep(-0.2 * dpr, 0.6 * dpr, d));
+    col *= 1.0 - defLine * 0.24 * bright * step(0.001, u_rim());
     // Layer 2: thick-glass top lip lit from above.
-    col = mix(col, hl, pw(rimF, 1.3) * top * (1.0 - fresnel) * 0.34 * u_rim());
+    col = mix(col, hl, pw(rimF, 1.3) * top * (1.0 - fresnel) * 0.34 * u_rim() * specScale);
     // Polished sheen over the upper glass.
-    col = mix(col, hl, smoothstep(0.05, 1.0, p.y / hp.y) * (1.0 - fresnel) * 0.11 * u_rim());
+    col = mix(col, hl, smoothstep(0.05, 1.0, p.y / hp.y) * (1.0 - fresnel) * 0.11 * u_rim() * specScale);
     // Caustic along the bottom inside edge.
-    col = mix(col, hl, pw(rimF, 1.6) * bottom * (1.0 - fresnel) * 0.14 * u_rim());
+    col = mix(col, hl, pw(rimF, 1.6) * bottom * (1.0 - fresnel) * 0.14 * u_rim() * specScale);
     // Specular glint gliding along the warped rim with the cursor.
     let centreSide = select(smoothstep(0.0, 0.95, -n.y), top, u_edgeDir() > 0.0);
     let band = smoothstep(-5.0 * dpr, -0.5 * dpr, d) * (1.0 - smoothstep(-0.5 * dpr, 0.6 * dpr, d));
@@ -327,7 +331,7 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     // Two-layer drop shadow from the same deformed capsule (light from above), premultiplied black.
     let ds = sdShape(p + vec2f(0.0, 2.0 * dpr), hp, r);
     let dsw = sdShape(p + vec2f(0.0, 5.0 * dpr), hp, r);
-    let contact = 0.13 * (1.0 - smoothstep(-1.0 * dpr, 5.0 * dpr, ds));
+    let contact = (0.13 + 0.07 * bright) * (1.0 - smoothstep(-1.0 * dpr, 5.0 * dpr, ds));
     let penumbra = 1.0 - smoothstep(-4.0 * dpr, 16.0 * dpr, dsw);
     let shadow = contact + 0.1 * penumbra * penumbra - contact * 0.1 * penumbra * penumbra;
     let glow = 0.55 * u_ambientMix() * (1.0 - smoothstep(-6.0 * dpr, 20.0 * dpr, d));

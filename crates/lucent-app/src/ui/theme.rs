@@ -95,6 +95,25 @@ pub fn with_alpha(c: Rgba, a: f32) -> Rgba {
     [c[0], c[1], c[2], c[3] * a]
 }
 
+/// Blend a live-glass theme's bar foreground toward dark ink (`#111113`) over bright backdrops (`ink` 0..1),
+/// ported from Lucent 2.x's `--glass-contrast-boost`. Leaves `menu`, `surface`, `accent`, `sheen` and `shadow`
+/// untouched so dark flyouts and context menus stay readable.
+pub fn adapt_glass_ink(base: &Theme, ink: f32) -> Theme {
+    let t = ink.clamp(0.0, 1.0);
+    if base.body != Body::Live || t <= 0.001 {
+        return base.clone();
+    }
+    let mut out = base.clone();
+    out.text = mix_oklch(base.text, rgba(0x11, 0x11, 0x13, base.text[3]), t);
+    out.muted = mix_oklch(base.muted, rgba(60, 60, 67, 0.78), t);
+    out.faint = mix_oklch(base.faint, rgba(60, 60, 67, 0.48), t);
+    out.card = mix_oklch(base.card, rgba(0, 0, 0, 0.055), t);
+    out.card_hover = mix_oklch(base.card_hover, rgba(0, 0, 0, 0.10), t);
+    out.track = mix_oklch(base.track, rgba(0, 0, 0, 0.14), t);
+    out.border = mix_oklch(base.border, rgba(0, 0, 0, 0.14), t);
+    out
+}
+
 /// How the capsule itself is painted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Body {
@@ -350,5 +369,12 @@ mod tests {
         let (a, b) = (size("medium"), size("medium/20"));
         assert_eq!((b.height, b.height - 2.0 * b.padding), (68.0, a.height - 2.0 * a.padding));
         assert!(tint_palette("clear").is_none() && tint_palette("ocean").is_some());
+
+        // Adaptive glass ink flips live glass foreground to dark ink while preserving dark menu surfaces.
+        let glass = theme("liquid-glass", "#0A84FF");
+        let dark_ink = adapt_glass_ink(&glass, 1.0);
+        assert!(dark_ink.text[0] < 0.1 && dark_ink.text[1] < 0.1 && dark_ink.text[2] < 0.1);
+        assert_eq!(dark_ink.menu, glass.menu);
+        assert_eq!(adapt_glass_ink(&theme("cobalt", "#0A84FF"), 1.0).text, theme("cobalt", "#0A84FF").text);
     }
 }

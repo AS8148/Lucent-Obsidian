@@ -82,6 +82,7 @@ pub struct Panel {
     pub live: Option<String>,
     inner: [f32; 4],
     lum: f32,
+    ink: f32,
     /// Deep matte frost over the live desktop (Settings, System Settings style): heavy blur, no lens refraction.
     pub matte: bool,
 }
@@ -147,6 +148,7 @@ impl Panel {
             live: None,
             inner: [0.0, 0.0, 32.0, 16.0],
             lum: 0.0,
+            ink: 0.0,
         };
         panel.place(pos);
         Ok(panel)
@@ -202,9 +204,10 @@ impl Panel {
             let inner = [x, y, ((card.right - card.left).max(0) as u32).min(f.width - x), ((card.bottom - card.top).max(0) as u32).min(f.height - y)];
             (inner, crate::pill_luminance(&f.bgra, f.width, inner))
         });
-        let Some((inner, lum)) = got else { return };
+        let Some((inner, (lum, rel_lum))) = got else { return };
         self.inner = inner.map(|v| v as f32);
         self.lum = lum;
+        self.ink = crate::ink_target(rel_lum, self.ink);
         self.dirty = true;
         self.window.request_redraw();
     }
@@ -382,9 +385,11 @@ impl Panel {
         let mut p = Painter::new(s, win);
         let card = self.card_rect();
         // Controls inside the card are concentric with it (`concentric(radius, padding)`).
+        let adapted = (self.is_live() && !self.matte && self.ambient.is_none() && self.ink > 0.001)
+            .then(|| crate::ui::theme::adapt_glass_ink(style.theme, self.ink));
         let parts = CxParts {
             settings: style.settings,
-            theme: style.theme,
+            theme: adapted.as_ref().unwrap_or(style.theme),
             size: style.size,
             lang: style.lang,
             now: chrono::Local::now(),

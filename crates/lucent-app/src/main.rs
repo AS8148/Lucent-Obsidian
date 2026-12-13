@@ -448,22 +448,45 @@ fn cover_frame(img: &image::RgbaImage, t: f32) -> (u32, u32, Vec<u8>) {
     (w, h, px)
 }
 
-/// Mean luminance (0..1, gamma-space Rec.709 weights like the WebGL readback) of the pill area of a BGRA frame,
-/// every 4th pixel each way. The WebGL version read the second blur level back from the GPU; the pixels are
-/// already in RAM here, so no readback.
-fn pill_luminance(bgra: &[u8], width: u32, inner: [u32; 4]) -> f32 {
+/// Mean luminance `(gamma, wcag_relative)` (0..1) of the pill area of a BGRA frame, every 4th pixel each way.
+/// `gamma` uses Rec.709 weights on sRGB bytes (matching `glass.wgsl` and `bright_diffusion`); `wcag_relative`
+/// linearises sRGB per WCAG 2.x for foreground dark-ink switching (`ink_target`).
+fn pill_luminance(bgra: &[u8], width: u32, inner: [u32; 4]) -> (f32, f32) {
+    static SRGB_LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|v| {
+            let c = v as f32 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        })
+    });
+    let lut = &*SRGB_LINEAR;
     let [x0, y0, w, h] = inner;
-    let (mut sum, mut n) = (0.0f32, 0u32);
+    let (mut sum, mut rel, mut n) = (0.0f32, 0.0f32, 0u32);
     for y in (y0..y0 + h).step_by(4) {
         for x in (x0..x0 + w).step_by(4) {
             let i = ((y * width + x) * 4) as usize;
             if let Some(px) = bgra.get(i..i + 3) {
                 sum += 0.2126 * px[2] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[0] as f32;
+                rel += 0.2126 * lut[px[2] as usize] + 0.7152 * lut[px[1] as usize] + 0.0722 * lut[px[0] as usize];
                 n += 1;
             }
         }
     }
-    if n == 0 { 0.0 } else { sum / n as f32 / 255.0 }
+    if n == 0 { (0.0, 0.0) } else { (sum / n as f32 / 255.0, rel / n as f32) }
+}
+
+/// Dark ink of Frost White (`#111113`), the foreground the dock switches to over bright desktops.
+const INK_L: f32 = 0.0056;
+
+fn contrast_ratio(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Whether the foreground should switch to dark ink (`1.0`) or stay white (`0.0`) over a backdrop of WCAG
+/// relative luminance `bg`. Ink wins once it out-contrasts white (crossover `L ≈ 0.19`); `±0.02` hysteresis
+/// keeps backdrops near the crossover from flickering.
+pub(crate) fn ink_target(bg: f32, current: f32) -> f32 {
+    let margin = if current >= 0.5 { 0.02 } else { -0.02 };
+    if contrast_ratio(INK_L, bg + margin) > contrast_ratio(1.0, bg + margin) { 1.0 } else { 0.0 }
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -539,6 +562,8 @@ struct Bar {
     capture_rect: Option<RECT>,
     lum: f32,
     lum_target: f32,
+    rel_lum_target: f32,
+    ink: f32,
     last_frame: Option<Instant>,
     /// ShowWindow done (a hidden window's swapchain only ever reports Occluded).
     shown: bool,
@@ -712,12 +737,12 @@ impl Bar {
             (f.origin, (f.width, f.height), pill_luminance(&f.bgra, f.width, inner))
         };
         let got = if self.label == MAIN { dxgi_capture::with_latest(read) } else { dxgi_capture::with_extra(&self.label, read) };
-        if let Some((origin, size, lum)) = got {
+        if let Some((origin, size, (lum, rel_lum))) = got {
             // Live glass is excluded from screenshots: this line is the proof a dock gets its capture.
             if cfg!(debug_assertions) && self.frame_size == (0, 0) {
                 eprintln!("lucent-obsidian: {} first frame {}x{}", self.label, size.0, size.1);
             }
-            (self.origin, self.frame_size, self.lum_target) = (origin, size, lum);
+            (self.origin, self.frame_size, self.lum_target, self.rel_lum_target) = (origin, size, lum, rel_lum);
             // Shown (still empty, fully transparent) before the first draw.
             if self.visible() {
                 self.show();
@@ -812,10 +837,14 @@ impl Bar {
         self.last_frame = Some(now);
         let s = self.scale as f32;
         self.sync_stone();
+        // Adaptive luminance and WCAG dark ink, eased like the WebGL version (the first frame jumps straight to it).
+        let k = 1.0 - (-dt / LUM_TAU).exp();
+        self.lum = if self.lum < 0.0 { self.lum_target } else { self.lum + (self.lum_target - self.lum) * k };
+        let ink_goal = if self.live() { ink_target(self.rel_lum_target, self.ink) } else { 0.0 };
+        self.ink = if self.ink < 0.0 { ink_goal } else { self.ink + (ink_goal - self.ink) * k };
+        self.dock.glass_ink = if self.live() { self.ink.max(0.0) } else { 0.0 };
         let frame = self.dock.frame(dt, self.renderer.text(), s);
-        // Adaptive luminance, eased like the WebGL version (the first frame jumps straight to it).
-        self.lum = if self.lum < 0.0 { self.lum_target } else { self.lum + (self.lum_target - self.lum) * (1.0 - (-dt / LUM_TAU).exp()) };
-        let moving = frame.moving || (self.lum_target - self.lum).abs() > 0.004;
+        let moving = frame.moving || (self.lum_target - self.lum).abs() > 0.004 || (ink_goal - self.ink).abs() > 0.002;
 
         self.sync_capture();
         // The cover backdrop drifts: a new band about 20 times a second (a texture change alone presents nothing).
@@ -1530,6 +1559,8 @@ impl App {
             capture_rect: None,
             lum: -1.0,
             lum_target: 0.0,
+            rel_lum_target: 0.0,
+            ink: -1.0,
             last_frame: None,
             shown: false,
             full: false,
@@ -4364,10 +4395,21 @@ mod tests {
                 px[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
             }
         }
-        assert!((pill_luminance(&px, 8, [2, 2, 4, 4]) - 1.0).abs() < 1e-5);
-        assert_eq!(pill_luminance(&px, 8, [0, 0, 2, 2]), 0.0);
+        let (lum, rel) = pill_luminance(&px, 8, [2, 2, 4, 4]);
+        assert!((lum - 1.0).abs() < 1e-5 && (rel - 1.0).abs() < 1e-5);
+        assert_eq!(pill_luminance(&px, 8, [0, 0, 2, 2]), (0.0, 0.0));
         // Pure blue (B first in BGRA) weighs 0.0722.
-        assert!((pill_luminance(&[255, 0, 0, 255], 1, [0, 0, 1, 1]) - 0.0722).abs() < 1e-5);
+        let (bl, brel) = pill_luminance(&[255, 0, 0, 255], 1, [0, 0, 1, 1]);
+        assert!((bl - 0.0722).abs() < 1e-5 && (brel - 0.0722).abs() < 1e-5);
+        // Mid-grey sRGB 128 (~0.502 gamma) linearises to ~0.216 relative luminance.
+        let (gl, grel) = pill_luminance(&[128, 128, 128, 255], 1, [0, 0, 1, 1]);
+        assert!((gl - 128.0 / 255.0).abs() < 1e-4 && (grel - 0.21586).abs() < 1e-3);
+        // WCAG ink crossover (~0.19) with +/-0.02 hysteresis (matches LiquidGlassCanvas.tsx).
+        assert_eq!(ink_target(1.0, 0.0), 1.0);
+        assert_eq!(ink_target(0.05, 1.0), 0.0);
+        assert_eq!(ink_target(0.2, 0.0), 0.0);
+        assert_eq!(ink_target(0.2, 1.0), 1.0);
+        assert!((contrast_ratio(1.0, 0.0) - 21.0).abs() < 1e-5);
     }
 
     #[test]
