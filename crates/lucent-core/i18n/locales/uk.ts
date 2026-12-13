@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const uk: Dictionary = {
+  "settings.desktopDoubleClickIcons": "Подвійне клацання на вільному місці робочого стола показує або приховує піктограми",
   "widget.day-timeline.name": "Стрічка дня",
   "widget.day-timeline.desc": "Сьогоднішні події на одній лінії з позначкою поточного моменту",
   "widget.mic.name": "Мікрофон",
