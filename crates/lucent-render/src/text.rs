@@ -154,7 +154,9 @@ fn load_font_db() -> (fontdb::Database, Option<String>) {
     }
     // Inter (SIL OFL 1.1, fonts/Inter-LICENSE.txt), built into the exe: the UI face everywhere, the closest free
     // match to Apple's SF Pro. Scripts it lacks (Arabic, Thai, CJK…) fall back to the Windows fonts above.
-    db.load_font_data(include_bytes!("../fonts/InterVariable.ttf").to_vec());
+    // fontdb can share the embedded bytes directly with all its database clones.
+    let inter: &'static [u8] = include_bytes!("../fonts/InterVariable.ttf");
+    db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(inter)));
     db.set_sans_serif_family(INTER);
     let has = |name: &str| db.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
     let icons = ["Segoe Fluent Icons", "Segoe MDL2 Assets"].into_iter().find(|n| has(n)).map(str::to_string);

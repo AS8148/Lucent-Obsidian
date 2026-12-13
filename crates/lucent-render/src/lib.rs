@@ -113,11 +113,27 @@ struct CompU {
     fx: [f32; 4],
 }
 
+#[derive(Clone)]
 struct Target {
     tex: wgpu::Texture,
     view: wgpu::TextureView,
     w: u32,
     h: u32,
+}
+
+/// The upsweep can overwrite each smaller downsample once it has been read. Keep the first
+/// half-resolution image for the composite's sharp sample, and use two more half-resolution
+/// targets for the final upsample and the Gaussian ping-pong.
+fn blur_chain<T: Clone>(levels: u32, mut allocate: impl FnMut(u32) -> T) -> Vec<T> {
+    let mut passes: Vec<_> = (1..=levels).map(&mut allocate).collect();
+    for index in (1..levels as usize - 1).rev() {
+        passes.push(passes[index].clone());
+    }
+    let half = allocate(1);
+    passes.push(half.clone());
+    passes.push(allocate(1));
+    passes.push(half);
+    passes
 }
 
 pub struct GlassRenderer {
@@ -136,7 +152,7 @@ pub struct GlassRenderer {
     comp_uniforms: wgpu::Buffer,
     /// Raw capture (BGRA), reused until the captured region changes size.
     source: Option<Target>,
-    /// `levels` down targets, `levels - 1` up targets, then two half-res Gaussian targets; one pass each.
+    /// Output of each blur pass. Some entries refer to the same texture.
     chain: Vec<Target>,
     chain_levels: u32,
     /// Input of each pass (the source, then the previous target).
@@ -521,14 +537,14 @@ impl GlassRenderer {
 
     /// Fill icon layer `layer` (see `ui::UiPipeline::set_icon`).
     pub fn set_icon(&mut self, layer: u32, mips: &[Vec<u8>]) {
-        self.ui.set_icon(&self.queue, layer, mips);
+        self.ui.set_icon(&self.device, &self.queue, layer, mips);
         self.staged(mips.iter().map(Vec::len).sum());
     }
 
     /// The Start button picture, premultiplied RGBA8.
     /// A widget picture layer (album art, image frame), mips from `PICTURE_SIZE` down.
     pub fn set_picture(&mut self, layer: u32, mips: &[Vec<u8>]) {
-        self.ui.set_picture(&self.queue, layer, mips);
+        self.ui.set_picture(&self.device, &self.queue, layer, mips);
         self.staged(mips.iter().map(Vec::len).sum());
     }
 
@@ -545,11 +561,11 @@ impl GlassRenderer {
         let source = self.source.as_ref().expect("source texture");
         let (sw, sh) = (source.w, source.h);
         let size = |level: u32| ((sw as f32 / 2f32.powi(level as i32)).round().max(1.0) as u32, (sh as f32 / 2f32.powi(level as i32)).round().max(1.0) as u32);
-        let mut sizes: Vec<(u32, u32)> = (1..=levels).map(size).collect();
-        sizes.extend((0..levels - 1).map(|i| size(levels - 1 - i)));
-        sizes.extend([size(1), size(1)]);
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        self.chain = sizes.into_iter().map(|(w, h)| target(&self.device, w, h, wgpu::TextureFormat::Rgba8Unorm, usage, "glass chain")).collect();
+        self.chain = blur_chain(levels, |level| {
+            let (w, h) = size(level);
+            target(&self.device, w, h, wgpu::TextureFormat::Rgba8Unorm, usage, "glass chain")
+        });
         let inputs: Vec<&wgpu::TextureView> = std::iter::once(&source.view).chain(self.chain.iter().map(|t| &t.view)).take(self.chain.len()).collect();
         self.blur_groups = inputs
             .into_iter()
@@ -734,6 +750,22 @@ impl GlassRenderer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blur_reuses_targets_without_changing_pass_sizes_or_overwriting_the_sharp_sample() {
+        for levels in 2..=6 {
+            let mut allocations = 0;
+            let passes = super::blur_chain(levels, |level| {
+                allocations += 1;
+                (allocations, level)
+            });
+            let original_levels = (1..=levels).chain((1..levels).rev()).chain([1, 1]);
+            assert!(passes.iter().map(|&(_, level)| level).eq(original_levels));
+            assert_eq!(allocations, levels + 2);
+            assert!(passes.windows(2).all(|pair| pair[0].0 != pair[1].0));
+            assert!(passes[1..].iter().all(|pass| pass.0 != passes[0].0));
+        }
+    }
+
     #[test]
     fn the_glass_shader_validates() {
         let module = naga::front::wgsl::parse_str(include_str!("glass.wgsl")).unwrap_or_else(|e| panic!("{}", e.emit_to_string(include_str!("glass.wgsl"))));
