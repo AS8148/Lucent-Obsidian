@@ -582,7 +582,27 @@ impl Drop for Bar {
     }
 }
 
+// A queued resize can describe a temporary surface from before the theme switch.
+// Always restore the dock layout too, even when the client matches the planned rect again.
+fn size_dock_to_client(dock: &mut Dock, scale: f64, client: PhysicalSize<u32>) {
+    dock.set_window(client.width as f32 / scale as f32, client.height as f32 / scale as f32);
+}
+
 impl Bar {
+    fn sync_client_size(&mut self) {
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let r = self.window_rect;
+        self.renderer.resize(size.width, size.height);
+        self.shared.set_window(RECT { left: r.left, top: r.top, right: r.left + size.width as i32, bottom: r.top + size.height as i32 });
+        size_dock_to_client(&mut self.dock, self.scale, size);
+        self.capture_rect = None;
+        self.sync_capture();
+        self.force();
+    }
+
     fn main(&self) -> bool {
         self.label == MAIN
     }
@@ -615,14 +635,8 @@ impl Bar {
         let r = overlay::bar_rect(base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
         self.dock.placed = self.dock.settings.edge_offset() as f32;
         self.window_rect = r;
-        self.shared.set_window(r);
         overlay::place(self.hwnd, r);
-        let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
-        self.renderer.resize(w, h);
-        self.dock.set_window(w as f32 / self.scale as f32, h as f32 / self.scale as f32);
-        self.capture_rect = None;
-        self.sync_capture();
-        self.force();
+        self.sync_client_size();
     }
 
     /// CSS px in the window -> screen physical px.
@@ -2014,6 +2028,9 @@ impl App {
                         bar.auto_hidden = false;
                         bar.dock.set_hidden(false);
                         if !bar.full {
+                            if bar.frame_size == (0, 0) {
+                                bar.upload_flat();
+                            }
                             bar.show();
                         }
                     }
@@ -2745,6 +2762,7 @@ impl App {
 
         let body = if self.options.test_pill { Body::Pure } else { dock::body_of(&new, dxgi_capture::live_supported()) };
         let gpu_changed = new.gpu_preference != old.gpu_preference;
+        let style_changed = new.theme != old.theme || body != self.body;
         let rebuild = body != self.body || gpu_changed || new.capture_visible != old.capture_visible || new.dock_all_monitors != old.dock_all_monitors || new.glass_all_monitors != old.glass_all_monitors;
         // « Visible dans les captures » / « Mode clair » with the same docks: switch the glass in place. Rebuilding the
         // windows flashed the bar and dropped the open Start menu.
@@ -2798,6 +2816,7 @@ impl App {
                     let extras = n_bars > 1 && !self.options.snapshot && !new.capture_visible && new.glass_all_monitors;
                     graphics::configure(Some(bar.hwnd.0 as isize), bar.body == Body::Live, self.options.snapshot || new.capture_visible, extras);
                 }
+                let replace_surface = bar.dock.settings.theme != own.theme || was != bar.body;
                 bar.dock.apply_settings(own, lang);
                 if new.disabled_modules != old.disabled_modules || new.bars_per_screen != old.bars_per_screen {
                     let l = self.layout_of(&self.bars[i].monitor);
@@ -2807,7 +2826,9 @@ impl App {
                 let load = if apps { bar.dock.set_apps(self.apps.clone()) } else { Vec::new() };
                 let base = bar.base;
                 bar.layout(base);
-                if !bar.live() {
+                // A theme change can leave a stale texture while capture is paused.
+                // Paint the new theme immediately; on_frame replaces this temporary surface.
+                if !bar.live() || replace_surface || style_changed {
                     bar.upload_flat();
                 }
                 for key in load {
@@ -2815,13 +2836,16 @@ impl App {
                 }
             }
             // With a bar per screen, a screen's own edge may have moved: the watcher always hears it.
-            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.fullscreen_dwell_reveal) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.fullscreen_dwell_reveal) {
+            if style_changed || new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.fullscreen_dwell_reveal) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.fullscreen_dwell_reveal) {
                 // A dock slid away while auto-hide goes off comes back now (desktop-only: the watcher decides).
                 if !new.auto_hide_dock && !new.desktop_only {
                     for bar in self.bars.iter_mut().filter(|b| b.auto_hidden) {
                         bar.auto_hidden = false;
                         bar.dock.set_hidden(false);
                         if !bar.full {
+                            if bar.frame_size == (0, 0) {
+                                bar.upload_flat();
+                            }
                             bar.show();
                         }
                     }
@@ -3682,21 +3706,13 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::Resized(_) => {
                 let bar = &mut self.bars[i];
                 if overlay::restore_if_minimized(bar.hwnd, bar.window_rect) {
                     return;
                 }
-                bar.renderer.resize(size.width, size.height);
-                // Windows (a DPI change, a size clamp, another program) gave the window another size than the one placed:
-                // draw for the real one. Drawing for the planned size stretched the bar into the window (squashed icons).
-                let r = bar.window_rect;
-                if size.width > 0 && size.height > 0 && (size.width as i32, size.height as i32) != (r.right - r.left, r.bottom - r.top) {
-                    // `window_rect` stays the planned one: the next placement asks for it again.
-                    bar.shared.set_window(RECT { left: r.left, top: r.top, right: r.left + size.width as i32, bottom: r.top + size.height as i32 });
-                    bar.dock.set_window(size.width as f32 / bar.scale as f32, size.height as f32 / bar.scale as f32);
-                }
-                bar.force();
+                bar.sync_client_size();
+                bar.sync_hit(i, &self.watch);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
@@ -4368,6 +4384,21 @@ mod tests {
         assert_eq!(pill_luminance(&px, 8, [0, 0, 2, 2]), 0.0);
         // Pure blue (B first in BGRA) weighs 0.0722.
         assert!((pill_luminance(&[255, 0, 0, 255], 1, [0, 0, 1, 1]) - 0.0722).abs() < 1e-5);
+    }
+
+    #[test]
+    fn theme_switch_restores_bottom_dock_after_transient_resize() {
+        for theme in ["old-beige", "matte-glass", "liquid-glass"] {
+            let mut dock = Dock::new(Settings { theme: theme.into(), ..Settings::default() }, Lang::En);
+            size_dock_to_client(&mut dock, 1.0, PhysicalSize::new(1920, 1080));
+            assert!(1160.0 + dock.screen_target_pill()[1] > 1440.0);
+            for scale in [1.0, 1.25, 1.5] {
+                size_dock_to_client(&mut dock, scale, PhysicalSize::new(2560, 303));
+                let [_, y, _, h] = dock.screen_target_pill();
+                let bottom = 1160.0 + (y + h) * scale as f32;
+                assert!(bottom <= 1440.0 && bottom > 1320.0, "{theme} {scale} {bottom}");
+            }
+        }
     }
 
     #[test]

@@ -18,6 +18,11 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsW
 use windows::core::BOOL;
 use winit::event_loop::EventLoopProxy;
 
+fn reconcile_visibility(was_full: bool, full: bool, resync: bool, edge_mismatch: bool) -> (bool, bool) {
+    let reset_slide = resync || (!full && edge_mismatch);
+    (was_full != full || reset_slide, reset_slide)
+}
+
 fn buttons_down() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 }
@@ -183,8 +188,10 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
     let mut last_tick = Instant::now();
     let mut was_gaming = false;
     loop {
-        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others) = {
+        let (resync, docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others) = {
             let mut s = state.lock();
+            // A new watcher starts in Shown even if the existing HWND was previously slid away.
+            let resync = s.generation != generation && !per.is_empty();
             if s.generation != generation {
                 generation = s.generation;
                 per = s.docks.iter().map(|_| PerDock { full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default() }).collect();
@@ -194,7 +201,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                     st.auto = AutoHide::default();
                 }
             }
-            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others)
+            (resync, s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others)
         };
         let now = Instant::now();
         let front = unsafe { GetForegroundWindow() };
@@ -262,12 +269,26 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                     return;
                 }
             }
-            if full != st.full {
+            // Reconcile on the watcher thread, after checking the actual fullscreen/game policy.
+            // At the edge, also repair a hidden HWND when no state transition would fire.
+            let edge_mismatch = !full && !st.auto.is_hidden() && d.hwnd != 0
+                && cursor.is_some_and(|c| d.touches_reveal_edge(c, edge))
+                && !unsafe { IsWindowVisible(windows::Win32::Foundation::HWND(d.hwnd as *mut _)).as_bool() };
+            let (update_full, reset_slide) = reconcile_visibility(st.full, full, resync, edge_mismatch);
+            if update_full {
                 st.full = full;
                 if full {
                     st.auto.settle();
                 }
                 if !send(Event::Fullscreen(i, full)) {
+                    return;
+                }
+            }
+            if reset_slide {
+                // Even under fullscreen, clear a stale slide. The UI keeps the window hidden
+                // until the matching Fullscreen(false) arrives.
+                st.auto = AutoHide::default();
+                if !send(Event::AutoHide(i, AutoHideEffect::Reveal)) {
                     return;
                 }
             }
@@ -325,6 +346,24 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_window_at_edge_recovers_after_watcher_reset() {
+        // A new watcher thinks the dock is shown and emits no reveal by itself.
+        let mut auto = AutoHide::default();
+        let sample = AutoHideSample { away: false, at_edge: true, hold: false };
+        assert!(auto.step(true, sample, Instant::now()).is_none());
+        assert_eq!(reconcile_visibility(false, false, false, true), (true, true));
+        assert_eq!(reconcile_visibility(false, false, true, false), (true, true));
+        assert_eq!(reconcile_visibility(false, false, false, false), (false, false));
+    }
+
+    #[test]
+    fn edge_repair_respects_fullscreen_and_game_policy() {
+        assert_eq!(reconcile_visibility(true, true, false, true), (false, false));
+        assert_eq!(reconcile_visibility(false, true, false, true), (true, false));
+        assert_eq!(reconcile_visibility(true, false, false, false), (true, false));
+    }
 
     fn fg(class: &str, rect: RECT, zoomed: bool) -> ForegroundInfo {
         let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
