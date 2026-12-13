@@ -290,6 +290,32 @@ impl Db {
         tx.commit()
     }
 
+    /// Reads all key/value entries whose key starts with `prefix` in lexicographic order.
+    pub fn kv_prefix(&self, prefix: &str) -> Vec<(String, String)> {
+        let conn = self.conn.lock();
+        let pattern = format!("{prefix}%");
+        let Ok(mut stmt) = conn.prepare("SELECT key, value FROM kv WHERE key LIKE ?1 ORDER BY key") else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![pattern], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok).collect()
+    }
+
+    /// Creates a self-contained SQLite backup snapshot at `dest` using `VACUUM INTO`.
+    pub fn backup_to(&self, dest: &std::path::Path) -> rusqlite::Result<()> {
+        if dest.exists() {
+            let _ = std::fs::remove_file(dest);
+        }
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = self.conn.lock();
+        conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy().as_ref()])?;
+        Ok(())
+    }
+
     fn write_kv(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<usize> {
         conn.execute(
             "INSERT INTO kv(key, value, updated_at) VALUES (?1, ?2, ?3)
@@ -562,6 +588,27 @@ mod tests {
         std::fs::write(root.join("wingloss").join("wingloss.db"), "db").unwrap();
         assert!(migrate_dir(&root.join("wingloss"), &root.join("lucent")).unwrap());
         assert_eq!(std::fs::read_to_string(root.join("lucent").join("lucent.db")).unwrap(), "db");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kv_prefix_and_vacuum_backup_work() {
+        let root = std::env::temp_dir().join(format!("lucent-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Db::open_file(&root.join("lucent.db")).unwrap();
+        db.kv_set("layout:screen1", "[1]").unwrap();
+        db.kv_set("layout:screen2", "[2]").unwrap();
+        db.kv_set("settings", "{}").unwrap();
+        let found = db.kv_prefix("layout:");
+        assert_eq!(found.len(), 2);
+        let backup = root.join("lucent.db.backup-1");
+        db.backup_to(&backup).unwrap();
+        assert!(backup.exists());
+        let restored = Db::open_file(&backup).unwrap();
+        assert_eq!(restored.kv_get("layout:screen1").as_deref(), Some("[1]"));
+        drop(restored);
+        drop(db);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
