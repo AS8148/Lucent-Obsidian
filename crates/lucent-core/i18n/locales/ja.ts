@@ -675,7 +675,7 @@ export const ja: Dictionary = {
   "sysmenu.bulge": "バブル効果",
   "sysmenu.bulgeHint": "カーソルの下でバーがふくらみます",
   "sysmenu.captureVisible": "キャプチャに表示",
-  "sysmenu.captureVisibleHint": "スクリーンショットや配信に Dock が映ります。ガラスはデスクトップの静止画を使います",
+  "sysmenu.captureVisibleHint": "スクリーンショットや配信に Dock を表示します。Liquid Glass の背景は静止画になります。5 分後にこの設定は自動的にオフになり、背景が再びリアルタイムで更新されます。",
   "winx.apps": "インストールされているアプリ",
   "winx.power-options": "電源オプション",
   "winx.eventvwr": "イベント ビューアー",

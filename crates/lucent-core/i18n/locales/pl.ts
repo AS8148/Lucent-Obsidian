@@ -675,7 +675,7 @@ export const pl: Dictionary = {
   "sysmenu.bulge": "Efekt wybrzuszenia",
   "sysmenu.bulgeHint": "Pasek powiększa się pod kursorem",
   "sysmenu.captureVisible": "Widoczny na zrzutach",
-  "sysmenu.captureVisibleHint": "Pokazuje pasek na zrzutach ekranu i streamach; szkło używa nieruchomego zrzutu pulpitu",
+  "sysmenu.captureVisibleHint": "Pokazuje dok na zrzutach ekranu i w transmisjach. Liquid Glass używa nieruchomego obrazu. Po 5 minutach opcja wyłącza się i tło znów odświeża się na żywo.",
   "winx.apps": "Zainstalowane aplikacje",
   "winx.power-options": "Opcje zasilania",
   "winx.eventvwr": "Podgląd zdarzeń",

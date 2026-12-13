@@ -675,7 +675,7 @@ export const pt: Dictionary = {
   "sysmenu.bulge": "Efeito bolha",
   "sysmenu.bulgeHint": "A barra incha sob o cursor",
   "sysmenu.captureVisible": "Visível em capturas",
-  "sysmenu.captureVisibleHint": "O dock aparece em capturas de tela e transmissões; o vidro usa uma imagem fixa da área de trabalho",
+  "sysmenu.captureVisibleHint": "Mostra o dock em capturas de tela e transmissões. O Liquid Glass usa uma imagem estática. Após 5 minutos, a opção é desativada e o fundo volta a ser atualizado em tempo real.",
   "winx.apps": "Aplicativos instalados",
   "winx.power-options": "Opções de Energia",
   "winx.eventvwr": "Visualizador de Eventos",

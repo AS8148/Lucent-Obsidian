@@ -675,7 +675,7 @@ export const zh: Dictionary = {
   "sysmenu.bulge": "气泡效果",
   "sysmenu.bulgeHint": "光标下方的栏会鼓起",
   "sysmenu.captureVisible": "在截图中可见",
-  "sysmenu.captureVisibleHint": "程序坞会出现在截图和直播中；玻璃使用桌面的静态图像",
+  "sysmenu.captureVisibleHint": "在截图和直播中显示程序坞。此时 Liquid Glass 使用静态背景。5 分钟后，此选项会自动关闭，背景恢复实时更新。",
   "winx.apps": "已安装的应用",
   "winx.power-options": "电源选项",
   "winx.eventvwr": "事件查看器",

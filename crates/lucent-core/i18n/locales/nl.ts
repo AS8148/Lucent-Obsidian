@@ -688,7 +688,7 @@ export const nl: Dictionary = {
   "sysmenu.bulge": "Bolling-effect",
   "sysmenu.bulgeHint": "De balk zwelt op onder de cursor",
   "sysmenu.captureVisible": "Zichtbaar in opnames",
-  "sysmenu.captureVisibleHint": "Toont het dock in schermafbeeldingen en streams; het glas gebruikt een stilstaande momentopname van het bureaublad",
+  "sysmenu.captureVisibleHint": "Toont het dock in schermafbeeldingen en streams. Liquid Glass gebruikt een stilstaand beeld. Na 5 minuten schakelt deze optie automatisch uit en is de achtergrond weer live.",
   "winx.apps": "Geïnstalleerde apps",
   "winx.power-options": "Energiebeheer",
   "winx.eventvwr": "Logboeken",

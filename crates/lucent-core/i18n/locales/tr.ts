@@ -675,7 +675,7 @@ export const tr: Dictionary = {
   "sysmenu.bulge": "Kabarcık efekti",
   "sysmenu.bulgeHint": "Çubuk imlecin altında kabarır",
   "sysmenu.captureVisible": "Ekran görüntülerinde görünür",
-  "sysmenu.captureVisibleHint": "Dock ekran görüntülerinde ve yayınlarda görünür; cam masaüstünün sabit bir görüntüsünü kullanır",
+  "sysmenu.captureVisibleHint": "Dock’u ekran görüntülerinde ve yayınlarda gösterir. Liquid Glass sabit bir görüntü kullanır. 5 dakika sonra bu seçenek kapanır ve arka plan yeniden canlı olarak güncellenir.",
   "winx.apps": "Yüklü uygulamalar",
   "winx.power-options": "Güç Seçenekleri",
   "winx.eventvwr": "Olay Görüntüleyicisi",

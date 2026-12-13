@@ -675,7 +675,7 @@ export const fa: Dictionary = {
   "sysmenu.bulge": "جلوه برآمدگی",
   "sysmenu.bulgeHint": "نوار زیر نشانگر برآمده می‌شود",
   "sysmenu.captureVisible": "قابل مشاهده در ضبط‌ها",
-  "sysmenu.captureVisibleHint": "داک را در اسکرین‌شات‌ها و پخش زنده نشان می‌دهد؛ شیشه از یک عکس ثابت دسکتاپ استفاده می‌کند",
+  "sysmenu.captureVisibleHint": "داک در نماگرفت‌ها و پخش زنده دیده می‌شود. Liquid Glass از تصویر ثابت استفاده می‌کند. پس از ۵ دقیقه این گزینه خودکار خاموش می‌شود و پس‌زمینه دوباره به‌صورت زنده به‌روز می‌شود.",
   "winx.apps": "برنامه‌های نصب‌شده",
   "winx.power-options": "گزینه‌های انرژی",
   "winx.eventvwr": "نمایشگر رویداد",
