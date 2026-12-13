@@ -27,13 +27,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
     FindWindowW, GetCursorPos, GetMessageW, GetWindowRect, HICON, HWND_TOPMOST, InSendMessage, IsWindow, MSG, MSGFLT_ALLOW, PostMessageW,
-    RegisterClassW, RegisterWindowMessageW, SC_TASKLIST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SendMessageTimeoutW, SendNotifyMessageW, SetTimer,
-    SetWindowPos, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassW, RegisterWindowMessageW, SC_TASKLIST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SendMessageTimeoutW, SendNotifyMessageW,
+    SetForegroundWindow, SetTimer, SetWindowPos, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, w};
 
-use super::{apps_enum, taskbar};
+use super::{apps_enum, from_wide, taskbar};
 use crate::host::HostRef;
 
 /// Back above Explorer's taskbar within this long when Windows raised it.
@@ -55,8 +56,21 @@ pub struct Notify {
     pub guid: Option<[u8; 16]>,
     pub callback: Option<u32>,
     pub icon: Option<u32>,
+    /// Live tooltip string (`szTip`, parsed when `NIF_TIP` is set).
+    pub tip: Option<String>,
     pub hidden: Option<bool>,
     pub version: u32,
+}
+
+/// Snapshot of an active notification icon tracked in real time by `tray_host`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveIcon {
+    pub id: String,
+    pub exe: String,
+    pub tip: Option<String>,
+    pub png: Option<String>,
+    pub hidden: bool,
+    pub clickable: bool,
 }
 
 /// The `WM_COPYDATA` payload: magic, NIM_* message, then NOTIFYICONDATAW with 32-bit handles (same layout for 32 and
@@ -68,6 +82,15 @@ pub fn parse(blob: &[u8]) -> Option<Notify> {
     }
     let flags = at(20)?;
     let has = |flag: u32| flags & flag != 0;
+    // Parse `szTip` (up to 128 UTF-16 code units at byte offsets 32..288) when `NIF_TIP` (0x04) is set.
+    let tip = if has(0x04) {
+        blob.get(32..288).map(|raw| {
+            let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            from_wide(&units).trim().to_string()
+        })
+    } else {
+        None
+    };
     Some(Notify {
         message: at(4)?,
         hwnd: at(12)?,
@@ -75,6 +98,7 @@ pub fn parse(blob: &[u8]) -> Option<Notify> {
         guid: has(0x20).then(|| blob.get(944..960).and_then(|b| b.try_into().ok())).flatten(),
         callback: has(0x01).then(|| at(24)).flatten(),
         icon: has(0x02).then(|| at(28)).flatten(),
+        tip,
         // NIS_HIDDEN, when the mask covers it.
         hidden: if has(0x08) && at(292).unwrap_or(0) & 1 != 0 { at(288).map(|s| s & 1 != 0) } else { None },
         version: at(808).unwrap_or(0),
@@ -90,6 +114,7 @@ struct Live {
     callback: u32,
     version: u32,
     hidden: bool,
+    tip: Option<String>,
     png: Option<String>,
     changed: Instant,
 }
@@ -101,16 +126,31 @@ impl Live {
             None => self.hwnd == n.hwnd as isize && self.uid == n.uid,
         }
     }
+
+    // Build a deterministic per-icon identifier preserving distinct (hwnd, uid) or GUID icons per process.
+    fn stable_id(&self) -> String {
+        if let Some(g) = self.guid {
+            let mut hex = String::with_capacity(32);
+            for b in g {
+                use std::fmt::Write;
+                let _ = write!(hex, "{b:02x}");
+            }
+            format!("live:guid:{hex}")
+        } else {
+            format!("live:{:x}:{:x}", self.hwnd, self.uid)
+        }
+    }
 }
 
 static LIVE: Lazy<Mutex<Vec<Live>>> = Lazy::new(|| Mutex::new(Vec::new()));
 static APP: std::sync::OnceLock<HostRef> = std::sync::OnceLock::new();
 static HOST: AtomicIsize = AtomicIsize::new(0);
 
-/// `tray:icon:<lower-case exe path>`: the app changed its icon (a PNG data URL), or took it away (null).
-fn announce_change(exe: &str, png: Option<&str>) {
+/// `tray:icon:<lower-case exe path>` and `tray:icon:<stable id>`: the app changed its icon (a PNG data URL), or took it away (null).
+fn announce_change(id: &str, exe: &str, png: Option<&str>) {
     if let Some(app) = APP.get() {
         app.emit(&format!("tray:icon:{exe}"), serde_json::json!(png));
+        app.emit(&format!("tray:icon:{id}"), serde_json::json!(png));
     }
 }
 
@@ -118,10 +158,10 @@ fn record(n: &Notify) {
     if n.message == NIM_DELETE {
         let removed = {
             let mut live = LIVE.lock();
-            live.iter().position(|l| l.is(n)).map(|i| live.remove(i))
+            live.iter().position(|l| l.is(n)).map(|i| (live[i].stable_id(), live.remove(i)))
         };
-        if let Some(l) = removed {
-            announce_change(&l.exe, None);
+        if let Some((id, l)) = removed {
+            announce_change(&id, &l.exe, None);
         }
         return;
     }
@@ -157,6 +197,7 @@ fn record(n: &Notify) {
                 callback: 0,
                 version: 0,
                 hidden: false,
+                tip: None,
                 png: None,
                 changed: Instant::now(),
             });
@@ -175,17 +216,40 @@ fn record(n: &Notify) {
         if let Some(hidden) = n.hidden {
             l.hidden = hidden;
         }
+        if let Some(tip) = &n.tip {
+            l.tip = (!tip.is_empty()).then(|| tip.clone());
+        }
         if png.is_some() && png != l.png {
             l.png = png;
             l.changed = Instant::now();
-            Some((l.exe.clone(), l.png.clone()))
+            Some((l.stable_id(), l.exe.clone(), l.png.clone()))
         } else {
             None
         }
     };
-    if let Some((exe, png)) = event {
-        announce_change(&exe, png.as_deref());
+    if let Some((id, exe, png)) = event {
+        announce_change(&id, &exe, png.as_deref());
     }
+}
+
+/// Snapshot all active notification icons registered through the tray host window.
+pub fn live_icons() -> Vec<LiveIcon> {
+    let live = LIVE.lock();
+    live.iter()
+        .map(|l| LiveIcon {
+            id: l.stable_id(),
+            exe: l.exe.clone(),
+            tip: l.tip.clone(),
+            png: l.png.clone(),
+            hidden: l.hidden,
+            clickable: l.callback != 0,
+        })
+        .collect()
+}
+
+/// Whether the live icon identified by `id` registered a callback message.
+pub fn clickable_id(id: &str) -> bool {
+    LIVE.lock().iter().find(|l| l.stable_id() == id && !l.hidden).is_some_and(|l| l.callback != 0)
 }
 
 /// The icon an app shows: the one it changed last when it has several.
@@ -243,21 +307,41 @@ pub fn click_params(version: u32, uid: u32, click: Click, x: i32, y: i32) -> Vec
         .collect()
 }
 
-/// Click the app's icon as the taskbar would, at the cursor. False when it is unknown or Windows refused the message.
-pub fn click(exe_lower: &str, click: Click) -> bool {
-    let Some((hwnd, pid, callback, version, uid)) = with_icon(exe_lower, |l| (l.hwnd, l.pid, l.callback, l.version, l.uid)) else { return false };
+/// Shared helper forwarding mouse/context messages to an icon's owner HWND at the cursor.
+fn send_click(hwnd: isize, pid: u32, callback: u32, version: u32, uid: u32, click: Click) -> bool {
     if callback == 0 {
         return false;
     }
+    let target = HWND(hwnd as *mut c_void);
     let mut cursor = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut cursor);
         // The click on the dock was ours: pass the right to come to the front (a menu that cannot never closes).
         let _ = AllowSetForegroundWindow(pid);
+        // Windows requires the owner HWND to hold foreground before TrackPopupMenu so outside clicks dismiss its menu.
+        if click == Click::Right {
+            let _ = SetForegroundWindow(target);
+        }
     }
     click_params(version, uid, click, cursor.x, cursor.y)
         .into_iter()
-        .all(|(w, l)| unsafe { PostMessageW(Some(HWND(hwnd as *mut c_void)), callback, WPARAM(w), LPARAM(l)) }.is_ok())
+        .all(|(w, l)| unsafe { PostMessageW(Some(target), callback, WPARAM(w), LPARAM(l)) }.is_ok())
+}
+
+/// Click a specific live icon by its stable `tray_host` ID.
+pub fn click_by_id(id: &str, click: Click) -> bool {
+    let found = {
+        let live = LIVE.lock();
+        live.iter().find(|l| l.stable_id() == id && !l.hidden).map(|l| (l.hwnd, l.pid, l.callback, l.version, l.uid))
+    };
+    let Some((hwnd, pid, callback, version, uid)) = found else { return false };
+    send_click(hwnd, pid, callback, version, uid, click)
+}
+
+/// Click the app's icon as the taskbar would, at the cursor. False when it is unknown or Windows refused the message.
+pub fn click(exe_lower: &str, click: Click) -> bool {
+    let Some((hwnd, pid, callback, version, uid)) = with_icon(exe_lower, |l| (l.hwnd, l.pid, l.callback, l.version, l.uid)) else { return false };
+    send_click(hwnd, pid, callback, version, uid, click)
 }
 
 /// Hand a message to Explorer's taskbar and return its answer (0 when it is gone or hung).
@@ -430,15 +514,15 @@ fn tick() {
                 raise(host, real);
             }
             // Apps that died without removing their icon.
-            let gone: Vec<String> = {
+            let gone: Vec<(String, String)> = {
                 let mut live = LIVE.lock();
                 let dead = |l: &Live| !unsafe { IsWindow(Some(HWND(l.hwnd as *mut c_void))) }.as_bool();
-                let gone = live.iter().filter(|l| dead(l)).map(|l| l.exe.clone()).collect();
+                let gone = live.iter().filter(|l| dead(l)).map(|l| (l.stable_id(), l.exe.clone())).collect();
                 live.retain(|l| !dead(l));
                 gone
             };
-            for exe in gone {
-                announce_change(&exe, None);
+            for (id, exe) in gone {
+                announce_change(&id, &exe, None);
             }
         }
         None if alive => {
@@ -519,6 +603,34 @@ mod tests {
         assert!(parse(&blob(NIM_ADD, 0x2B)[..18]).is_none());
         assert_eq!(parse(&blob(NIM_ADD, 0x2B)[..100]).unwrap().guid, None);
         assert!(parse(&[0; 964]).is_none());
+    }
+
+    #[test]
+    fn notify_tooltip_and_multi_icon_ids_work() {
+        let mut b = blob(NIM_ADD, 0x04 | 0x01);
+        for (i, ch) in "Discord - Online\0".encode_utf16().enumerate() {
+            b[32 + i * 2..32 + i * 2 + 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        let n = parse(&b).unwrap();
+        assert_eq!(n.tip.as_deref(), Some("Discord - Online"));
+
+        let base = Live {
+            hwnd: 0x100,
+            uid: 1,
+            guid: None,
+            pid: 42,
+            exe: "c:\\app.exe".into(),
+            callback: 0x8001,
+            version: 4,
+            hidden: false,
+            tip: n.tip.clone(),
+            png: None,
+            changed: Instant::now(),
+        };
+        let second = Live { uid: 2, ..Live { tip: None, png: None, exe: base.exe.clone(), ..base } };
+        let by_guid = Live { guid: Some([0xAB; 16]), ..Live { tip: None, png: None, exe: base.exe.clone(), ..base } };
+        assert_ne!(base.stable_id(), second.stable_id());
+        assert!(by_guid.stable_id().starts_with("live:guid:"));
     }
 
     #[test]

@@ -140,10 +140,25 @@ impl Layers {
         !self.slots.contains_key(key) && self.asked.insert(key.to_string())
     }
 
-    /// A layer for a freshly loaded `key`: a free one, else the least recently used one.
+    /// A layer for a freshly loaded `key`: reuse same key or prefix slot (e.g. `tray-icon:<id>|`), else a free/LRU slot.
     pub fn assign(&mut self, key: &str) -> u32 {
         self.tick += 1;
-        let layer = if (self.slots.len() as u32) < self.cap {
+        // Return the existing layer in place if the exact key is already resident.
+        if let Some(entry) = self.slots.get_mut(key) {
+            entry.1 = self.tick;
+            return entry.0;
+        }
+        // For keyed prefixes like `tray-icon:<id>|<png>`, replace the older version in the same GPU layer to stop LRU thrashing.
+        let reused = key.split_once('|').and_then(|(prefix, _)| {
+            let needle = format!("{prefix}|");
+            let prev = self.slots.keys().find(|k| k.starts_with(&needle)).cloned()?;
+            let layer = self.slots.remove(&prev)?.0;
+            self.asked.remove(&prev);
+            Some(layer)
+        });
+        let layer = if let Some(layer) = reused {
+            layer
+        } else if (self.slots.len() as u32) < self.cap {
             self.slots.len() as u32
         } else {
             let (old, (layer, _)) = self.slots.iter().min_by_key(|(_, s)| s.1).map(|(k, s)| (k.clone(), *s)).expect("full");
@@ -377,6 +392,13 @@ mod tests {
         assert_eq!(l.assign("new"), 1);
         assert!(l.get("k1").is_none() && l.should_load("k1"));
         assert_eq!(l.get("k0"), Some(0));
+
+        // Updating a prefixed tray icon key reuses the same GPU layer without evicting unrelated icons.
+        let mut tray = Layers::with_cap(2);
+        let slot_a = tray.assign("tray-icon:10|pngA");
+        let _other = tray.assign("app:foo");
+        assert_eq!(tray.assign("tray-icon:10|pngB"), slot_a);
+        assert!(tray.peek("app:foo").is_some(), "replacing a prefixed tray key must not evict unrelated slots");
     }
 
     #[test]

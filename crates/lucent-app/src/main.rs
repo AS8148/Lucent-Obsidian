@@ -353,28 +353,30 @@ fn start_icon_thread(proxy: EventLoopProxy<UserEvent>) -> Sender<String> {
     let (tx, rx) = mpsc::channel::<String>();
     let _ = std::thread::Builder::new().name("lucent-icons".into()).spawn(move || {
         for key in rx {
+            // Unwrap stable tray atlas keys (`tray-icon:<id>|<source>`) to decode the underlying PNG data URL or exe icon.
+            let source = key.strip_prefix("tray-icon:").and_then(|rest| rest.split_once('|').map(|(_, s)| s)).unwrap_or(&key);
             // Tray icons and clipboard thumbnails come as PNG data URLs: the key is the image itself.
-            let mips = if key.starts_with("brand:") {
-                widgets::brand::icon_mips(&key)
-            } else if let Some(name) = key.strip_prefix("lucide:") {
+            let mips = if source.starts_with("brand:") {
+                widgets::brand::icon_mips(source)
+            } else if let Some(name) = source.strip_prefix("lucide:") {
                 ui::icons::lucide_mips(name)
-            } else if let Some(theme) = key.strip_prefix("lucent:") {
+            } else if let Some(theme) = source.strip_prefix("lucent:") {
                 widgets::brand::capsule_png(theme).and_then(ui::icons::icon_mips)
-            } else if let Some(path) = key.strip_prefix("file:") {
+            } else if let Some(path) = source.strip_prefix("file:") {
                 // An image or .ico read as is (Gaming Hub: Steam and Riot ship their game icons as files).
                 std::fs::read(path).ok().and_then(|b| ui::icons::icon_mips(&b))
-            } else if let Some(name) = key.strip_prefix("media:") {
+            } else if let Some(name) = source.strip_prefix("media:") {
                 ui::icons::picture_bytes(name).and_then(|b| ui::icons::icon_mips(&b))
-            } else if key.starts_with("settings:") {
-                settings::nav_png(&key).and_then(ui::icons::icon_mips)
-            } else if key.starts_with("metric:") {
-                widgets::system::metric_png(&key).and_then(ui::icons::icon_mips)
-            } else if key.starts_with("devices:") {
-                widgets::devices::glyph_png(&key).and_then(ui::icons::icon_mips)
-            } else if key.starts_with("picker:") {
-                picker::icon_png(&key).and_then(ui::icons::icon_mips)
+            } else if source.starts_with("settings:") {
+                settings::nav_png(source).and_then(ui::icons::icon_mips)
+            } else if source.starts_with("metric:") {
+                widgets::system::metric_png(source).and_then(ui::icons::icon_mips)
+            } else if source.starts_with("devices:") {
+                widgets::devices::glyph_png(source).and_then(ui::icons::icon_mips)
+            } else if source.starts_with("picker:") {
+                picker::icon_png(source).and_then(ui::icons::icon_mips)
             } else {
-                let png = if key.starts_with("data:") { ui::icons::picture_bytes(&key) } else { apps_enum::icon_png(&key) };
+                let png = if source.starts_with("data:") { ui::icons::picture_bytes(source) } else { apps_enum::icon_png(source) };
                 png.and_then(|png| ui::icons::icon_mips(&png))
             };
             if proxy.send_event(UserEvent::Icon(key, mips)).is_err() {
@@ -3322,6 +3324,11 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(p) = &mut self.settings_panel {
                         p.panel.set_icon(&key, &mips);
                         p.panel.redraw();
+                    }
+                    // Replace previous cached PNGs for the same tray icon ID so animated icons stay O(1) in RAM.
+                    if let Some((prefix, _)) = key.split_once('|') {
+                        let needle = format!("{prefix}|");
+                        self.icon_cache.retain(|k, _| !k.starts_with(&needle));
                     }
                     // Tray icons that change (a counter, an animation) are a new picture each time.
                     if self.icon_cache.len() >= 512 {
