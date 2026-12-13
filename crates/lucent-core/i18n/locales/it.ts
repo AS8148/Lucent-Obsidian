@@ -1,6 +1,8 @@
 import type { Dictionary } from "../translations";
 
 export const it: Dictionary = {
+  "settings.aiQuotaRestored": "Quota IA ripristinata",
+  "settings.aiQuotaSound": "Suono di notifica",
   "widget.day-timeline.name": "Linea del giorno",
   "widget.day-timeline.desc": "Gli eventi di oggi su una linea, con un indicatore per adesso",
   "widget.mic.name": "Microfono",

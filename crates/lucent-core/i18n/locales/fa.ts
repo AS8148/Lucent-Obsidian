@@ -1,6 +1,8 @@
 import type { Dictionary } from "../translations";
 
 export const fa: Dictionary = {
+  "settings.aiQuotaRestored": "سهمیهٔ هوش مصنوعی بازیابی شد",
+  "settings.aiQuotaSound": "صدای اعلان",
   "widget.day-timeline.name": "خط زمانی روز",
   "widget.day-timeline.desc": "رویدادهای امروز روی یک خط، با نشانگر زمان حال",
   "widget.mic.name": "میکروفون",

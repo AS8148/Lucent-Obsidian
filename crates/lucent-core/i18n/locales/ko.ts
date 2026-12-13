@@ -1,6 +1,8 @@
 import type { Dictionary } from "../translations";
 
 export const ko: Dictionary = {
+  "settings.aiQuotaRestored": "AI 사용량 한도 초기화",
+  "settings.aiQuotaSound": "알림음",
   "widget.day-timeline.name": "하루 타임라인",
   "widget.day-timeline.desc": "오늘 일정을 한 줄에, 지금 시각 표시와 함께",
   "widget.mic.name": "마이크",

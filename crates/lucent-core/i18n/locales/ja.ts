@@ -1,6 +1,8 @@
 import type { Dictionary } from "../translations";
 
 export const ja: Dictionary = {
+  "settings.aiQuotaRestored": "AI 利用枠の回復",
+  "settings.aiQuotaSound": "通知音",
   "widget.day-timeline.name": "今日のタイムライン",
   "widget.day-timeline.desc": "今日の予定を1本の線に。現在時刻のマーカー付き",
   "widget.mic.name": "マイク",

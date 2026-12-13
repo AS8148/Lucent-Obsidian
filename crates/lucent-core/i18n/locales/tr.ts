@@ -1,6 +1,8 @@
 import type { Dictionary } from "../translations";
 
 export const tr: Dictionary = {
+  "settings.aiQuotaRestored": "Yapay zekâ kotası yenilendi",
+  "settings.aiQuotaSound": "Bildirim sesi",
   "widget.day-timeline.name": "Gün Çizelgesi",
   "widget.day-timeline.desc": "Bugünün etkinlikleri tek bir çizgide, şu anı gösteren işaretle",
   "widget.mic.name": "Mikrofon",

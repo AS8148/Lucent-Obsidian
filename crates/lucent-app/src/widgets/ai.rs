@@ -71,6 +71,30 @@ impl Tier<'_> {
         if self.missing { 0.0 } else if self.key == "credits" { self.percent } else { 100.0 - self.percent }
     }
 
+    fn depleted(&self) -> bool {
+        !self.missing && self.key != "credits" && self.display().round() == 0.0
+    }
+
+    fn color(&self, normal: Rgba) -> Rgba {
+        if self.missing || self.key == "credits" { return normal; }
+        // Keep the thresholds in sync with the rounded percentage on screen.
+        usage_color(100.0 - self.display().round(), normal)
+    }
+
+    fn weight(&self) -> u16 {
+        if self.depleted() { 800 } else { 700 }
+    }
+
+    fn progress(&self, ui: &mut Ui, r: [f32; 4]) {
+        if self.depleted() {
+            // A zero-width fill can't convey urgency. Only tint the empty track.
+            ui.quad(Quad::new(r[0], r[1], r[2], r[3], with_alpha(RED, 0.30)).radius(r[3] / 2.0));
+        } else {
+            let color = if self.key == "credits" { usage_color(self.percent, GREEN) } else { self.color(GREEN) };
+            ui.progress(r, (self.display() / 100.0) as f32, color);
+        }
+    }
+
     fn percentage(&self, lang: Lang) -> String {
         if self.missing { "--".into() } else { format::percent(lang, self.display()) }
     }
@@ -137,14 +161,14 @@ impl AiUsage {
 
 /// `TierRow`: label, bar, reset (or balance), percent.
 #[allow(clippy::too_many_arguments)]
-fn tier_row(ui: &mut Ui, r: [f32; 4], x: f32, w: f32, cy: f32, t: &Tier, now: i64, long: bool, balance: Option<&str>, base: Rgba) {
+fn tier_row(ui: &mut Ui, r: [f32; 4], x: f32, w: f32, cy: f32, t: &Tier, now: i64, long: bool, balance: Option<&str>) {
     let cx = ui.cx;
     let small = cx.size.small;
     let (muted, faint, text_c) = (cx.theme.muted, cx.theme.faint, cx.theme.text);
     let row = [ui.at(r, x, w), cy - crate::widgets::ls(7.0), w, 14.0];
     ui.label(tier_label(cx, t), small, 400, ui.at(row, 0.0, 44.0), 44.0, cy, Align::Start, muted);
     let pct = t.percentage(cx.lang);
-    ui.label_ltr(&pct, small, 700, ui.at(row, w - 34.0, 34.0), 34.0, cy, if cx.rtl { Align::Start } else { Align::End }, text_c);
+    ui.label_ltr(&pct, small, t.weight(), ui.at(row, w - 34.0, 34.0), 34.0, cy, if cx.rtl { Align::Start } else { Align::End }, t.color(if t.missing { muted } else { text_c }));
     let mut end = w - 34.0 - 6.0;
     let reset = balance.map_or_else(|| reset_label(cx, t, now, long), str::to_string);
     let rw = if reset.is_empty() { 0.0 } else { ui.measure(&reset, small, 400) + 2.0 };
@@ -156,7 +180,8 @@ fn tier_row(ui: &mut Ui, r: [f32; 4], x: f32, w: f32, cy: f32, t: &Tier, now: i6
         end -= 6.0;
     }
     let bw = (end - 50.0).max(14.0);
-    ui.progress([ui.at(row, 50.0, bw), cy - crate::widgets::ls(2.0), bw, 4.0], (t.display() / 100.0) as f32, usage_color(t.percent, base));
+    let bar = [ui.at(row, 50.0, bw), cy - crate::widgets::ls(2.0), bw, 4.0];
+    t.progress(ui, bar);
 }
 
 /// A dashed line from `a` to `b`: `on` px dashes, `off` px gaps.
@@ -316,9 +341,8 @@ impl DockWidget for AiUsage {
         if one {
             let top = all.iter().filter(|t| !t.missing).max_by(|a, b| a.percent.total_cmp(&b.percent));
             let big = top.map_or_else(|| "--".to_string(), |t| t.percentage(cx.lang));
-            let healthy = if self.id == "chatgpt" { cx.theme.accent } else { text_c };
-            let c = top.map_or(text_c, |t| usage_color(t.percent, healthy));
-            ui.label_ltr(&big, cx.size.font + 5.0, 700, ui.at(r, x, w), w, cy - crate::widgets::ls(6.0), if cx.rtl { Align::End } else { Align::Start }, c);
+            let c = top.map_or(muted, |t| if t.key == "credits" { usage_color(t.percent, text_c) } else { t.color(text_c) });
+            ui.label_ltr(&big, cx.size.font + 5.0, top.map_or(700, |t| t.weight()), ui.at(r, x, w), w, cy - crate::widgets::ls(6.0), if cx.rtl { Align::End } else { Align::Start }, c);
             let sub = top.map_or(self.name, |t| tier_label(cx, t));
             ui.label(sub, small, 400, ui.at(r, x, w), w, cy + crate::widgets::ls(9.0), Align::Start, muted);
             return;
@@ -347,7 +371,7 @@ impl DockWidget for AiUsage {
         }
         for t in shown {
             let b = (t.key == "credits").then_some(balance.as_deref()).flatten();
-            tier_row(ui, r, x, w, ry, t, now, long, b, self.usage_accent(cx));
+            tier_row(ui, r, x, w, ry, t, now, long, b);
             ry += pitch;
         }
     }
@@ -421,11 +445,11 @@ impl DockWidget for AiUsage {
             let lw = ui.measure(label, 12.5, 600) + 2.0;
             ui.label(label, 12.5, 600, ui.at(r, 0.0, lw), lw, rcy, Align::Start, text_c);
             let pct = t.percentage(cx.lang);
-            ui.label_ltr(&pct, 12.5, 700, ui.at(r, r[2] - 38.0, 38.0), 38.0, rcy, if cx.rtl { Align::Start } else { Align::End }, text_c);
+            ui.label_ltr(&pct, 12.5, t.weight(), ui.at(r, r[2] - 38.0, 38.0), 38.0, rcy, if cx.rtl { Align::Start } else { Align::End }, t.color(if t.missing { muted } else { text_c }));
             let room = r[2] - lw - 38.0 - 16.0;
             let c = if p.as_ref().is_some_and(|p| p.out_at.is_some()) { AMBER } else { muted };
             ui.label(&note, 11.5, 400, ui.at(r, lw + 8.0, room), room, rcy, Align::End, c);
-            ui.progress([r[0], y + 18.0, r[2], 6.0], (t.display() / 100.0) as f32, usage_color(t.percent, self.usage_accent(cx)));
+            t.progress(ui, [r[0], y + 18.0, r[2], 6.0]);
             y += 18.0 + 6.0 + 10.0;
         }
         y += 2.0;
@@ -471,6 +495,27 @@ mod tests {
 
     fn tier(percent: f64, resets: i64, window_h: f64) -> Tier<'static> {
         Tier { key: "five_hour", label: "Session", percent, missing: false, resets: Some(resets), window_secs: Some(window_h * 3600.0) }
+    }
+
+    #[test]
+    fn quota_colors_distinguish_empty_low_and_unknown() {
+        for (remaining, color) in [(0.0, RED), (1.0, RED), (9.0, RED), (10.0, AMBER), (30.0, AMBER), (31.0, GREEN), (100.0, GREEN)] {
+            let t = tier(100.0 - remaining, 5 * H, 5.0);
+            assert_eq!(t.color(GREEN), color);
+            assert_eq!(t.depleted(), remaining == 0.0);
+            assert_eq!(t.weight(), if remaining == 0.0 { 800 } else { 700 });
+        }
+        let mut t = tier(99.9, 5 * H, 5.0);
+        assert_eq!(t.percentage(Lang::Zh), "0%");
+        assert!(t.depleted());
+        t.missing = true;
+        assert!(!t.depleted());
+        assert_eq!(t.color(GREEN), GREEN);
+        assert_eq!(t.percentage(Lang::Zh), "--");
+        t.missing = false;
+        t.key = "credits";
+        assert!(!t.depleted());
+        assert_eq!(t.color(GREEN), GREEN);
     }
 
     #[test]
