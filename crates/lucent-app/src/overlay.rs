@@ -50,10 +50,18 @@ pub fn prepare(hwnd: HWND, exclude_from_capture: bool) {
 }
 
 pub fn show_no_activate(hwnd: HWND) {
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE | SWP_NOACTIVATE);
-    }
+    show_at_level(hwnd, true);
+}
+
+pub fn show_at_level(hwnd: HWND, topmost: bool) {
+    unsafe { let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
+    set_topmost(hwnd, topmost);
+}
+
+pub fn set_topmost(hwnd: HWND, topmost: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, SWP_NOMOVE, SWP_NOSIZE};
+    let order = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe { let _ = SetWindowPos(hwnd, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
 }
 
 /// Windows' own taskbar on Windows auto-hide (`--hide-taskbar` off) raises itself to the top of the topmost band

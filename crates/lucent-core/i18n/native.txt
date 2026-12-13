@@ -144,3 +144,4 @@ In use|En uso|In Verwendung|Kullanımda|قيد الاستخدام|使用中|Em u
 Automatic|Automático|Automatisch|Otomatik|تلقائي|自動|Automático|Automatico|Автоматически|자동|自动|Automatisch|خودکار|Автоматично|Automatycznie
 Integrated (iGPU)|Integrada (iGPU)|Integriert (iGPU)|Tümleşik (iGPU)|مدمجة (iGPU)|内蔵 (iGPU)|Integrada (iGPU)|Integrata (iGPU)|Встроенная (iGPU)|내장 (iGPU)|核显 (iGPU)|Geïntegreerd (iGPU)|یکپارچه (iGPU)|Вбудована (iGPU)|Zintegrowana (iGPU)
 Discrete (dGPU)|Dedicada (dGPU)|Dediziert (dGPU)|Ayrık (dGPU)|منفصلة (dGPU)|外付け (dGPU)|Dedicada (dGPU)|Dedicata (dGPU)|Дискретная (dGPU)|외장 (dGPU)|独显 (dGPU)|Apart (dGPU)|مستقل (dGPU)|Дискретна (dGPU)|Dedykowana (dGPU)
+Always on top|Siempre visible|Im Vordergrund|Her zaman üstte|دائمًا في المقدمة|常に手前に表示|Sempre no topo|Sempre in primo piano|Поверх всех окон|항상 위에 표시|始终置顶|Altijd op de voorgrond|همیشه در پیش‌زمینه|Завжди поверх інших вікон|Zawsze na wierzchu

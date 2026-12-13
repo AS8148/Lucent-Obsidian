@@ -1471,12 +1471,13 @@ pub struct SettingsPanel {
 impl SettingsPanel {
     /// Centred on `work` (the main dock's monitor work area, physical px), at most 1000 x 680 CSS px.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(event_loop: &ActiveEventLoop, gpus: &mut Vec<Gpu>, work: RECT, scale: f64, lang: Lang, exclude: bool, secrets: Vec<String>, tab: Tab) -> Result<SettingsPanel, String> {
+    pub fn new(event_loop: &ActiveEventLoop, gpus: &mut Vec<Gpu>, work: RECT, scale: f64, lang: Lang, topmost: bool, secrets: Vec<String>, tab: Tab) -> Result<SettingsPanel, String> {
         let room = |a: i32, b: i32| ((b - a) as f64 / scale) as f32 - 40.0;
         let card = (W.min(room(work.left, work.right)).max(640.0), H.min(room(work.top, work.bottom)).max(420.0));
         let (w, h) = ((card.0 as f64 * scale) as i32, (card.1 as f64 * scale) as i32);
         let pos = ((work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2);
-        let mut panel = Panel::new(event_loop, gpus, pos, card, RADIUS, lang, "LucentObsidianSettings", exclude)?;
+        let mut panel = Panel::new(event_loop, gpus, pos, card, RADIUS, lang, "LucentObsidianSettings", false)?;
+        panel.set_topmost(topmost);
         // Screen readers: the adapter must exist before the window is first shown.
         let access = crate::a11y::Access::new(event_loop, &panel.window);
         panel.show();
@@ -2126,7 +2127,18 @@ impl State {
         let pane = [ui.at(r, off0, pw), r[1], pw, r[3]];
         let hy = r[1] + 36.0;
         let title = tab_label(lang, self.tab);
-        ui.label(title, 20.0, 600, ui.at(pane, 0.0, pw - 48.0), pw - 48.0, hy, Align::Start, t.text);
+        let pin_label = tr(lang, "settings.alwaysOnTop");
+        let label_w = ui.measure(pin_label, 12.5, 500).min(pw * 0.4);
+        let pin_w = label_w + 8.0 + 34.0;
+        let pin_off = pw - 44.0 - pin_w;
+        let title_w = pin_off - 12.0;
+        ui.label(title, 20.0, 600, ui.at(pane, 0.0, title_w), title_w, hy, Align::Start, t.text);
+        ui.label(pin_label, 12.5, 500, ui.at(pane, pin_off, label_w), label_w, hy, Align::Start, t.muted);
+        self.hot.push([ui.at(pane, pin_off, pin_w), hy - 16.0, pin_w, 32.0]);
+        if ui.toggle(ui.at(pane, pin_off + label_w + 8.0, 34.0), hy, s.settings_always_on_top) {
+            s.settings_always_on_top = !s.settings_always_on_top;
+            p.changed = true;
+        }
         let close = [ui.at(pane, pw - 32.0, 32.0), hy - 16.0, 32.0, 32.0];
         self.hot.push(close);
         if ui.icon_button(close, glyph::CLOSE, 13.0, t.muted, None) {

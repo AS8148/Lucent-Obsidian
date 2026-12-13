@@ -61,6 +61,7 @@ pub struct Panel {
     pub pos: (i32, i32),
     pub scale: f64,
     pub shown: bool,
+    topmost: bool,
     pub input: Input,
     pub icons: Layers,
     pub pictures: Pictures,
@@ -132,6 +133,7 @@ impl Panel {
             radius,
             pos,
             shown: false,
+            topmost: true,
             input: Input::default(),
             icons: Layers::default(),
             pictures: Pictures::default(),
@@ -276,9 +278,16 @@ impl Panel {
     pub fn show(&mut self) {
         if !self.shown {
             self.shown = true;
-            overlay::show_no_activate(self.hwnd);
+            overlay::show_at_level(self.hwnd, self.topmost);
             self.dirty = true;
             self.window.request_redraw();
+        }
+    }
+
+    pub fn set_topmost(&mut self, topmost: bool) {
+        if self.topmost != topmost {
+            self.topmost = topmost;
+            overlay::set_topmost(self.hwnd, topmost);
         }
     }
 
