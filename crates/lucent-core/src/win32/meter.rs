@@ -103,10 +103,17 @@ fn run() {
             continue;
         }
         // A new player, a new session (browser tab, track crossfade) or a new default device: look again every second.
-        let source = SOURCE.lock().clone();
-        if source != key || fresh.elapsed() > Duration::from_secs(1) {
-            ms = meters(&source);
-            key = source;
+        let refresh = {
+            let source = SOURCE.lock();
+            if *source != key {
+                key.clone_from(&source);
+                true
+            } else {
+                fresh.elapsed() > Duration::from_secs(1)
+            }
+        };
+        if refresh {
+            ms = meters(&key);
             fresh = Instant::now();
         }
         let v = ms.iter().filter_map(|m| unsafe { m.GetPeakValue() }.ok()).fold(0.0f32, f32::max).clamp(0.0, 1.0);

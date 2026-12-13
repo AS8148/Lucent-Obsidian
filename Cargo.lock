@@ -1504,6 +1504,7 @@ dependencies = [
  "chrono-tz",
  "embed-resource",
  "image",
+ "lru",
  "lucent-core",
  "lucent-render",
  "minisign-verify",
@@ -1544,6 +1545,7 @@ version = "3.0.16"
 dependencies = [
  "bytemuck",
  "glyphon",
+ "hashbrown 0.16.1",
  "naga",
  "pollster",
  "wgpu",

@@ -22,7 +22,7 @@ const SLOT: u64 = 256;
 const MAX_PASSES: u64 = 13;
 
 /// The glass hover state (port of `GlassHover` in src/lib/magnify.ts), all in CSS px.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hover {
     /// 0..1 envelope.
     pub active: f32,
@@ -41,7 +41,7 @@ pub struct Hover {
 }
 
 /// Everything the composite pass needs besides the hover.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub frost: Frost,
     /// Corner radius, CSS px.
@@ -75,7 +75,7 @@ pub struct Look {
 }
 
 /// Where the glass goes this frame.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassDraw {
     pub look: Look,
     pub hover: Hover,
@@ -148,6 +148,7 @@ pub struct GlassRenderer {
     staged: u64,
     blur_key: Option<(u64, u32, u32, u32)>,
     ui: ui::UiPipeline,
+    text_cache: glyphon::Cache,
     text: Text,
 }
 
@@ -236,6 +237,8 @@ pub struct Gpu {
     pub is_software: bool,
     /// The preference this device was made for (a forced choice ignores the monitor's scan-out GPU).
     pub choice: GpuChoice,
+    text_cache: glyphon::Cache,
+    ui_cache: std::sync::Arc<[std::sync::OnceLock<ui::Shared>; 2]>,
 }
 
 impl Gpu {
@@ -336,7 +339,9 @@ impl Gpu {
         }
         let info = adapter.get_info();
         let is_software = info.device_type == wgpu::DeviceType::Cpu;
-        Ok(Gpu { instance: instance.clone(), ids: (info.vendor, info.device), choice, adapter, device, queue, is_software })
+        let text_cache = glyphon::Cache::new(&device);
+        let ui_cache = Default::default();
+        Ok(Gpu { text_cache, ui_cache, instance: instance.clone(), ids: (info.vendor, info.device), choice, adapter, device, queue, is_software })
     }
 
     /// This device can drive a window on the monitor scanned out by `scanout` without a cross-adapter copy.
@@ -435,10 +440,14 @@ impl GlassRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let ui = ui::UiPipeline::new(&device, &queue, format);
-        let text = Text::new(&device, &queue, format, locale);
+        let slot = usize::from(format == wgpu::TextureFormat::Rgba8Unorm);
+        let shared = gpu.ui_cache[slot].get_or_init(|| ui::Shared::new(&device, format));
+        let ui = ui::UiPipeline::new(&device, &queue, shared);
+        let text_cache = gpu.text_cache.clone();
+        let text = Text::with_cache(&device, &queue, format, locale, &text_cache);
         Ok(GlassRenderer {
             ui,
+            text_cache,
             text,
             device,
             queue,
@@ -516,19 +525,35 @@ impl GlassRenderer {
 
     /// The UI language changed: a new font system for its CJK fallback (the window and its GPU state stay).
     pub fn set_locale(&mut self, locale: &str) {
-        self.text = Text::new(&self.device, &self.queue, self.config.format, locale);
+        self.text = Text::with_cache(&self.device, &self.queue, self.config.format, locale, &self.text_cache);
+    }
+
+    /// Drop scratch resources for a hidden dock. Keep the captured input and live
+    /// image layers so the very first frame after a game has the correct contents.
+    pub fn release_transient(&mut self) {
+        self.text.release_layouts();
+        self.ui.release_transient(&self.device);
+        self.comp_group = None;
+        self.blur_groups.clear();
+        self.chain.clear();
+        self.chain_levels = 0;
+        self.blur_key = None;
+        if self.staged > 0 {
+            self.queue.submit(std::iter::empty());
+            self.staged = 0;
+        }
     }
 
     /// Fill icon layer `layer` (see `ui::UiPipeline::set_icon`).
     pub fn set_icon(&mut self, layer: u32, mips: &[Vec<u8>]) {
-        self.ui.set_icon(&self.queue, layer, mips);
+        self.ui.set_icon(&self.device, &self.queue, layer, mips);
         self.staged(mips.iter().map(Vec::len).sum());
     }
 
     /// The Start button picture, premultiplied RGBA8.
     /// A widget picture layer (album art, image frame), mips from `PICTURE_SIZE` down.
     pub fn set_picture(&mut self, layer: u32, mips: &[Vec<u8>]) {
-        self.ui.set_picture(&self.queue, layer, mips);
+        self.ui.set_picture(&self.device, &self.queue, layer, mips);
         self.staged(mips.iter().map(Vec::len).sum());
     }
 

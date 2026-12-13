@@ -564,8 +564,8 @@ struct Bar {
     accepts_files: bool,
     /// The GPU side changed (capture, icon, picture, size): present even if the scene is the same.
     dirty: bool,
-    /// Hash of the last presented scene.
-    last_scene: u64,
+    /// Inputs of the last presented scene.
+    last_scene: Option<SceneKey>,
     /// Theme whose stone is in the Start picture's texture (None: the user's picture, or none).
     stone: Option<String>,
 }
@@ -841,19 +841,20 @@ impl Bar {
             inner,
         };
         // A widget redrawn by an event that changed nothing visible (the same CPU %) presents nothing.
-        let scene = scene_hash(&glass, &frame.quads, &frame.texts);
+        let scene = SceneKey { glass, over: frame.over, content: content_hash(&frame.quads, &frame.texts) };
         // A genie owns the graphics device while a window pours into (or out of) the bar. Its own redraws are held
         // back meanwhile: measured on the RTX 5070, the bar's 16-49 ms frames cost the genie eight of its
         // forty-five frames (33-67 ms gaps), and holding them put every frame back on 16.7 ms.
         let genie = lucent_core::win32::genie::busy();
-        let changed = self.dirty || scene != self.last_scene;
+        let changed = self.dirty || self.last_scene.as_ref() != Some(&scene);
         if changed && !genie {
             self.dirty = false;
-            self.last_scene = scene;
             self.window.pre_present_notify();
             let started = Instant::now();
-            if !self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) && cfg!(debug_assertions) {
-                eprintln!("lucent-obsidian: {} frame not presented", self.label);
+            if self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) {
+                self.last_scene = Some(scene);
+            } else {
+                self.dirty = true;
             }
             // LUCENT_PERF=1: a dock frame that took long enough to compete with a genie on the same device.
             let took = started.elapsed().as_secs_f32() * 1e3;
@@ -897,13 +898,13 @@ impl Bar {
             let next = self.cover_at + COVER_STEP;
             self.wake_at = Some(self.wake_at.map_or(next, |w| w.min(next)));
         }
-        if changed && genie {
+        if changed && (genie || self.dirty) {
             // The frame is due but a genie holds the device: present it once the animation is over.
             self.dirty = true;
             let retry = now + Duration::from_millis(120);
             self.wake_at = Some(self.wake_at.map_or(retry, |w| w.min(retry)));
         }
-        if moving && !genie {
+        if moving && !genie && !self.dirty {
             self.redraw();
         } else {
             // Settled: the next animation starts with a fresh dt instead of the idle gap.
@@ -943,12 +944,11 @@ struct App {
     gpus: Vec<Gpu>,
     apps: Vec<AppEntry>,
     /// Decoded icons, uploaded to every dock (one decode per icon whatever the number of monitors).
-    // shortcut: never evicted (a few tens of KB per app seen this session); bound it if sessions run for weeks.
-    icon_cache: HashMap<String, Vec<Vec<u8>>>,
+    icon_cache: lru::LruCache<String, Vec<Vec<u8>>>,
     requested: HashSet<String>,
     icons: Sender<String>,
     /// Decoded widget pictures (the latest few), uploaded to every dock.
-    picture_cache: HashMap<String, (Vec<Vec<u8>>, [f32; 4])>,
+    picture_cache: lru::LruCache<String, (Vec<Vec<u8>>, [f32; 4])>,
     pictures: Sender<(String, String)>,
     wake: Sender<()>,
     watch: watch::Watch,
@@ -1544,22 +1544,21 @@ impl App {
             focused: false,
             accepts_files: false,
             dirty: true,
-            last_scene: 0,
+            last_scene: None,
             stone: None,
         };
         bar.dock.set_layout(self.layout_of(&bar.monitor));
         if let Some(m) = &bar.dock.media {
             bar.renderer.set_media(m.w, m.h, &m.frames[self.media_due.map_or(0, |_| bar.dock.media_frame)].0);
         }
-        // Icons already decoded for the other docks.
-        bar.dock.set_apps(self.apps.clone());
-        for (key, mips) in &self.icon_cache {
-            let layer = bar.dock.icons.assign(key);
-            bar.renderer.set_icon(layer, mips);
-        }
-        for (key, (mips, uv)) in &self.picture_cache {
-            let layer = bar.dock.pictures.assign(key, *uv);
-            bar.renderer.set_picture(layer, mips);
+        // Only upload icons used on this monitor. Widgets request their own pictures when painted.
+        for key in bar.dock.set_apps(self.apps.clone()) {
+            if let Some(mips) = self.icon_cache.get(&key) {
+                let layer = bar.dock.icons.assign(&key);
+                bar.renderer.set_icon(layer, mips);
+            } else if self.requested.insert(key.clone()) {
+                let _ = self.icons.send(key);
+            }
         }
         start_cursor_thread(index, self.proxy.clone(), bar.shared.clone());
         bar.layout(base);
@@ -2094,6 +2093,14 @@ impl App {
                 }
                 if self.gaming.is_some_and(|due| Instant::now() >= due) {
                     self.gaming = Some(Instant::now() + Duration::from_secs(20));
+                    // Preserve active docks on other monitors and the live image layers.
+                    for bar in self.bars.iter_mut().filter(|bar| !bar.shown) {
+                        bar.renderer.release_transient();
+                        bar.dirty = true;
+                    }
+                    while self.icon_cache.len() > lucent_render::ICON_LAYERS as usize {
+                        self.icon_cache.pop_lru();
+                    }
                     lucent_core::win32::working_set::trim_own_working_set();
                 }
             }
@@ -3302,32 +3309,28 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Icon(key, mips) => {
                 self.requested.remove(&key);
                 if let Some(mips) = mips {
-                    for bar in &mut self.bars {
+                    for bar in self.bars.iter_mut().filter(|b| b.dock.icons.wants(&key)) {
                         let layer = bar.dock.icons.assign(&key);
                         bar.renderer.set_icon(layer, &mips);
                         bar.force();
                     }
-                    if let Some(s) = &mut self.switcher {
+                    if let Some(s) = self.switcher.as_mut().filter(|p| p.panel.icons.wants(&key)) {
                         s.panel.set_icon(&key, &mips);
                         s.panel.redraw();
                     }
-                    if let Some(p) = &mut self.picker {
+                    if let Some(p) = self.picker.as_mut().filter(|p| p.panel.icons.wants(&key)) {
                         p.panel.set_icon(&key, &mips);
                         p.panel.redraw();
                     }
-                    for p in &mut self.pinned {
+                    for p in self.pinned.iter_mut().filter(|p| p.panel.icons.wants(&key)) {
                         p.panel.set_icon(&key, &mips);
                         p.panel.redraw();
                     }
-                    if let Some(p) = &mut self.settings_panel {
+                    if let Some(p) = self.settings_panel.as_mut().filter(|p| p.panel.icons.wants(&key)) {
                         p.panel.set_icon(&key, &mips);
                         p.panel.redraw();
                     }
-                    // Tray icons that change (a counter, an animation) are a new picture each time.
-                    if self.icon_cache.len() >= 512 {
-                        self.icon_cache.clear();
-                    }
-                    self.icon_cache.insert(key, mips);
+                    self.icon_cache.put(key, mips);
                 }
             }
             UserEvent::Picture(key, pic) => {
@@ -3340,24 +3343,20 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         return;
                     }
-                    for bar in &mut self.bars {
+                    for bar in self.bars.iter_mut().filter(|b| b.dock.pictures.layers.wants(&key)) {
                         let layer = bar.dock.pictures.assign(&key, uv);
                         bar.renderer.set_picture(layer, &mips);
                         bar.force();
                     }
-                    if let Some(p) = &mut self.picker {
+                    if let Some(p) = self.picker.as_mut().filter(|p| p.panel.pictures.layers.wants(&key)) {
                         p.panel.set_picture(&key, &mips, uv);
                         p.panel.redraw();
                     }
-                    for p in &mut self.pinned {
+                    for p in self.pinned.iter_mut().filter(|p| p.panel.pictures.layers.wants(&key)) {
                         p.panel.set_picture(&key, &mips, uv);
                         p.panel.redraw();
                     }
-                    // The renderer holds 4 layers: older decodes are dropped (a new cover decodes again).
-                    if self.picture_cache.len() >= lucent_render::PICTURE_LAYERS as usize {
-                        self.picture_cache.clear();
-                    }
-                    self.picture_cache.insert(key, (mips, uv));
+                    self.picture_cache.put(key, (mips, uv));
                 }
             }
             UserEvent::PictureFrames(key, frames) => {
@@ -4015,16 +4014,20 @@ fn key_in(event: &winit::event::KeyEvent, mods: ModifiersState) -> Option<KeyIn>
     }
 }
 
-/// Hash of everything a present shows: the glass inputs, every quad and every string.
-fn scene_hash(glass: &GlassDraw, quads: &[lucent_render::Quad], texts: &[lucent_render::TextDraw]) -> u64 {
+/// Compare the small, fixed-size glass inputs directly. Only the variable-length
+/// UI needs hashing. The layer split also affects the order of the draw calls.
+#[derive(PartialEq)]
+struct SceneKey {
+    glass: GlassDraw,
+    over: (usize, usize),
+    content: u64,
+}
+
+fn content_hash(quads: &[lucent_render::Quad], texts: &[lucent_render::TextDraw]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut f = |v: &[f32]| v.iter().for_each(|x| x.to_bits().hash(&mut h));
-    f(&glass.viewport);
-    f(&glass.inner);
     let mut h2 = std::collections::hash_map::DefaultHasher::new();
-    // Look and Hover are small plain structs: their Debug text covers every field.
-    format!("{:?}{:?}", glass.look, glass.hover).hash(&mut h2);
     for q in quads {
         f(&q.rect);
         f(&q.shape);
@@ -4235,8 +4238,8 @@ fn main() {
         bars: Vec::new(),
         gpus: Vec::new(),
         apps: Vec::new(),
-        icon_cache: HashMap::new(),
-        picture_cache: HashMap::new(),
+        icon_cache: lru::LruCache::new(std::num::NonZeroUsize::new(256).unwrap()),
+        picture_cache: lru::LruCache::new(std::num::NonZeroUsize::new(lucent_render::PICTURE_LAYERS as usize).unwrap()),
         anims: HashMap::new(),
         pictures,
         requested: HashSet::new(),

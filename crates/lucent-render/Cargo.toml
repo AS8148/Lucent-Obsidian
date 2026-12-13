@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+hashbrown = { version = "0.16", default-features = false }
 wgpu = { version = "31", default-features = false, features = ["dx12", "wgsl"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
