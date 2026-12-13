@@ -516,7 +516,10 @@ fn start_image(host: &HostRef, owner: isize, title: &str) -> Result<(), String> 
     let Some((ext, bytes)) = pick_bytes(owner, title)? else { return Ok(()) };
     let old = lucent_core::storage::settings::Settings::load(host.db()).start_button_image_path;
     let name = media::save(&ext, &bytes, old.as_deref())?;
-    edit_settings(host, |s| s.start_button_image_path = Some(name));
+    edit_settings(host, |s| {
+        s.start_button_windows_logo = false;
+        s.start_button_image_path = Some(name);
+    });
     Ok(())
 }
 

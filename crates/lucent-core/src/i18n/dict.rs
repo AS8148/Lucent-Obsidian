@@ -121,6 +121,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
         "The bar shows only while the desktop and your wallpaper are in front. Any open app slides it away; the screen edge brings it back",
         "La barre ne s'affiche que lorsque le bureau est au premier plan, avec votre fond d'écran. Toute application ouverte la masque, le bord de l'écran la rappelle",
     ),
+    ("startbtn.windows", "Use Windows logo", "Utiliser le logo Windows"),
     ("settings.gpu", "GPU", "GPU"),
     ("settings.gpuHint", "Which processor draws the bar and its animations. The docks rebuild on it as soon as you pick another one.", "Quel processeur dessine la barre et ses animations. Les docks se reconstruisent dessus dès que vous en choisissez un autre"),
     ("settings.gpuMode", "Processor", "Processeur"),

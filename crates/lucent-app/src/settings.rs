@@ -284,6 +284,7 @@ enum Cmd {
     Url(&'static str),
     DataFolder,
     StartImage,
+    UseWindowsLogo,
     ResetStartImage,
     /// Delete a stored secret.
     Forget(&'static str),
@@ -1045,7 +1046,7 @@ fn build() -> Table {
     b.row(K("settings.barOutline"), None, toggle!(bar_outline));
     b.row(K("sysmenu.captureVisible"), Some("sysmenu.captureVisibleHint"), toggle!(capture_visible));
     b.sec(Native(Text::StartButton), None);
-    b.row(Label::None, None, Ctl::Actions(&[(K("startbtn.change"), Cmd::StartImage), (K("startbtn.reset"), Cmd::ResetStartImage)]));
+    b.row(Label::None, None, Ctl::Actions(&[(K("startbtn.change"), Cmd::StartImage), (K("startbtn.windows"), Cmd::UseWindowsLogo), (K("startbtn.reset"), Cmd::ResetStartImage)]));
     b.row(K("frame.fit"), None, seg(&["cover", "contain"], |s| s.start_button_fit.clone(), |s, v| s.start_button_fit = v.into(), |l, v| dk(l, &format!("frame.{v}"), v)));
     b.row(
         Native(Text::ButtonWidth),
@@ -2435,11 +2436,7 @@ impl State {
             Cmd::Url(u) => p.acts.push(Act::Open(u.into())),
             Cmd::DataFolder => p.acts.push(Act::Open(data_dir())),
             Cmd::StartImage => p.acts.push(Act::StartImage(self.hwnd, tr(lang, "startbtn.change").trim_end_matches('…').to_string())),
-            Cmd::ResetStartImage => {
-                if s.start_button_image_path.take().is_some() {
-                    p.changed = true;
-                }
-            }
+            Cmd::UseWindowsLogo | Cmd::ResetStartImage => p.changed |= s.use_builtin_start_icon(cmd == Cmd::UseWindowsLogo),
             Cmd::Forget(name) => p.acts.push(Act::Secret(name, String::new())),
         }
     }
