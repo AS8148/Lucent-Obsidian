@@ -1968,6 +1968,9 @@ impl State {
                 return Some((line.clone(), true));
             }
         }
+        if matches!(row.label, Label::Key("settings.searchHotkey")) && lucent_core::win32::sentinel::search_hotkey_status() == "taken" {
+            return Some((tr(lang, "settings.searchHotkeyTaken").to_string(), true));
+        }
         row.hint.map(|h| (tr(lang, h).to_string(), false))
     }
 
