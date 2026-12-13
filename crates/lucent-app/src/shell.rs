@@ -230,8 +230,9 @@ impl TaskbarGuard {
     }
 
     /// The 500 ms watcher: Windows re-shows a hidden tray when Start opens.
+    /// Paused during game mode so `ShowWindow` never disturbs a fullscreen game.
     pub fn enforce(&self) {
-        if self.applied {
+        if self.applied && !lucent_core::win32::dock::gaming() {
             taskbar::enforce_hidden();
         }
     }

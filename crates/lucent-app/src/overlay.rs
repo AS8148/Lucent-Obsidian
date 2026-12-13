@@ -61,6 +61,9 @@ pub fn show_no_activate(hwnd: HWND) {
 /// `dock_rect` sits above the dock, the dock goes back right above it (still under a Lucent panel or toast above the
 /// tray). Async: the watcher thread never waits on the UI thread. True when the dock moved.
 pub fn keep_above_taskbar(dock: HWND, dock_rect: RECT) -> bool {
+    if lucent_core::win32::dock::gaming() {
+        return false;
+    }
     use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GetClassNameW, GetWindow, GetWindowRect, IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE};
     let is_tray = |w: HWND| {
         let mut buf = [0u16; 32];
@@ -525,6 +528,9 @@ pub fn start_float_keeper() {
 }
 
 pub fn raise_floats() {
+    if lucent_core::win32::dock::gaming() {
+        return;
+    }
     use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE};
     let list = FLOATS.lock().map(|f| f.clone()).unwrap_or_default();
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;

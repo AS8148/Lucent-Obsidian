@@ -1268,6 +1268,7 @@ impl App {
         if on {
             self.toasts.dismiss_all();
         }
+        lucent_core::win32::dock::set_gaming(on);
         lucent_core::win32::working_set::set_quiet(on);
         self.sync_demand();
         lucent_core::win32::exit_log(&format!("lucent-obsidian: game mode {}", if on { "on, quiet" } else { "off" }));
@@ -1829,6 +1830,8 @@ impl App {
         self.wizard = None;
         genie::set_title_bar_hook(false);
         self.bars.clear();
+        set_overlays_hidden(false);
+        lucent_core::win32::dock::set_gaming(false);
         // The taskbar and the work areas come back before anything else can go wrong.
         self.taskbar = None;
         sentinel::stop();
@@ -2074,15 +2077,21 @@ impl App {
                 }
                 // A resolution change (a 4:3 game and back) lets Windows move the dock windows by itself, after Lucent
                 // placed them: one that is no longer where it was placed goes back, on its monitor's current area.
+                // Never reposition while a game or fullscreen app covers the screen (Wait until it steps back).
                 let mut moved = false;
-                for i in 0..self.bars.len() {
-                    let planned = self.bars[i].window_rect;
-                    let off = overlay::actual_rect(self.bars[i].hwnd).is_some_and(|r| (r.left, r.top) != (planned.left, planned.top));
-                    if off {
-                        if let Some((base, _)) = self.base(&self.bars[i].monitor.clone()) {
-                            lucent_core::win32::exit_log(&format!("lucent-obsidian: dock {i} was moved by Windows, placed again"));
-                            self.bars[i].layout(base);
-                            moved = true;
+                if self.gaming.is_none() {
+                    for i in 0..self.bars.len() {
+                        if self.bars[i].full {
+                            continue;
+                        }
+                        let planned = self.bars[i].window_rect;
+                        let off = overlay::actual_rect(self.bars[i].hwnd).is_some_and(|r| (r.left, r.top) != (planned.left, planned.top));
+                        if off {
+                            if let Some((base, _)) = self.base(&self.bars[i].monitor.clone()) {
+                                lucent_core::win32::exit_log(&format!("lucent-obsidian: dock {i} was moved by Windows, placed again"));
+                                self.bars[i].layout(base);
+                                moved = true;
+                            }
                         }
                     }
                 }
@@ -3076,7 +3085,7 @@ impl App {
     /// Show a toast. Under « Ne pas déranger » only system ones; none over a fullscreen app.
     fn toast(&mut self, event_loop: &ActiveEventLoop, t: toast::Toast) {
         let Some(bar) = self.bars.first() else { return };
-        if bar.full || (bar.dock.settings.do_not_disturb && !t.is_system()) {
+        if self.gaming.is_some() || bar.full || (bar.dock.settings.do_not_disturb && !t.is_system()) {
             return;
         }
         let Some(anchor) = self.toast_anchor() else { return };
@@ -3187,12 +3196,13 @@ impl App {
     fn prayer_alerts_from(&mut self, event_loop: &ActiveEventLoop, data: serde_json::Value) {
         let Some(bar) = self.bars.first() else { return };
         let settings = bar.dock.settings.clone();
+        let full = bar.full;
         let now = chrono::Local::now();
         let (toasts, next) = self.automations.prayer(&data, &settings, self.lang, now);
         self.prayer_due = next.and_then(|n| (n - now).to_std().ok()).map(|d| Instant::now() + d);
         for (t, adhan) in toasts {
             // PrayerScheduler: the Windows notification and the chime stay silent under « Ne pas déranger ».
-            if !settings.do_not_disturb {
+            if !settings.do_not_disturb && self.gaming.is_none() && !full {
                 if settings.prayer.native_toasts {
                     lucent_core::win32::notify::toast(&t.title, t.subtitle.as_deref().unwrap_or_default());
                 }
@@ -3684,7 +3694,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Resized(size) => {
                 let bar = &mut self.bars[i];
-                if overlay::restore_if_minimized(bar.hwnd, bar.window_rect) {
+                if bar.shown && overlay::restore_if_minimized(bar.hwnd, bar.window_rect) {
                     return;
                 }
                 bar.renderer.resize(size.width, size.height);

@@ -426,7 +426,10 @@ fn tick() {
     match real {
         Some(real) if !alive => create_host(real),
         Some(real) => {
-            if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(host) {
+            if !super::dock::gaming()
+                && !super::dock::overlays_hidden()
+                && unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(host)
+            {
                 raise(host, real);
             }
             // Apps that died without removing their icon.
