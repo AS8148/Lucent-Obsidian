@@ -32,6 +32,8 @@ const NEAR_PX: i32 = 240;
 pub enum Event {
     /// Dock `index` is behind a fullscreen app on its monitor (true) or not any more.
     Fullscreen(usize, bool),
+    /// A temporary reveal at the screen edge does not change the underlying cover.
+    Coverage(isize, bool),
     AutoHide(usize, AutoHideEffect),
     /// Whatever keeps dock `index` open was left behind (`StaleHold`): close it.
     ReleaseHolds(usize),
@@ -140,6 +142,7 @@ pub fn start<E: From<Event> + Send + 'static + std::fmt::Debug>(proxy: EventLoop
 
 struct PerDock {
     full: bool,
+    covered: bool,
     /// The window that covers this screen (`keep_others`), 0 when none.
     cover: isize,
     maximized: bool,
@@ -187,7 +190,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             let mut s = state.lock();
             if s.generation != generation {
                 generation = s.generation;
-                per = s.docks.iter().map(|_| PerDock { full: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default() }).collect();
+                per = s.docks.iter().map(|_| PerDock { full: false, covered: false, cover: 0, maximized: false, auto: AutoHide::default(), peek: false, dwell: EdgeDwell::default(), stale: StaleHold::default() }).collect();
             }
             for (d, st) in s.docks.iter_mut().zip(per.iter_mut()) {
                 if std::mem::take(&mut d.revealed) {
@@ -231,6 +234,12 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                 }
             } else {
                 st.cover = 0;
+            }
+            if full != st.covered {
+                st.covered = full;
+                if !send(Event::Coverage(d.hwnd, full)) {
+                    return;
+                }
             }
             // Over a fullscreen app: a still cursor at the docked edge (no button down) shows the dock until the cursor
             // leaves it, then it hides again. Always in « Mode jeu »: with the Windows taskbar hidden too, a game in a

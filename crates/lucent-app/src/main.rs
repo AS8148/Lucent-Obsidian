@@ -552,6 +552,7 @@ struct Bar {
     thumbs: Vec<(i64, [f32; 4])>,
     /// A hover delay ends then: draw again.
     wake_at: Option<Instant>,
+    resume_glass_at: Option<Instant>,
     /// When the bar was made: live glass that has no picture soon after falls back to the theme surface.
     made: Instant,
     /// Current blend of the cover art and when its drifting band was last uploaded.
@@ -1544,6 +1545,7 @@ impl App {
             peek: false,
             thumbs: Vec::new(),
             wake_at: None,
+            resume_glass_at: None,
             made: Instant::now(),
             cover: None,
             cover_at: Instant::now(),
@@ -1963,6 +1965,11 @@ impl App {
 
     fn on_watch(&mut self, event: watch::Event, event_loop: &ActiveEventLoop) {
         match event {
+            watch::Event::Coverage(hwnd, covered) => {
+                if let Some(bar) = self.bars.iter_mut().find(|b| b.hwnd.0 as isize == hwnd) {
+                    bar.resume_glass_at = (!covered).then(|| Instant::now() + Duration::from_millis(300));
+                }
+            }
             watch::Event::Fullscreen(i, full) => {
                 let Some(bar) = self.bars.get_mut(i) else { return };
                 bar.full = full;
@@ -3773,6 +3780,27 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        let snapshot = self.snapshot();
+        let mut resumed = false;
+        for bar in &mut self.bars {
+            if bar.resume_glass_at.is_some_and(|at| now >= at) && bar.shown && bar.visible() && bar.dock.slide_amount() <= 0.001 {
+                bar.resume_glass_at = None;
+                bar.sync_capture();
+                if bar.live() && snapshot {
+                    dxgi_capture::refresh_dock_snapshot(&bar.label);
+                }
+                bar.force();
+                resumed = true;
+            }
+        }
+        if resumed && self.settings.music_ambiance {
+            media_smtc::refresh_after_fullscreen();
+            // The same song needs no new transition, but a missed/failed decode should be retried.
+            if self.ambiance.current.is_none() {
+                self.ambient_key.clear();
+            }
+            self.sync_ambient();
+        }
         if self.ambient_cover_due.is_some_and(|due| now >= due) {
             self.ambient_cover_due = None;
             self.ambiance = Default::default();
@@ -3922,7 +3950,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let save = self.island.as_ref().and_then(|is| is.save_at);
         let next = self.bars.iter().filter_map(|b| b.wake_at).chain(self.media_due).chain(self.anims.values().map(|a| a.2)).chain(self.floaters.iter().filter_map(|f| f.due)).chain(self.pinned.iter().flat_map(|p| [p.wake, p.save_at]).flatten()).chain(self.island_wake).chain(save).chain(self.toast_due).chain(self.prayer_due).chain(self.calendar_due).chain(self.picker.as_ref().and_then(|p| p.wake)).chain(self.settings_panel.as_ref().and_then(|p| p.wake)).chain(self.settings_save).chain(self.switcher.as_ref().and_then(|s| s.due)).min();
-        let next = next.into_iter().chain(self.ambiance.due()).chain(self.ambient_cover_due).min();
+        let resume = self.bars.iter().filter_map(|bar| bar.resume_glass_at.filter(|at| *at > now));
+        let next = next.into_iter().chain(resume).chain(self.ambiance.due()).chain(self.ambient_cover_due).min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }

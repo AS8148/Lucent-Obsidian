@@ -113,9 +113,9 @@ pub struct MediaState {
     pub can_seek: bool,
 }
 
-struct Request {
-    command: MediaCommand,
-    reply: Sender<Result<(), String>>,
+enum Request {
+    Control { command: MediaCommand, reply: Sender<Result<(), String>> },
+    Refresh,
 }
 
 static SENDER: OnceCell<parking_lot::Mutex<Sender<Request>>> = OnceCell::new();
@@ -125,10 +125,17 @@ pub fn latest() -> MediaState {
     LATEST.get().map(|m| m.lock().clone()).unwrap_or_default()
 }
 
+/// Recheck the session after fullscreen without touching playback or blocking the UI.
+pub fn refresh_after_fullscreen() {
+    if let Some(sender) = SENDER.get() {
+        let _ = sender.lock().send(Request::Refresh);
+    }
+}
+
 pub fn send(command: MediaCommand) -> Result<(), String> {
     let sender = SENDER.get().ok_or("media service not running")?.lock().clone();
     let (tx, rx) = mpsc::channel();
-    sender.send(Request { command, reply: tx }).map_err(|e| e.to_string())?;
+    sender.send(Request::Control { command, reply: tx }).map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "media command timed out".to_string())?
 }
 
@@ -629,29 +636,38 @@ fn run(app: Sink, rx: Receiver<Request>) {
         if manager.is_none() {
             manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|op| op.join()).ok();
         }
-        match rx.recv_timeout(Duration::from_millis(1000)) {
-            Ok(request) => {
+        let refresh = match rx.recv_timeout(Duration::from_millis(1000)) {
+            Ok(Request::Refresh) => {
+                // Even a player reporting unchanged metadata may have replaced its artwork.
+                // Keep the previous image if the new thumbnail is not available yet.
+                if let Some(cover) = &mut poller.cover {
+                    cover.refresh_until = Instant::now() + COVER_REFRESH;
+                }
+                true
+            }
+            Ok(Request::Control { command, reply }) => {
                 let result = match &manager {
-                    Some(m) => execute(m, request.command),
+                    Some(m) => execute(m, command),
                     None => Err("media service unavailable".into()),
                 };
-                let _ = request.reply.send(result);
+                let _ = reply.send(result);
+                false
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => false,
             Err(RecvTimeoutError::Disconnected) => return,
-        }
+        };
         let state = match &manager {
             Some(m) => poller.snapshot(m),
             None => MediaState::default(),
         };
-        if last_sent.as_ref() != Some(&state) {
+        if refresh || last_sent.as_ref() != Some(&state) {
             if let Some(latest) = LATEST.get() {
                 *latest.lock() = state.clone();
             }
             let mut state = state;
             // An unchanged cover (a data URL, often 50-300 KB) stays out of the event: every timeline or play / pause
             // update re-sent it to each webview, which parsed it on its main thread. `coverKept`: keep the one you have.
-            let cover_kept = state.thumbnail.is_some() && last_sent.as_ref().is_some_and(|l| l.thumbnail == state.thumbnail);
+            let cover_kept = !refresh && state.thumbnail.is_some() && last_sent.as_ref().is_some_and(|l| l.thumbnail == state.thumbnail);
             let cover = if cover_kept { state.thumbnail.take() } else { None };
             app.emit("media:state", serde_json::to_value(MediaEvent { state: &state, cover_kept }).unwrap_or_default());
             state.thumbnail = state.thumbnail.take().or(cover);

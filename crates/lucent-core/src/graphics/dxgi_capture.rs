@@ -293,6 +293,7 @@ struct ExtraSlot {
     rect: Mutex<RECT>,
     frame: Mutex<FrameBuffer>,
     force: AtomicBool,
+    refresh: AtomicBool,
 }
 
 pub fn set_extra_enabled(enabled: bool) {
@@ -334,7 +335,7 @@ pub fn set_overlay_rect(label: &str, hwnd: isize, rect: RECT) {
         return;
     }
     // New dock, or its window was rebuilt (monitor change): a fresh slot; the old thread sees it replaced.
-    let slot = Arc::new(ExtraSlot { hwnd, rect: Mutex::new(rect), frame: Mutex::new(FrameBuffer::empty()), force: AtomicBool::new(true) });
+    let slot = Arc::new(ExtraSlot { hwnd, rect: Mutex::new(rect), frame: Mutex::new(FrameBuffer::empty()), force: AtomicBool::new(true), refresh: AtomicBool::new(false) });
     map.insert(label.to_string(), slot.clone());
     drop(map);
     let label = label.to_string();
@@ -362,6 +363,7 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
     let overlay = !label.starts_with("dock");
     let mut snapped: Option<RECT> = None;
     let mut was_snapshot = false;
+    let mut extending = false;
     loop {
         let current = EXTRAS.lock().get(&label).is_some_and(|s| Arc::ptr_eq(s, &slot));
         if !current || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
@@ -374,9 +376,11 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
         let snap = SNAPSHOT.load(Ordering::SeqCst);
         let glass = if overlay { ENABLED.load(Ordering::SeqCst) } else { EXTRA_ENABLED.load(Ordering::SeqCst) };
         let active = glass && unsafe { IsWindowVisible(hwnd) }.as_bool();
-        if was_snapshot != snap || !active {
+        let refresh = slot.refresh.swap(false, Ordering::SeqCst);
+        if was_snapshot != snap || refresh || (!active && (!snap || overlay)) {
             was_snapshot = snap;
             snapped = None;
+            extending = false;
             capture = None;
             slot.force.store(true, Ordering::SeqCst);
         }
@@ -390,6 +394,7 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
                     drop(rect);
                     notify(&label, "glass:frame", seq);
                 } else {
+                    extending = !overlay;
                     snapped = None;
                 }
             }
@@ -468,7 +473,8 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
         if let Some(texture) = resource.as_ref().and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
             let watch = cap.dock_read.map_or(local, |read| union(&read, &local));
             if force || (presented && (cap.read_at.elapsed() >= STALE_READ || cap.region_changed(&info, &watch))) {
-                if let Ok(seq) = cap.read_region(&texture, &local, inner_rect(&local, &pill), 0, &slot.frame) {
+                if let Ok(seq) = cap.read_region(&texture, &local, inner_rect(&local, &pill), 0, &slot.frame, snap && extending) {
+                    extending = false;
                     cap.dock_read = Some(local);
                     cap.read_at = Instant::now();
                     if force {
@@ -499,6 +505,22 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
         if let Some(rest) = budget.checked_sub(started.elapsed()) {
             std::thread::sleep(rest);
         }
+    }
+}
+
+/// Reacquire only this monitor after fullscreen. The renderer keeps displaying
+/// the last good frame until the replacement arrives.
+pub fn refresh_dock_snapshot(label: &str) {
+    if !SNAPSHOT.load(Ordering::SeqCst) {
+        return;
+    }
+    if label == "dock" {
+        *SNAP_READ.lock() = None;
+        FORCE_FULL.store(true, Ordering::SeqCst);
+        rearm_snapshot();
+        wake();
+    } else if let Some(slot) = EXTRAS.lock().get(label) {
+        slot.refresh.store(true, Ordering::SeqCst);
     }
 }
 
@@ -648,6 +670,50 @@ const STALE_READ: Duration = Duration::from_secs(2);
 
 fn contains_point(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// Offset in bytes and rows when a snapshot grows around its entire old band.
+/// A new monitor, a move or a smaller region needs a fresh image instead.
+fn retained_band(frame: &FrameBuffer, origin: [i32; 2], w: u32, h: u32) -> Option<(usize, usize)> {
+    if frame.seq == 0 || frame.bgra.len() != frame.width as usize * frame.height as usize * 4
+        || (frame.width == w && frame.height == h) {
+        return None;
+    }
+    let dx = u32::try_from(frame.origin[0].checked_sub(origin[0])?).ok()?;
+    let dy = u32::try_from(frame.origin[1].checked_sub(origin[1])?).ok()?;
+    (dx.checked_add(frame.width)? <= w && dy.checked_add(frame.height)? <= h).then_some((dx as usize * 4, dy as usize))
+}
+
+/// Refresh a dock from a desktop read, preserving its old pixels only when
+/// an overlay has expanded a valid still on the same output.
+fn copy_dock_pixels<'a>(frame: &mut FrameBuffer, origin: [i32; 2], w: u32, h: u32, extending: bool, row: impl Fn(usize) -> &'a [u8]) {
+    let row_bytes = w as usize * 4;
+    let keep = extending.then(|| retained_band(frame, origin, w, h)).flatten();
+    // No-op (no allocation) unless the dock rect changed size.
+    frame.bgra.resize(row_bytes * h as usize, 0);
+    if let Some((dx, dy)) = keep {
+        // Relocate the old pixels from bottom to top in the same allocation.
+        // Each destination row starts at or after its original offset.
+        let old_stride = frame.width as usize * 4;
+        let old_height = frame.height as usize;
+        for y in (0..old_height).rev() {
+            let start = y * old_stride;
+            frame.bgra.copy_within(start..start + old_stride, (y + dy) * row_bytes + dx);
+        }
+        for (y, out) in frame.bgra.chunks_exact_mut(row_bytes).enumerate() {
+            if (dy..dy + old_height).contains(&y) {
+                out[..dx].copy_from_slice(&row(y)[..dx]);
+                let end = dx + old_stride;
+                out[end..].copy_from_slice(&row(y)[end..]);
+            } else {
+                out.copy_from_slice(row(y));
+            }
+        }
+    } else {
+        for (y, out) in frame.bgra.chunks_exact_mut(row_bytes).enumerate() {
+            out.copy_from_slice(row(y));
+        }
+    }
 }
 
 fn intersects(a: &RECT, b: &RECT) -> bool {
@@ -808,7 +874,7 @@ impl Capture {
     /// DWM report the dock rect as dirty even though the dock is excluded from the captured image,
     /// so without it every published frame would trigger a repaint, which triggers a "changed"
     /// frame, and so on at `MAX_FPS` forever.
-    fn read_region(&mut self, frame_tex: &ID3D11Texture2D, local: &RECT, inner: [u32; 4], slot: usize, target: &Mutex<FrameBuffer>) -> Result<Option<u64>, String> {
+    fn read_region(&mut self, frame_tex: &ID3D11Texture2D, local: &RECT, inner: [u32; 4], slot: usize, target: &Mutex<FrameBuffer>, extending: bool) -> Result<Option<u64>, String> {
         let w = (local.right - local.left) as u32;
         let h = (local.bottom - local.top) as u32;
         let staging = self.staging_for(slot, w, h)?;
@@ -834,11 +900,7 @@ impl Capture {
                 self.context.Unmap(&staging, 0);
                 return Ok(None);
             }
-            // No-op (no allocation) unless the dock rect changed size.
-            frame.bgra.resize(row_bytes * h as usize, 0);
-            for (y, out) in frame.bgra.chunks_exact_mut(row_bytes).enumerate() {
-                out.copy_from_slice(row(y));
-            }
+            copy_dock_pixels(&mut frame, origin, w, h, extending, row);
             self.context.Unmap(&staging, 0);
             frame.width = w;
             frame.height = h;
@@ -1072,7 +1134,8 @@ pub fn start(sink: Sink) {
                     // After a republish the frame still holds the older region: a change in either refreshes it.
                     let watch = cap.dock_read.map_or(local, |read| union(&read, &local));
                     if dock_force || (presented && (cap.read_at.elapsed() >= STALE_READ || cap.region_changed(&info, &watch))) {
-                        match cap.read_region(texture, &local, inner_rect(&local, &pill), 0, &LATEST) {
+                        let extending = snap && SNAP_READ.lock().is_some();
+                        match cap.read_region(texture, &local, inner_rect(&local, &pill), 0, &LATEST, extending) {
                             Ok(seq) => {
                                 cap.dock_read = Some(local);
                                 cap.read_at = Instant::now();
@@ -1186,6 +1249,25 @@ mod tests {
     }
 
     #[test]
+    fn popup_extension_keeps_the_dock_but_fullscreen_exit_replaces_it() {
+        let fresh = [99; 16];
+        for (origin, dx, dy) in [([-2, 10], 0, 0), ([-3, 8], 1, 2), ([-4, 10], 2, 0)] {
+            let mut frame = FrameBuffer { seq: 1, width: 2, height: 2, inner: [0, 0, 2, 2], origin: [-2, 10],
+                bgra: (1..=16).collect(), lum: 0.0 };
+            let old = frame.bgra.clone();
+            copy_dock_pixels(&mut frame, origin, 4, 4, true, |_| &fresh);
+            let mut expected = vec![99; 64];
+            for i in 0..2 {
+                let start = (dy + i) * 16 + dx * 4;
+                expected[start..start + 8].copy_from_slice(&old[i * 8..i * 8 + 8]);
+            }
+            assert_eq!(frame.bgra, expected);
+            copy_dock_pixels(&mut frame, origin, 4, 4, false, |_| &fresh);
+            assert_eq!(frame.bgra, vec![99; 64]);
+        }
+    }
+
+    #[test]
     fn snapshot_bands_follow_their_own_output_and_axis() {
         let desktop = RECT { left: -1920, top: -240, right: 0, bottom: 840 };
         let pill = RECT { left: -1100, top: 700, right: -820, bottom: 750 };
@@ -1262,6 +1344,14 @@ mod tests {
         set_extra_rect("dock-1", windows[1].0 as isize, wide);
         wait(&|| with_extra("dock-1", info).is_some_and(|f| f.2[2] == 480));
         assert_eq!(with_latest(info).unwrap(), frames[0]);
+        wait(&|| windows.iter().all(|hwnd| unsafe {
+            let mut value = 0;
+            GetWindowDisplayAffinity(*hwnd, &mut value).is_ok() && value == WDA_NONE.0
+        }));
+        // Both frozen monitors can be refreshed without geometry changes.
+        refresh_dock_snapshot("dock");
+        refresh_dock_snapshot("dock-1");
+        wait(&|| SNAP_DONE.load(Ordering::SeqCst) && !EXTRAS.lock()["dock-1"].refresh.load(Ordering::SeqCst));
         wait(&|| windows.iter().all(|hwnd| unsafe {
             let mut value = 0;
             GetWindowDisplayAffinity(*hwnd, &mut value).is_ok() && value == WDA_NONE.0
