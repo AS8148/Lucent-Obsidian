@@ -97,6 +97,8 @@ type Dict = HashMap<&'static str, &'static str>;
 /// that has the key wins; the other languages are in `i18n/native.txt`.
 pub const NATIVE: &[(&str, &str, &str)] = &[
     ("menu.pinStart", "Pin to Start menu", "Épingler au menu Démarrer"),
+    ("settings.windowGap", "Window gap", "Espacement des fenêtres"),
+    ("settings.windowGapHint", "Space between the dock and maximized windows, from 0 to 48 px.", "Espace entre le dock et les fenêtres agrandies, de 0 à 48 px."),
     ("settings.hideMaximized", "Also hide over maximized windows", "Masquer aussi devant les fenêtres agrandies"),
     ("menu.runAsAdmin", "Run as administrator", "Exécuter en tant qu'administrateur"),
     ("menu.endTask", "End task", "Fin de tâche"),

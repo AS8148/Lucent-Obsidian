@@ -313,6 +313,8 @@ pub struct Settings {
     pub window_overlap: String,
     /// Distance between the dock and its screen edge, logical px (0 .. 48).
     pub dock_offset: f64,
+    /// Extra space between the dock and maximized windows, in logical pixels.
+    pub window_gap: f64,
     /// « Style de la barre : Pleine largeur »: a top / bottom dock spans its whole screen edge, flush with it (no offset),
     /// square corners, like the Windows taskbar. Side docks ignore it.
     pub full_width: bool,
@@ -427,6 +429,7 @@ impl Default for Settings {
             search_hotkey: false,
             window_overlap: "float".into(),
             dock_offset: DEFAULT_DOCK_OFFSET,
+            window_gap: 0.0,
             full_width: false,
             adaptive_bar: false,
             auto_hide_style: "slide".into(),
@@ -552,6 +555,7 @@ impl Settings {
         settings.glass_refraction = if settings.glass_refraction.is_finite() { settings.glass_refraction.clamp(0.5, 2.0) } else { 1.0 };
         settings.minimized_opacity = if settings.minimized_opacity.is_finite() { settings.minimized_opacity.clamp(0.2, 1.0) } else { DEFAULT_MINIMIZED_OPACITY };
         settings.cap_custom_css();
+        settings.window_gap = settings.window_gap.clamp(0.0, MAX_DOCK_OFFSET);
         settings.dock_offset = if settings.dock_offset.is_finite() { settings.dock_offset.clamp(0.0, MAX_DRAG_OFFSET) } else { DEFAULT_DOCK_OFFSET };
         if !matches!(settings.time_format.as_str(), "12h" | "24h") {
             settings.time_format = "auto".into();
@@ -601,6 +605,11 @@ impl Settings {
     /// The dock's band comes off the work area: « Réserver l'espace » with a dock that stays on screen.
     pub fn reserves_space(&self) -> bool {
         self.window_overlap == "reserve" && !self.auto_hide_dock
+    }
+
+    /// Thickness of the reserved band in logical pixels. Only the outer offset moves the dock.
+    pub fn reserved_thickness(&self) -> f64 {
+        self.dock_height() + self.edge_offset() + self.window_gap
     }
 
     /// A full-width bar: the setting on a top / bottom dock (side docks stay columns).
@@ -682,7 +691,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_FROST_LEVEL, DEFAULT_MINIMIZED_OPACITY, MAX_CUSTOM_CSS, Settings};
+    use super::{DEFAULT_FROST_LEVEL, DEFAULT_MINIMIZED_OPACITY, MAX_CUSTOM_CSS, MAX_DOCK_OFFSET, Settings};
 
     #[test]
     fn the_start_button_picture_is_only_ever_one_of_our_media_files() {
@@ -707,6 +716,25 @@ mod tests {
         let (loaded, _) = Settings::parse(&format!(r#"{{"customCss":"{}"}}"#, "a".repeat(MAX_CUSTOM_CSS + 10)));
         assert_eq!(loaded.custom_css.len(), MAX_CUSTOM_CSS);
         assert!(!Settings::default().monitor_pinned, "the dock keeps following the cursor until a screen is picked");
+    }
+
+    #[test]
+    fn window_gap_extends_only_the_reserved_band() {
+        let (mut s, _) = Settings::parse(r#"{"schema":9,"dockOffset":7,"size":"64"}"#);
+        assert_eq!(s.window_gap, 0.0);
+        for edge in ["bottom", "top", "left", "right"] {
+            s.position = edge.into();
+            s.window_gap = 11.0;
+            assert_eq!(s.edge_offset(), 7.0);
+            assert_eq!(s.reserved_thickness(), 82.0);
+        }
+        s.position = "bottom".into();
+        s.full_width = true;
+        assert_eq!(s.reserved_thickness(), 75.0);
+        s.adaptive_bar = true;
+        assert_eq!(s.reserved_thickness(), 75.0);
+        assert_eq!(Settings::parse(r#"{"windowGap":-2}"#).0.window_gap, 0.0);
+        assert_eq!(Settings::parse(r#"{"windowGap":90}"#).0.window_gap, MAX_DOCK_OFFSET);
     }
 
     #[test]

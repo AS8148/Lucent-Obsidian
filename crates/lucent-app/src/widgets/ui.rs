@@ -354,6 +354,11 @@ impl<'a> Ui<'a> {
         self.a11y.take()
     }
 
+    /// Name the next control explicitly when the preceding text is a hint or a symbol.
+    pub fn control_name(&self, name: String) {
+        *self.a11y_name.borrow_mut() = name;
+    }
+
     /// A text the reader announces; it also names the controls drawn after it.
     fn a11y_text(&self, text: &str, x: f32, w: f32, cy: f32, size: f32) {
         let t = text.trim_start_matches(lucent_render::DISPLAY).trim();

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use lucent_core::graphics;
 use lucent_core::i18n::{Lang, Text, tr as native, ui as tr, ui_dyn, ui_fill};
 use lucent_core::providers::prayer_times;
-use lucent_core::storage::settings::{MAX_BAR_HEIGHT, MIN_BAR_HEIGHT, Settings, WorldClock};
+use lucent_core::storage::settings::{MAX_BAR_HEIGHT, MAX_DOCK_OFFSET, MIN_BAR_HEIGHT, Settings, WorldClock};
 use lucent_render::{Gpu, Quad, Rgba};
 use windows::Win32::Foundation::RECT;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -308,6 +308,8 @@ enum Ctl {
     /// Segmented pills (wrapped onto lines when they do not fit): stored values, their names, an optional swatch.
     Seg { values: &'static [&'static str], get: GetS, set: SetS, name: Name, dot: Option<Dot> },
     Slider { get: GetF, set: SetF, min: f64, max: f64, step: f64, fmt: Fmt },
+    /// Inline pixel slider with single-pixel steps.
+    Spacing { get: GetF, set: SetF },
     Text(Field),
     Pair(Field, Field),
     /// A DPAPI secret by name.
@@ -889,7 +891,8 @@ fn build() -> Table {
             },
         ),
     );
-    b.row(K("settings.dockOffset"), Some("settings.dockOffsetHint"), Ctl::Slider { get: |s| s.dock_offset.min(48.0), set: |s, v| s.dock_offset = v, min: 0.0, max: 48.0, step: 1.0, fmt: px });
+    b.row(K("settings.dockOffset"), Some("settings.dockOffsetHint"), Ctl::Spacing { get: |s| s.dock_offset.min(MAX_DOCK_OFFSET), set: |s, v| s.dock_offset = v });
+    b.row(K("settings.windowGap"), Some("settings.windowGapHint"), Ctl::Spacing { get: |s| s.window_gap, set: |s, v| s.window_gap = v }).show = |s| s.reserves_space() && s.taskbar_mode != "native";
     b.row(K("settings.allMonitors"), Some("settings.allMonitorsHint"), toggle!(dock_all_monitors));
     b.row(K("settings.glassAllMonitors"), Some("settings.glassAllMonitorsHint"), toggle!(glass_all_monitors)).show = |s| s.dock_all_monitors;
     b.row(K("settings.hideFullscreen"), Some("settings.hideFullscreenHint"), toggle!(hide_on_fullscreen));
@@ -2026,7 +2029,8 @@ impl State {
         match row.ctl {
             Ctl::Toggle(..) => (46.0, 26.0),
             Ctl::Rule(..) => (46.0 + 10.0 + pill_w(ui, tr(lang, "common.test"), false), PILL_H),
-            // The accent hue keeps its rainbow track; every other slider is a dial on its own line.
+            Ctl::Spacing { .. } => (294.0, 26.0),
+            // The accent hue keeps its rainbow track; the remaining sliders are dials.
             Ctl::Slider { get, .. } if get as usize == (accent_hue as GetF) as usize => (250.0, 20.0),
             Ctl::Slider { .. } => (f32::MAX, DIAL_H),
             Ctl::Text(_) => (260.0, FIELD_H),
@@ -2311,6 +2315,32 @@ impl State {
                         p.changed = true;
                     }
                 }
+            }
+            Ctl::Spacing { get, set } => {
+                let v = get(s);
+                let button = 26.0;
+                let value_w = 56.0;
+                let controls = r[2] - 2.0 * button - value_w;
+                let width = (controls - 24.0).max(1.0);
+                let track = [ui.at(r, 7.0, width), cy - 2.0, width, 4.0];
+                let max = MAX_DOCK_OFFSET as f32;
+                let name = row.label.text(lang);
+                ui.control_name(format!("{name}, {}", px(lang, v)));
+                let mut next = ui.slider(100 + i as u64, track, v as f32 / max, t.accent, ui.rtl(), 1.0 / max).map(|f| (f * max).round() as f64);
+                for (delta, label, off) in [(-1.0, "−", controls), (1.0, "+", r[2] - button)] {
+                    let b = [ui.at(r, off, button), r[1], button, button];
+                    ui.quad(Quad::new(b[0], b[1], button, button, if ui.hovered(b) { t.card_hover } else { t.track }).radius(button / 2.0));
+                    ui.label_ltr(label, 15.0, 600, b[0], button, cy, Align::Center, t.text);
+                    ui.control_name(format!("{name} {label} {}", px(lang, 1.0)));
+                    if ui.clicked(b) {
+                        next = Some((v + delta).clamp(0.0, MAX_DOCK_OFFSET));
+                    }
+                }
+                if let Some(nv) = next.filter(|&nv| nv != v) {
+                    set(s, nv);
+                    p.changed = true;
+                }
+                ui.label_ltr(&px(lang, get(s)), 13.0, 500, ui.at(r, controls + button, value_w), value_w, cy, Align::Center, t.text);
             }
             Ctl::Slider { get, set, min, max, step, fmt } if get as usize != (accent_hue as GetF) as usize => {
                 if let Some(nv) = dial(ui, 100 + i as u64, r, get(s), min, max, step, &fmt(lang, get(s)), t.accent) {
@@ -2952,10 +2982,30 @@ mod tests {
     }
 
     #[test]
+    fn window_gap_follows_work_area_reservation() {
+        let row = table().rows.iter().find(|r| matches!(r.label, Label::Key("settings.windowGap"))).unwrap();
+        let mut s = Settings { window_overlap: "reserve".into(), auto_hide_dock: false, taskbar_mode: "completely_hidden".into(), ..Settings::default() };
+        assert!((row.show)(&s));
+        s.taskbar_mode = "native".into();
+        assert!(!(row.show)(&s));
+        s.taskbar_mode = "auto_hide".into();
+        assert!((row.show)(&s));
+        s.auto_hide_dock = true;
+        assert!(!(row.show)(&s));
+        s.auto_hide_dock = false;
+        s.window_overlap = "float".into();
+        assert!(!(row.show)(&s));
+    }
+
+    #[test]
     fn slider_ends_survive_the_load_clamps() {
         // A radius slider down to 0 showed « 7 px » that the next load clamped back to 8.
         for row in &table().rows {
-            let Ctl::Slider { get, set, min, max, .. } = row.ctl else { continue };
+            let (get, set, min, max) = match row.ctl {
+                Ctl::Slider { get, set, min, max, .. } => (get, set, min, max),
+                Ctl::Spacing { get, set } => (get, set, 0.0, MAX_DOCK_OFFSET),
+                _ => continue,
+            };
             for v in [min, max] {
                 let mut s = Settings::default();
                 set(&mut s, v);
