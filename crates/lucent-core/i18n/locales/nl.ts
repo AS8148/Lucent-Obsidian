@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const nl: Dictionary = {
+  "settings.appAttentionFlash": "Pictogrammen laten knipperen als apps aandacht vragen",
   "widget.day-timeline.name": "Dagtijdlijn",
   "widget.day-timeline.desc": "De afspraken van vandaag op een lijn, met een markering voor nu",
   "widget.mic.name": "Microfoon",

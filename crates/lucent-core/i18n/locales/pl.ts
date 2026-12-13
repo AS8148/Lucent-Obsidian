@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const pl: Dictionary = {
+  "settings.appAttentionFlash": "Migaj ikonami, gdy aplikacje wymagają uwagi",
   "widget.day-timeline.name": "Oś dnia",
   "widget.day-timeline.desc": "Dzisiejsze wydarzenia na osi czasu ze znacznikiem obecnej chwili",
   "widget.mic.name": "Mikrofon",
