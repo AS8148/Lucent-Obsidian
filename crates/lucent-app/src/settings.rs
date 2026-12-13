@@ -2033,10 +2033,10 @@ impl State {
         match row.ctl {
             Ctl::Toggle(..) => (46.0, 26.0),
             Ctl::Rule(..) => (46.0 + 10.0 + pill_w(ui, tr(lang, "common.test"), false), PILL_H),
-            Ctl::Spacing { .. } => (294.0, 26.0),
-            // The accent hue keeps its rainbow track; the remaining sliders are dials.
+            // The accent hue keeps its rainbow track; every other slider is a dial on its own line.
             Ctl::Slider { get, .. } if get as usize == (accent_hue as GetF) as usize => (250.0, 20.0),
             Ctl::Slider { .. } => (f32::MAX, DIAL_H),
+            Ctl::Spacing { .. } => (294.0, 26.0),
             Ctl::Text(_) => (260.0, FIELD_H),
             Ctl::Pair(..) => (308.0, FIELD_H),
             Ctl::Secret(_) => (300.0, FIELD_H),
