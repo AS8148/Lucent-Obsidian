@@ -272,22 +272,22 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let luma = dot(col, vec3f(0.2126, 0.7152, 0.0722));
     col = max(mix(vec3f(luma), col, u_vibrancy()), vec3f(0.0));
 
-    // Adaptive veil from the scene luminance; the faint white lift keeps the pane visible on pitch black
-    // and fades out over bright backdrops. Over white windows (`bright > 0`), a slight extra cool-glass
-    // absorption gives SDR headroom (~0.83 body) so pure-white (1.0) Fresnel highlights, bevel lips and
-    // hover glints still sparkle like real crystal instead of clipping into flat white.
+    // Adaptive veil: on dark/colourful scenes keep the original subtle dark veil + faint white lift;
+    // on bright/white windows (`bright > 0`), keep the glass body clear and luminous (never a muddy
+    // grey slab) while relying on dark adaptive ink, directional white speculars and clean shadow depth.
     let bright = smoothstep(0.45, 0.95, u_lum());
-    let veil = clamp(0.26 * cu.tint.a + 0.07 * smoothstep(0.35, 0.95, u_lum()) + 0.04 * smoothstep(0.55, 0.98, luma) + 0.06 * bright, 0.0, 0.9);
+    let darkVeil = 0.07 * smoothstep(0.35, 0.95, u_lum()) + 0.04 * smoothstep(0.55, 0.98, luma);
+    let veil = clamp(0.26 * cu.tint.a + darkVeil * (1.0 - 0.72 * bright), 0.0, 0.9);
     col = mix(col, cu.tint.rgb, veil);
-    col = mix(col, vec3f(1.0), (0.02 + 0.2 * cu.tint.a) * (1.0 - smoothstep(0.35, 0.85, u_lum())));
+    col = mix(col, vec3f(1.0), 0.02 + 0.2 * cu.tint.a + 0.08 * bright * (1.0 - u_ambientMix()));
 
     // Chosen glass tint sweeping left -> right across the palette.
     let sweep = mix(mix(cu.amb0.rgb, cu.amb1.rgb, clamp(puv.x * 2.0, 0.0, 1.0)), cu.amb2.rgb, clamp(puv.x * 2.0 - 1.0, 0.0, 1.0));
     col = mix(col, mix(col * sweep * 1.7, sweep, 0.5), 0.6 * u_tintFill());
 
-    // Soft inner ambient shadow, heavier along the bottom (deepens the curved meniscus over bright windows).
+    // Soft inner ambient shadow, heavier along the bottom (subtle 3D curvature without muddying bright glass).
     let innerSh = smoothstep(-16.0 * dpr, 0.0, d);
-    col *= 1.0 - (0.07 + 0.07 * bright) * innerSh * innerSh * (0.55 + 0.45 * clamp(-n.y, 0.0, 1.0));
+    col *= 1.0 - 0.07 * innerSh * innerSh * (0.55 + 0.45 * clamp(-n.y, 0.0, 1.0)) * (1.0 - 0.4 * bright);
 
     let amb = cu.amb0.rgb;
     let hl = mix(vec3f(1.0), amb, 0.62 * u_ambientMix());
@@ -295,21 +295,21 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
 
     let top = smoothstep(0.0, 0.95, n.y);
     let bottom = smoothstep(0.25, 0.9, -n.y);
-    // Layer 1: crisp 1px Fresnel edge, brightest on top (full strength so it pops against the cool glass body).
-    let fresnel = smoothstep(-1.0 * dpr, 0.0, d) * (1.0 - smoothstep(0.0, 0.6 * dpr, d));
-    col = mix(col, hl, min(fresnel * max(u_rim(), dropW) * (0.18 + 0.34 * top + 0.12 * bottom) * (1.0 + 1.6 * dropW), 1.0));
-    // Over bright/white windows, pair a crisp outer refraction hairline with a bright inner crystal rim
-    // (1..3 px in) so the curved glass bevel reads cleanly against #FFFFFF instead of dissolving into it.
-    let outerEdge = smoothstep(-1.0 * dpr, -0.1 * dpr, d) * (1.0 - smoothstep(0.1 * dpr, 0.75 * dpr, d));
-    let innerRim = smoothstep(-3.2 * dpr, -1.8 * dpr, d) * (1.0 - smoothstep(-1.4 * dpr, -0.7 * dpr, d));
-    col = mix(col, hl, innerRim * (0.35 + 0.35 * top) * bright * step(0.001, u_rim()));
-    col *= 1.0 - outerEdge * 0.26 * bright * step(0.001, u_rim());
+    // Diagonal studio catchlight (strongest at top-left / bottom-right curved shoulders, like Apple Liquid Glass).
+    let diagRim = abs(n.x * 0.58 - n.y * 0.81);
+    // Whisper-thin outer silhouette hairline only on bright backgrounds, outside the inner specular band.
+    let outerHair = smoothstep(-0.6 * dpr, 0.1 * dpr, d) * (1.0 - smoothstep(0.1 * dpr, 0.75 * dpr, d));
+    col *= 1.0 - outerHair * 0.10 * bright * step(0.001, u_rim());
+    // Layer 1: crisp Fresnel edge + bright directional specular rim (gleams pure white on top & curved shoulders).
+    let fresnel = smoothstep(-1.5 * dpr, -0.3 * dpr, d) * (1.0 - smoothstep(-0.2 * dpr, 0.4 * dpr, d));
+    let rimStr = (0.18 + 0.34 * top + 0.12 * bottom + 0.48 * bright * (0.35 + 0.65 * diagRim)) * (1.0 + 1.6 * dropW);
+    col = mix(col, hl, min(fresnel * max(u_rim(), dropW) * rimStr, 1.0));
     // Layer 2: thick-glass top lip lit from above.
-    col = mix(col, hl, pw(rimF, 1.3) * top * (1.0 - fresnel) * (0.34 + 0.16 * bright) * u_rim());
+    col = mix(col, hl, pw(rimF, 1.3) * top * (1.0 - fresnel) * (0.34 + 0.14 * bright) * u_rim());
     // Polished sheen over the upper glass.
-    col = mix(col, hl, smoothstep(0.05, 1.0, p.y / hp.y) * (1.0 - fresnel) * 0.11 * u_rim());
+    col = mix(col, hl, smoothstep(0.05, 1.0, p.y / hp.y) * (1.0 - fresnel) * (0.11 + 0.08 * bright) * u_rim());
     // Caustic along the bottom inside edge.
-    col = mix(col, hl, pw(rimF, 1.6) * bottom * (1.0 - fresnel) * (0.14 + 0.12 * bright) * u_rim());
+    col = mix(col, hl, pw(rimF, 1.6) * bottom * (1.0 - fresnel) * (0.14 + 0.14 * bright) * u_rim());
     // Specular glint gliding along the warped rim with the cursor.
     let centreSide = select(smoothstep(0.0, 0.95, -n.y), top, u_edgeDir() > 0.0);
     let band = smoothstep(-5.0 * dpr, -0.5 * dpr, d) * (1.0 - smoothstep(-0.5 * dpr, 0.6 * dpr, d));

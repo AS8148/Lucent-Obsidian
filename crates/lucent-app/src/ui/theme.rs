@@ -105,12 +105,13 @@ pub fn adapt_glass_ink(base: &Theme, ink: f32) -> Theme {
     }
     let mut out = base.clone();
     out.text = mix_oklch(base.text, rgba(0x11, 0x11, 0x13, base.text[3]), t);
-    out.muted = mix_oklch(base.muted, rgba(60, 60, 67, 0.78), t);
-    out.faint = mix_oklch(base.faint, rgba(60, 60, 67, 0.48), t);
-    out.card = mix_oklch(base.card, rgba(0, 0, 0, 0.055), t);
-    out.card_hover = mix_oklch(base.card_hover, rgba(0, 0, 0, 0.10), t);
+    out.muted = mix_oklch(base.muted, rgba(45, 45, 52, 0.80), t);
+    out.faint = mix_oklch(base.faint, rgba(45, 45, 52, 0.62), t);
+    // Keep inner widget capsules airy and luminous instead of muddy dark-grey lozenges on bright glass.
+    out.card = mix_oklch(base.card, rgba(255, 255, 255, 0.22), t);
+    out.card_hover = mix_oklch(base.card_hover, rgba(255, 255, 255, 0.42), t);
     out.track = mix_oklch(base.track, rgba(0, 0, 0, 0.14), t);
-    out.border = mix_oklch(base.border, rgba(0, 0, 0, 0.14), t);
+    out.border = mix_oklch(base.border, rgba(0, 0, 0, 0.10), t);
     out
 }
 
