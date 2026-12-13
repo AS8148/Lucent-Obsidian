@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const uk: Dictionary = {
+  "settings.dockSnap": "Прив’язувати панель до краю екрана",
   "widget.day-timeline.name": "Стрічка дня",
   "widget.day-timeline.desc": "Сьогоднішні події на одній лінії з позначкою поточного моменту",
   "widget.mic.name": "Мікрофон",

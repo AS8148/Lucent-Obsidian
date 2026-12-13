@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const ja: Dictionary = {
+  "settings.dockSnap": "ドックを画面の端に吸着させる",
   "widget.day-timeline.name": "今日のタイムライン",
   "widget.day-timeline.desc": "今日の予定を1本の線に。現在時刻のマーカー付き",
   "widget.mic.name": "マイク",

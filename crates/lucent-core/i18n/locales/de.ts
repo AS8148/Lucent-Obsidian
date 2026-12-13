@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const de: Dictionary = {
+  "settings.dockSnap": "Leiste am Bildschirmrand einrasten",
   "widget.day-timeline.name": "Tagesleiste",
   "widget.day-timeline.desc": "Die heutigen Termine auf einer Linie, mit Markierung für jetzt",
   "widget.mic.name": "Mikrofon",

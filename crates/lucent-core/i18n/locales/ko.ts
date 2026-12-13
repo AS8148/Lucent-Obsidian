@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const ko: Dictionary = {
+  "settings.dockSnap": "독을 화면 가장자리에 맞추기",
   "widget.day-timeline.name": "하루 타임라인",
   "widget.day-timeline.desc": "오늘 일정을 한 줄에, 지금 시각 표시와 함께",
   "widget.mic.name": "마이크",
