@@ -3060,6 +3060,40 @@ mod tests {
     }
 
     #[test]
+    fn cmd_in_start_and_search_shows_admin_and_only_elevates_on_request() {
+        let target = r"C:\Windows\System32\cmd.exe";
+        for (start, lang) in [(true, Lang::Fr), (false, Lang::En)] {
+            for elevated in [true, false] {
+                let mut d = dock(lang);
+                d.set_window(1920.0, 1080.0);
+                if start {
+                    assert!(d.toggle_start());
+                } else {
+                    d.reload_layout(vec![Item { instance: "search-test".into(), widget: "search".into(), span: Span::One }]);
+                    d.frame(0.05, &mut Fixed, 1.0);
+                    d.widgets.open_widget("search");
+                }
+                for _ in 0..10 {
+                    d.frame(0.05, &mut Fixed, 1.0);
+                }
+                d.key_input(KeyIn::Text("cmd".into()));
+                d.frame(0.05, &mut Fixed, 1.0);
+                d.widgets.data.apply("search", serde_json::json!({
+                    "query":"cmd", "hits":[{"name":"cmd.exe","path":target,"kind":"app"}], "files":[]
+                }));
+                let f = d.frame(0.05, &mut Fixed, 1.0);
+                let label = i18n::ui(lang, "menu.runAsAdmin");
+                assert!(f.texts.iter().any(|t| t.text == label), "missing {label} (start={start}) {:?}", f.texts.iter().map(|t| &t.text).collect::<Vec<_>>());
+                d.key_input(if elevated { KeyIn::AdminEnter } else { KeyIn::Enter });
+                let f = d.frame(0.05, &mut Fixed, 1.0);
+                let launches: Vec<_> = f.acts.into_iter().filter(|a| matches!(a, Act::Launch(_) | Act::RunAsAdmin(_))).collect();
+                let expected = if elevated { Act::RunAsAdmin(target.into()) } else { Act::Launch(target.into()) };
+                assert_eq!(launches, [expected], "start={start}");
+            }
+        }
+    }
+
+    #[test]
     fn a_sideways_drag_lets_go_when_the_widget_is_pulled_off_the_bar() {
         let mut d = dock(Lang::En);
         // The default layout is all auto-width; make the first tile a widget that can stand alone.

@@ -550,7 +550,7 @@ impl Widgets {
     }
 
     /// Open the flyout of the first `widget` instance (debug screenshots).
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     pub fn open_widget(&mut self, widget: &str) {
         if let Some(i) = self.items.iter().position(|it| it.widget == widget) {
             self.toggle(i, true, &mut Vec::new());

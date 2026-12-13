@@ -522,6 +522,20 @@ impl StartMenu {
                     (Some(c), Some(_)) => if m > 0 { m - 1 } else { c.saturating_sub(COLS) },
                     (_, i) => i.unwrap_or(0).saturating_sub(1),
                 }),
+                KeyIn::AdminEnter => {
+                    let selected = pick.and_then(|i| i.checked_sub(m)).and_then(|i| grid.get(i));
+                    let target = self.pin_bar.as_ref().or_else(|| match selected {
+                        Some(Item::App(app, _)) => Some(app),
+                        _ => None,
+                    });
+                    if let Some(app) = target.filter(|a| search::can_elevate(&a.target)) {
+                        ui.act(Act::RunAsAdmin(app.target.clone()));
+                        self.query.clear();
+                        self.pin_bar = None;
+                        ui.close_flyout = true;
+                        break;
+                    }
+                }
                 KeyIn::Enter => {
                     let Some(i) = pick else { continue };
                     if let Some(cmd) = cmds.get(i) {
@@ -561,7 +575,7 @@ impl StartMenu {
     }
 
     /// The section header, or the Pin / Unpin bar of a right-clicked app. Returns its height.
-    fn header(&mut self, ui: &mut Ui, r: [f32; 4], y: f32, searching: bool) -> f32 {
+    fn header(&mut self, ui: &mut Ui, r: [f32; 4], y: f32, searching: bool, selected_app: Option<&App>) -> f32 {
         let cx = ui.cx;
         let (text_c, muted) = (cx.theme.text, cx.theme.muted);
         let cy = y + 14.0;
@@ -613,7 +627,9 @@ impl StartMenu {
             let mut acts: Vec<(A, String)> = vec![(A::Start, i18n::ui(cx.lang, if pinned { "menu.unpinStart" } else { "menu.pinStart" }).to_string())];
             if !games {
                 acts.push((A::Dock, i18n::dock(cx.lang, Dock::Pin).to_string()));
-                acts.push((A::Admin, i18n::ui(cx.lang, "menu.runAsAdmin").to_string()));
+                if search::can_elevate(&app.target) {
+                    acts.push((A::Admin, i18n::ui(cx.lang, "menu.runAsAdmin").to_string()));
+                }
             }
             // « Ouvrir l'emplacement du fichier »: a shortcut, exe, file or folder on disk (not a Store app id).
             if has_location(&app.target) {
@@ -706,7 +722,15 @@ impl StartMenu {
             cx.t(if searching { "sysmenu.results" } else { "sysmenu.pinned" })
         };
         ui.label(title, 13.0, 600, ui.at(r, 0.0, r[2] / 2.0), r[2] / 2.0, cy, Align::Start, text_c);
-        if !searching {
+        if searching {
+            if let Some(app) = selected_app.filter(|a| search::can_elevate(&a.target)) {
+                if search::admin_button(ui, r, cy) {
+                    ui.act(Act::RunAsAdmin(app.target.clone()));
+                    self.query.clear();
+                    ui.close_flyout = true;
+                }
+            }
+        } else {
             // « All apps › » / « ‹ Pinned »: the arrow points the way the list goes in this reading direction.
             let back = self.all_apps;
             let label = if back { cx.t("sysmenu.pinned") } else { tr(cx.lang, Text::AllApps) };
@@ -1302,7 +1326,9 @@ impl DockWidget for StartMenu {
         ui.edit_line([ui.at(r, 42.0, r[2] - 60.0), y, r[2] - 60.0, SEARCH_H], &self.query, cx.t("sysmenu.searchPlaceholder"), if self.renaming.is_none() { Some(&mut self.caret) } else { None }, 14.0);
         y += SEARCH_H + 16.0;
         let (cmds, grid, searching) = self.results(cx);
-        y += self.header(ui, r, y, searching) + 6.0;
+        let selected = self.pick(cx, &cmds, &grid).and_then(|i| i.checked_sub(cmds.len())).and_then(|i| grid.get(i));
+        let app = match selected { Some(Item::App(a, _)) => Some(a), _ => None };
+        y += self.header(ui, r, y, searching, app) + 6.0;
         if self.all_apps && !searching {
             y += self.all_list(ui, r, y);
         } else {
