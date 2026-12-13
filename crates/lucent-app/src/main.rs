@@ -1831,6 +1831,7 @@ impl App {
         self.bars.clear();
         // The taskbar and the work areas come back before anything else can go wrong.
         self.taskbar = None;
+        lucent_core::win32::desktop_icons::set_double_click_enabled(false);
         sentinel::stop();
         event_loop.exit();
     }
@@ -2679,6 +2680,9 @@ impl App {
         let old = std::mem::replace(&mut self.settings, new.clone());
         if new.capture_visible != old.capture_visible {
             self.capture_off_at = new.capture_visible.then(|| Instant::now() + CAPTURE_VISIBLE_FOR);
+        }
+        if new.desktop_double_click_icons != old.desktop_double_click_icons {
+            lucent_core::win32::desktop_icons::set_double_click_enabled(new.desktop_double_click_icons);
         }
         if new.launch_at_login != old.launch_at_login {
             set_autostart(new.launch_at_login);
@@ -4155,6 +4159,7 @@ fn main() {
     };
     apps_enum::load_pins(&db);
     let mut settings = Settings::load(&db);
+    lucent_core::win32::desktop_icons::set_double_click_enabled(settings.desktop_double_click_icons);
     if let Some(theme) = &options.theme {
         settings.theme = theme.clone();
     }
