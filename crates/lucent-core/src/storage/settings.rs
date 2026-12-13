@@ -246,7 +246,7 @@ pub struct Settings {
     /// value (fresh install or an older settings document) starts on when the PC is low-end.
     pub eco_mode: bool,
     pub accent: String,
-    /// UI language: "fr" (default) | "en" | "es" | "de" | "pt" | "it" | "ru" | "tr" | "ar" | "ja" | "ko" | "zh" | "nl" | "fa" | "pl".
+    /// UI language: "fr" (default) | "en" | "es" | "de" | "pt" | "it" | "ru" | "tr" | "ar" | "ja" | "ko" | "zh" | "nl" | "fa" | "pl" | "he".
     pub language: String,
     /// « Clair ↔ Givré »: 0.0 ultra-clear optical glass .. 1.0 deep matte frost (0.2 default).
     pub glass_frost_level: f64,

@@ -1,4 +1,4 @@
-//! Backend-side strings (tray menu, window titles, native toasts) in the 15 UI languages. Everything
+//! Backend-side strings (tray menu, window titles, native toasts) in the 17 UI languages. Everything
 //! else is localized in the webviews (`src/i18n/translations.ts`); keep the two in sync when wording
 //! changes. The table is `[[&str; TEXTS]; LANGS]`: a missing translation does not compile.
 
@@ -20,11 +20,12 @@ pub enum Lang {
     Fa,
     Uk,
     Pl,
+    He,
 }
 
 /// Settings codes (`Settings.language`), same order as `Lang`.
-const CODES: [&str; 16] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa", "uk", "pl"];
-const LANGS: [Lang; 16] = [Lang::Fr, Lang::En, Lang::Es, Lang::De, Lang::Tr, Lang::Ar, Lang::Ja, Lang::Pt, Lang::It, Lang::Ru, Lang::Ko, Lang::Zh, Lang::Nl, Lang::Fa, Lang::Uk, Lang::Pl];
+const CODES: [&str; 17] = ["fr", "en", "es", "de", "tr", "ar", "ja", "pt", "it", "ru", "ko", "zh", "nl", "fa", "uk", "pl", "he"];
+const LANGS: [Lang; 17] = [Lang::Fr, Lang::En, Lang::Es, Lang::De, Lang::Tr, Lang::Ar, Lang::Ja, Lang::Pt, Lang::It, Lang::Ru, Lang::Ko, Lang::Zh, Lang::Nl, Lang::Fa, Lang::Uk, Lang::Pl, Lang::He];
 
 impl Lang {
     /// Case-insensitive like the UI's `normalizeLang`; French for anything unknown.
@@ -70,7 +71,7 @@ pub enum Text {
 }
 
 /// One row per `Lang`, one column per `Text`, in declaration order.
-const TABLE: [[&str; 29]; 16] = [
+const TABLE: [[&str; 29]; 17] = [
     // fr
     [
         "Paramètres…",
@@ -583,6 +584,38 @@ const TABLE: [[&str; 29]; 16] = [
         "Ostatnie błędy",
         "Renderowanie",
     ],
+    // he
+    [
+        "הגדרות…",
+        "הוספת ווידג'טים…",
+        "שחזור שורת המשימות של Windows",
+        "שחזור שורת המשימות של Windows ויציאה",
+        "הוספת ווידג'טים",
+        "הגדרות Lucent",
+        "שורת המשימות של Windows שוחזרה",
+        "Ctrl + Alt + Shift + R · Lucent ממשיך לפעול",
+        "כל האפליקציות",
+        "מסמכים",
+        "תמונות",
+        "קיצורי מקלדת",
+        "לחצן התחל",
+        "רוחב",
+        "אודות",
+        "קרדיטים",
+        "עדכונים",
+        "בודק…",
+        "עדיין לא פורסמה גרסה של Lucent Obsidian",
+        "גרסה {version} זמינה",
+        "הורדה ואימות",
+        "SHA-256 והחתימה אומתו",
+        "התקנה והפעלה מחדש",
+        "אבחון",
+        "ייצוא האבחון",
+        "מסכים",
+        "שימוש בזיכרון",
+        "שגיאות אחרונות",
+        "עיבוד גרפי",
+    ],
 ];
 
 pub fn tr(lang: Lang, text: Text) -> &'static str {
@@ -611,7 +644,7 @@ pub enum Dock {
 /// The src/i18n/translations.ts key of each Dock string.
 pub const DOCK_KEYS: [&str; 12] = ["apps.open", "apps.newWindow", "apps.pin", "apps.unpin", "apps.closeWindow", "apps.closeWindows", "apps.none", "menu.settings", "menu.quit", "dock.showDesktop", "sysmenu.button", "preview.minimized"];
 
-const DOCK_TABLE: [[&str; 12]; 16] = [
+const DOCK_TABLE: [[&str; 12]; 17] = [
     // fr
     [
         "Ouvrir",
@@ -852,6 +885,21 @@ const DOCK_TABLE: [[&str; 12]; 16] = [
         "Start i system",
         "Zminimalizowane",
     ],
+    // he
+    [
+        "פתיחה",
+        "חלון חדש",
+        "הצמדה ל-Lucent",
+        "ביטול הצמדה מ-Lucent",
+        "סגירת החלון",
+        "סגירת כל החלונות",
+        "אין אפליקציות",
+        "הגדרות",
+        "שחזור שורת המשימות של Windows ויציאה",
+        "הצגת שולחן העבודה",
+        "תפריט התחל והמערכת",
+        "ממוזער",
+    ],
 ];
 
 pub fn dock(lang: Lang, text: Dock) -> &'static str {
@@ -859,9 +907,9 @@ pub fn dock(lang: Lang, text: Dock) -> &'static str {
 }
 
 impl Lang {
-    /// Right-to-left UI (Arabic, Persian): the dock flow and the menus are mirrored.
+    /// Right-to-left UI (Arabic, Persian, Hebrew): the dock flow and the menus are mirrored.
     pub fn is_rtl(self) -> bool {
-        matches!(self, Lang::Ar | Lang::Fa)
+        matches!(self, Lang::Ar | Lang::Fa | Lang::He)
     }
 
     /// The settings code ("fr", "ar"…).
@@ -968,6 +1016,7 @@ mod tests {
             ("fa", pairs(include_str!("../i18n/locales/fa.ts"), "= {")),
             ("uk", pairs(include_str!("../i18n/locales/uk.ts"), "= {")),
             ("pl", pairs(include_str!("../i18n/locales/pl.ts"), "= {")),
+            ("he", pairs(include_str!("../i18n/locales/he.ts"), "= {")),
         ];
         assert_eq!(locales.len() + 1, CODES.len(), "a UI language has no dictionary here");
         let en_map: std::collections::HashMap<_, _> = en.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -1005,6 +1054,7 @@ mod tests {
             ("fa", pairs(include_str!("../i18n/locales/fa.ts"), "= {")),
             ("uk", pairs(include_str!("../i18n/locales/uk.ts"), "= {")),
             ("pl", pairs(include_str!("../i18n/locales/pl.ts"), "= {")),
+            ("he", pairs(include_str!("../i18n/locales/he.ts"), "= {")),
         ];
         let texts = [Dock::Open, Dock::NewWindow, Dock::Pin, Dock::Unpin, Dock::CloseWindow, Dock::CloseWindows, Dock::NoApps, Dock::Settings, Dock::RestoreQuit, Dock::ShowDesktop, Dock::StartButton, Dock::Minimized];
         for (code, dict) in &dicts {
@@ -1016,7 +1066,7 @@ mod tests {
                 assert_eq!(dock(lang, text), ts, "{code} {key}");
             }
         }
-        assert!(Lang::Ar.is_rtl() && Lang::Fa.is_rtl() && !Lang::Fr.is_rtl() && !Lang::En.is_rtl());
+        assert!(Lang::Ar.is_rtl() && Lang::Fa.is_rtl() && Lang::He.is_rtl() && !Lang::Fr.is_rtl() && !Lang::En.is_rtl());
     }
 
     #[test]

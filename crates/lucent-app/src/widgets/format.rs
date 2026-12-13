@@ -27,6 +27,7 @@ pub fn locale(lang: Lang) -> &'static str {
         Lang::Nl => "nl-NL",
         Lang::Fa => "fa-IR",
         Lang::Pl => "pl-PL",
+        Lang::He => "he-IL",
     }
 }
 
@@ -405,6 +406,7 @@ fn ordered(lang: Lang, d: NaiveDate, wd: String, mo: String) -> String {
         Lang::Ja | Lang::Zh => format!("{m}月{day}日{wd}"),
         Lang::Ko => format!("{m}월 {day}일 {wd}"),
         Lang::Ar => format!("{wd}، {day} {mo}"),
+        Lang::He => format!("{wd}, {day} {mo}"),
         _ => format!("{wd} {day} {mo}"),
     }
 }

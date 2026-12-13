@@ -88,6 +88,7 @@ fn source(lang: Lang) -> (&'static str, &'static str) {
         Lang::Fa => (include_str!("../../i18n/locales/fa.ts"), "= {"),
         Lang::Uk => (include_str!("../../i18n/locales/uk.ts"), "= {"),
         Lang::Pl => (include_str!("../../i18n/locales/pl.ts"), "= {"),
+        Lang::He => (include_str!("../../i18n/locales/he.ts"), "= {"),
     }
 }
 
@@ -203,7 +204,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
 
 /// Values are leaked: a dictionary lives for the whole process (one per language used, about 100 KB).
 fn dictionary(lang: Lang) -> &'static Dict {
-    static DICTS: [OnceLock<Dict>; 16] = [const { OnceLock::new() }; 16];
+    static DICTS: [OnceLock<Dict>; 17] = [const { OnceLock::new() }; 17];
     DICTS[lang as usize].get_or_init(|| {
         let (src, start) = source(lang);
         let mut d: Dict = pairs(src, start).into_iter().map(|(k, v)| (&*Box::leak(k.into_boxed_str()), &*Box::leak(unescape(&v).into_boxed_str()))).collect();
@@ -222,7 +223,7 @@ fn dictionary(lang: Lang) -> &'static Dict {
 /// line per English text (English while a line is missing).
 pub fn bi(lang: Lang, fr: &'static str, en: &'static str) -> &'static str {
     static TABLE: OnceLock<HashMap<&str, Vec<&str>>> = OnceLock::new();
-    const COLUMNS: [Lang; 14] = [Lang::Es, Lang::De, Lang::Tr, Lang::Ar, Lang::Ja, Lang::Pt, Lang::It, Lang::Ru, Lang::Ko, Lang::Zh, Lang::Nl, Lang::Fa, Lang::Uk, Lang::Pl];
+    const COLUMNS: [Lang; 15] = [Lang::Es, Lang::De, Lang::Tr, Lang::Ar, Lang::Ja, Lang::Pt, Lang::It, Lang::Ru, Lang::Ko, Lang::Zh, Lang::Nl, Lang::Fa, Lang::Uk, Lang::Pl, Lang::He];
     let Some(col) = COLUMNS.iter().position(|&l| l == lang) else { return if lang == Lang::Fr { fr } else { en } };
     let table = TABLE.get_or_init(|| NATIVE_TABLE.lines().skip(1).map(|l| l.split('|')).filter_map(|mut f| Some((f.next()?, f.collect()))).collect());
     table.get(en).and_then(|row| row.get(col)).copied().unwrap_or(en)
@@ -259,7 +260,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for line in NATIVE_TABLE.lines() {
             let row: Vec<&str> = line.split('|').collect();
-            assert!(row.len() == 15 && row.iter().all(|c| !c.trim().is_empty() && braces(c) == braces(row[0])), "{line}");
+            assert!(row.len() == 16 && row.iter().all(|c| !c.trim().is_empty() && braces(c) == braces(row[0])), "{line}");
             assert!(seen.insert(row[0]), "twice: {}", row[0]);
         }
         for (key, en, _) in NATIVE {

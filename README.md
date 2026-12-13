@@ -39,7 +39,7 @@ Not in Lucent Obsidian yet: tray icons kept on the bar, custom CSS, and recipe i
 - Updates: the app checks this repository's releases and installs one only when you ask for it. Each update is checked against a SHA-256 hash and a signature before it runs.
 - No telemetry. Your data stays in `%APPDATA%\lucent-obsidian`.
 - Lyrics are off by default: turning them on sends the title of the song that plays to [lrclib.net](https://lrclib.net).
-- 14 languages, Arabic and Persian right to left.
+- 17 languages, Arabic, Persian and Hebrew right to left.
 
 ## Verify the download
 
