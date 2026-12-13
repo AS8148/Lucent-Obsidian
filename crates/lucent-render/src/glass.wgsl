@@ -241,11 +241,14 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let prox = u_hoverActive() * exp(-0.5 * dxc * dxc / (sigma() * sigma()));
     let puv = (p + hp) / pill_size;
 
-    // Curved meniscus: glass height rises from 0 at the rim to 1 on the flat, 26px in.
-    let s = clamp(-d / (26.0 * dpr * (1.0 + 0.5 * dropW)), 0.0, 1.0);
+    // Curved meniscus: glass height rises from 0 at the rim to 1 on the flat, 24px in.
+    // Fast zero-trig Snell's Law rim curve (ior ≈ 1.48): sharp optical lens wall at the edge, calm interior.
+    let s = clamp(-d / (24.0 * dpr * (1.0 + 0.5 * dropW)), 0.0, 1.0);
     let h = sqrt(max(0.0, 1.0 - (1.0 - s) * (1.0 - s)));
     let rimF = 1.0 - h;
-    let bend = pw(rimF, 1.85);
+    let xR = 1.0 - s;
+    let x2 = xR * xR;
+    let bend = x2 * x2 * (0.28 + 0.72 * x2 * x2);
 
     // Rays through the tilted rim bend inward, so the rim shows the desktop further inside.
     var uv = puv - n * bend * max(u_refract(), 14.0 * dpr * dropW) * (1.0 + 0.35 * prox + 1.6 * dropW) / pill_size;
@@ -258,9 +261,9 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let lens = 0.12 * prox * (1.0 - 0.5 * clamp(length(toC * vec2f(pill_size.x / pill_size.y, 1.0)) * 0.5, 0.0, 1.0));
     uv = lensCenter + toC * (1.0 - lens);
 
-    // Prism rim: R and B pulled apart along the normal, outermost 3px bevel only, none under the droplet.
-    let bevel2 = smoothstep(-mix(3.0, 12.0, dropW) * dpr, 0.0, d);
-    let disp = n * mix(0.0018 * (1.0 - prox), 0.009, dropW) * bevel2 * vec2f(1.0, pill_size.x / pill_size.y);
+    // Prism rim: R and B pulled apart along the normal, outermost 4px bevel only, none under the droplet.
+    let bevel2 = smoothstep(-mix(4.0, 12.0, dropW) * dpr, 0.0, d);
+    let disp = n * mix(0.0024 * (1.0 - prox), 0.009, dropW) * bevel2 * vec2f(1.0, pill_size.x / pill_size.y);
     let centreSharp = 0.55 * (1.0 - smoothstep(0.4, 0.8, u_lum()));
     let sharpMix = u_clarity() * mix(centreSharp, 1.0, pw(rimF, 0.8));
     var col: vec3f;
@@ -272,22 +275,24 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let luma = dot(col, vec3f(0.2126, 0.7152, 0.0722));
     col = max(mix(vec3f(luma), col, u_vibrancy()), vec3f(0.0));
 
-    // Adaptive veil: on dark/colourful scenes keep the original subtle dark veil + faint white lift;
-    // on bright/white windows (`bright > 0`), keep the glass body clear and luminous (never a muddy
-    // grey slab) while relying on dark adaptive ink, directional white speculars and clean shadow depth.
+    // Adaptive veil: on dark/colourful scenes keep the original subtle dark veil + faint white lift.
+    // On bright/white windows (`bright > 0`), add a light cool-ice optical body tint (~0.88 over #FFFFFF,
+    // no white lift) so pure-white (1.0) diagonal glare arcs, curved top sheen and bottom caustic shine
+    // brighter than the glass body instead of clipping to flat white.
     let bright = smoothstep(0.45, 0.95, u_lum());
     let darkVeil = 0.07 * smoothstep(0.35, 0.95, u_lum()) + 0.04 * smoothstep(0.55, 0.98, luma);
-    let veil = clamp(0.26 * cu.tint.a + darkVeil * (1.0 - 0.72 * bright), 0.0, 0.9);
+    let veil = clamp(0.26 * cu.tint.a + darkVeil * (1.0 - 0.55 * bright), 0.0, 0.9);
     col = mix(col, cu.tint.rgb, veil);
-    col = mix(col, vec3f(1.0), 0.02 + 0.2 * cu.tint.a + 0.08 * bright * (1.0 - u_ambientMix()));
+    col = mix(col, vec3f(0.22, 0.27, 0.34), 0.11 * bright * (1.0 - u_ambientMix()));
+    col = mix(col, vec3f(1.0), (0.02 + 0.2 * cu.tint.a) * (1.0 - smoothstep(0.35, 0.85, u_lum())));
 
     // Chosen glass tint sweeping left -> right across the palette.
     let sweep = mix(mix(cu.amb0.rgb, cu.amb1.rgb, clamp(puv.x * 2.0, 0.0, 1.0)), cu.amb2.rgb, clamp(puv.x * 2.0 - 1.0, 0.0, 1.0));
     col = mix(col, mix(col * sweep * 1.7, sweep, 0.5), 0.6 * u_tintFill());
 
-    // Soft inner ambient shadow, heavier along the bottom (subtle 3D curvature without muddying bright glass).
+    // Soft inner ambient shadow, heavier along the bottom (cylindrical meniscus depth above the caustic).
     let innerSh = smoothstep(-16.0 * dpr, 0.0, d);
-    col *= 1.0 - 0.07 * innerSh * innerSh * (0.55 + 0.45 * clamp(-n.y, 0.0, 1.0)) * (1.0 - 0.4 * bright);
+    col *= 1.0 - (0.07 + 0.06 * bright) * innerSh * innerSh * (0.55 + 0.45 * clamp(-n.y, 0.0, 1.0));
 
     let amb = cu.amb0.rgb;
     let hl = mix(vec3f(1.0), amb, 0.62 * u_ambientMix());
@@ -295,21 +300,28 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
 
     let top = smoothstep(0.0, 0.95, n.y);
     let bottom = smoothstep(0.25, 0.9, -n.y);
-    // Diagonal studio catchlight (strongest at top-left / bottom-right curved shoulders, like Apple Liquid Glass).
-    let diagRim = abs(n.x * 0.58 - n.y * 0.81);
-    // Whisper-thin outer silhouette hairline only on bright backgrounds, outside the inner specular band.
-    let outerHair = smoothstep(-0.6 * dpr, 0.1 * dpr, d) * (1.0 - smoothstep(0.1 * dpr, 0.75 * dpr, d));
-    col *= 1.0 - outerHair * 0.10 * bright * step(0.001, u_rim());
-    // Layer 1: crisp Fresnel edge + bright directional specular rim (gleams pure white on top & curved shoulders).
-    let fresnel = smoothstep(-1.5 * dpr, -0.3 * dpr, d) * (1.0 - smoothstep(-0.2 * dpr, 0.4 * dpr, d));
-    let rimStr = (0.18 + 0.34 * top + 0.12 * bottom + 0.48 * bright * (0.35 + 0.65 * diagRim)) * (1.0 + 1.6 * dropW);
-    col = mix(col, hl, min(fresnel * max(u_rim(), dropW) * rimStr, 1.0));
+    // Double-angle (2*theta) diagonal studio glare + opposite angular dark refraction edge (O(1), zero trig):
+    // Top-left & bottom-right shoulders catch bright glare; opposite arcs carry a soft dark refraction edge.
+    let n2 = vec2f(n.x * n.x - n.y * n.y, 2.0 * n.x * n.y);
+    let phase = dot(n2, vec2f(-0.45, -0.89));
+    let glareAng = pw(clamp(0.5 + 0.5 * phase, 0.0, 1.0), 1.6);
+    let darkAng = smoothstep(-0.15, 0.85, -phase);
     // Layer 2: thick-glass top lip lit from above.
-    col = mix(col, hl, pw(rimF, 1.3) * top * (1.0 - fresnel) * (0.34 + 0.14 * bright) * u_rim());
-    // Polished sheen over the upper glass.
-    col = mix(col, hl, smoothstep(0.05, 1.0, p.y / hp.y) * (1.0 - fresnel) * (0.11 + 0.08 * bright) * u_rim());
+    let fresnel = smoothstep(-2.6 * dpr, -1.0 * dpr, d) * (1.0 - smoothstep(-0.6 * dpr, 0.1 * dpr, d));
+    col = mix(col, hl, pw(rimF, 1.3) * top * (1.0 - fresnel) * (0.34 + 0.22 * bright) * u_rim());
+    // Polished cylindrical sheen over the upper half of the glass.
+    col = mix(col, hl, smoothstep(0.0, 1.0, p.y / hp.y) * (1.0 - fresnel) * (0.11 + 0.10 * bright) * u_rim());
     // Caustic along the bottom inside edge.
-    col = mix(col, hl, pw(rimF, 1.6) * bottom * (1.0 - fresnel) * (0.14 + 0.14 * bright) * u_rim());
+    col = mix(col, hl, pw(rimF, 1.6) * bottom * (1.0 - fresnel) * (0.14 + 0.28 * bright) * u_rim());
+    // Layer 1: bright diagonal specular glare arc along the curved rim.
+    let glareBand = pw(rimF, 2.4);
+    let rimStr = (0.18 + 0.34 * top + 0.12 * bottom) * (1.0 + 1.6 * dropW);
+    col = mix(col, hl, min(fresnel * max(u_rim(), dropW) * rimStr + glareBand * glareAng * 0.78 * bright * u_rim(), 1.0));
+    // Angular dark refraction edge on the arcs opposite the glare (+ subtle silhouette hairline on bright windows).
+    let edgeBand = 1.0 - smoothstep(0.5 * dpr, 2.8 * dpr, -d);
+    let outerHair = smoothstep(-0.6 * dpr, 0.0, d) * (1.0 - smoothstep(0.1 * dpr, 0.8 * dpr, d));
+    let darkEdge = (edgeBand * darkAng * 0.22 + outerHair * 0.08) * bright * step(0.001, u_rim());
+    col *= 1.0 - darkEdge;
     // Specular glint gliding along the warped rim with the cursor.
     let centreSide = select(smoothstep(0.0, 0.95, -n.y), top, u_edgeDir() > 0.0);
     let band = smoothstep(-5.0 * dpr, -0.5 * dpr, d) * (1.0 - smoothstep(-0.5 * dpr, 0.6 * dpr, d));
