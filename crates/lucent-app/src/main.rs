@@ -1617,6 +1617,7 @@ impl App {
         self.icon_rects.clear();
         self.sync_icon_rects();
         self.sync_keys();
+        self.sync_media_monitor();
         Ok(())
     }
 
@@ -2229,6 +2230,49 @@ impl App {
         self.settings.music_ambiance && matches!(widgets::data::text(media, "status"), "Playing" | "Changing")
     }
 
+    /// Which dock (`0..bars.len()`) should animate `soundWave` and `musicAmbiance` for `source_app`:
+    /// visible window's monitor first, else minimized window's monitor, else secondary monitor (for background players).
+    fn media_target_bar(&self, source_app: &str) -> Option<usize> {
+        if self.bars.len() <= 1 {
+            return None;
+        }
+        let key = lucent_core::win32::meter::exe_key(source_app);
+        if !key.is_empty() {
+            let mut minimized_bar = None;
+            for app in self.apps.iter().filter(|a| a.exe_path.as_deref().is_some_and(|p| lucent_core::win32::meter::exe_key(p) == key)) {
+                for w in &app.windows {
+                    let Some(mon) = monitor_rect_of(HWND(w.hwnd as *mut _)) else { continue };
+                    let Some(idx) = self.bars.iter().position(|b| b.monitor_rect == mon) else { continue };
+                    if !w.is_minimized {
+                        return Some(idx);
+                    }
+                    minimized_bar.get_or_insert(idx);
+                }
+            }
+            if minimized_bar.is_some() {
+                return minimized_bar;
+            }
+        }
+        Some(1)
+    }
+
+    fn sync_media_monitor(&mut self) {
+        let source = self.bars.first().map(|b| widgets::data::text(b.dock.widgets.data.get("media:state"), "sourceApp").to_string()).unwrap_or_default();
+        let target = self.media_target_bar(&source);
+        let mut changed = false;
+        for (i, bar) in self.bars.iter_mut().enumerate() {
+            let active = target.is_none_or(|t| t == i);
+            if bar.dock.media_active != active {
+                bar.dock.media_active = active;
+                bar.redraw();
+                changed = true;
+            }
+        }
+        if changed {
+            self.apply_ambient();
+        }
+    }
+
     /// Ask for the new cover and keep the old colors until the next decode.
     fn sync_ambient(&mut self) {
         let Some(bar) = self.bars.first() else { return };
@@ -2269,19 +2313,19 @@ impl App {
         // The docks only while « Ambiance Musique » plays; the island whenever there is a cover.
         let enabled = self.bars.first().is_some_and(|b| self.dock_ambiance_enabled(b.dock.widgets.data.get("media:state")));
         let dock_cover = cover.filter(|_| enabled);
-        let dock_pal = dock_cover.map(|cover| cover.palette);
-        let dv = serde_json::json!(dock_pal);
         let mut dock_changed = false;
         for bar in &mut self.bars {
-            if dock_cover.is_none() && bar.dock.ambient.is_none() {
+            let bar_cover = dock_cover.filter(|_| bar.dock.media_active);
+            let bar_pal = bar_cover.map(|cover| cover.palette);
+            if bar_cover.is_none() && bar.dock.ambient.is_none() {
                 continue;
             }
-            bar.dock.ambient = dock_pal;
-            bar.cover = dock_cover.map(|cover| cover.backdrop.clone());
-            if !bar.live() && (bar.dock.has_music_backdrop() || dock_cover.is_none()) {
+            bar.dock.ambient = bar_pal;
+            bar.cover = bar_cover.map(|cover| cover.backdrop.clone());
+            if !bar.live() && (bar.dock.has_music_backdrop() || bar_cover.is_none()) {
                 bar.upload_flat();
             }
-            bar.dock.widgets.data.apply("ambient:palette", dv.clone());
+            bar.dock.widgets.data.apply("ambient:palette", serde_json::json!(bar_pal));
             bar.force();
             dock_changed = true;
         }
@@ -3280,6 +3324,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Apps(list) => {
                 self.apps = list;
+                self.sync_media_monitor();
                 for bar in &mut self.bars {
                     for key in bar.dock.set_apps(self.apps.clone()) {
                         match self.icon_cache.get(&key) {
@@ -3516,6 +3561,7 @@ impl ApplicationHandler<UserEvent> for App {
                     p.panel.redraw();
                 }
                 if topic == "media:state" {
+                    self.sync_media_monitor();
                     self.sync_ambient();
                 }
             }

@@ -12,9 +12,10 @@ use lucent_core::win32::dock::{
     d3d_fullscreen, foreground_info, in_edge_gap, near_any, should_hide_for,
 };
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetForegroundWindow, IsIconic, IsWindowVisible};
 use windows::core::BOOL;
 use winit::event_loop::EventLoopProxy;
 
@@ -164,6 +165,85 @@ pub fn maximized_on(fg: Option<&ForegroundInfo>, monitor: RECT) -> bool {
     })
 }
 
+/// Visible, uncloaked app windows on `monitor` filling the screen in Windows Snap (e.g. left/right split).
+fn any_snapped_on(monitor: RECT) -> bool {
+    struct Ctx {
+        monitor: RECT,
+        rects: Vec<RECT>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lparam.0 as *mut Ctx) };
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, std::mem::size_of::<u32>() as u32);
+            if cloaked != 0 {
+                return BOOL(1);
+            }
+        }
+        if let Some(info) = foreground_info(hwnd) {
+            if !desktop_in_front(Some(&info)) && !info.wallpaper && info.monitor == ctx.monitor {
+                ctx.rects.push(info.rect);
+            }
+        }
+        BOOL(1)
+    }
+    let mut ctx = Ctx { monitor, rects: Vec::new() };
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    covers_split(&ctx.rects, monitor)
+}
+
+/// True when 2+ snapped windows together cover at least 85% of `monitor` (e.g. left/right or 3/4-way Snap).
+fn covers_split(rects: &[RECT], monitor: RECT) -> bool {
+    let mw = (monitor.right - monitor.left) as i64;
+    let mh = (monitor.bottom - monitor.top) as i64;
+    if mw <= 0 || mh <= 0 || rects.len() < 2 {
+        return false;
+    }
+    let min_h = (mh * 40) / 100;
+    let clipped: Vec<RECT> = rects
+        .iter()
+        .filter_map(|r| {
+            let l = r.left.max(monitor.left);
+            let t = r.top.max(monitor.top);
+            let right = r.right.min(monitor.right);
+            let b = r.bottom.min(monitor.bottom);
+            (right > l && (b - t) as i64 >= min_h).then_some(RECT { left: l, top: t, right, bottom: b })
+        })
+        .collect();
+    if clipped.len() < 2 {
+        return false;
+    }
+    let mut xs: Vec<i32> = clipped.iter().flat_map(|r| [r.left, r.right]).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    let mut covered: i64 = 0;
+    for w in xs.windows(2) {
+        let (x0, x1) = (w[0], w[1]);
+        let mut ys: Vec<(i32, i32)> = clipped.iter().filter(|r| r.left <= x0 && r.right >= x1).map(|r| (r.top, r.bottom)).collect();
+        if ys.is_empty() {
+            continue;
+        }
+        ys.sort_unstable();
+        let (mut cur_t, mut cur_b) = ys[0];
+        let mut y_span: i64 = 0;
+        for (t, b) in ys.into_iter().skip(1) {
+            if t <= cur_b {
+                cur_b = cur_b.max(b);
+            } else {
+                y_span += (cur_b - cur_t) as i64;
+                (cur_t, cur_b) = (t, b);
+            }
+        }
+        y_span += (cur_b - cur_t) as i64;
+        covered += (x1 - x0) as i64 * y_span;
+    }
+    covered * 100 >= mw * mh * 85
+}
 /// `keep_others`: focus is on another screen (or the desktop, whose window spans them all), so whatever covered this
 /// one may still do so.
 fn elsewhere(fg: Option<&ForegroundInfo>, monitor: RECT) -> bool {
@@ -217,7 +297,8 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         }
         for (i, (d, st)) in docks.iter().zip(per.iter_mut()).enumerate() {
             let edge = d.edge.unwrap_or(edge);
-            let maximized = maximized_on(fg.as_ref(), d.monitor);
+            let maximized = maximized_on(fg.as_ref(), d.monitor)
+                || (!desktop_in_front(fg.as_ref()) && fg.as_ref().is_some_and(|f| f.monitor == d.monitor) && any_snapped_on(d.monitor));
             let fullscreen = should_hide_for(fg.as_ref(), d.monitor, d3d);
             let mut full = (hide_full && fullscreen) || (hide_max && maximized);
             full |= gaming && (!keep_others || fg.as_ref().is_some_and(|f| f.monitor == d.monitor));
@@ -366,6 +447,18 @@ mod tests {
         assert!(elsewhere(Some(&fg("Chrome_WidgetWin_1", small, false)), other));
         assert!(elsewhere(Some(&fg("WorkerW", mon, false)), mon) && elsewhere(None, mon));
         assert!(!elsewhere(Some(&fg("Chrome_WidgetWin_1", small, false)), mon));
+    }
+    #[test]
+    fn split_screen_windows_count_as_maximized_coverage() {
+        let mon = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let left = RECT { left: 0, top: 0, right: 1280, bottom: 1382 };
+        let right = RECT { left: 1280, top: 0, right: 2560, bottom: 1382 };
+        assert!(!covers_split(&[left], mon));
+        assert!(covers_split(&[left, right], mon));
+        // Two small floating windows do not trigger stretch.
+        let s1 = RECT { left: 100, top: 100, right: 700, bottom: 800 };
+        let s2 = RECT { left: 800, top: 100, right: 1400, bottom: 800 };
+        assert!(!covers_split(&[s1, s2], mon));
     }
 }
 
