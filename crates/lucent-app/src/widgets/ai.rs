@@ -1,4 +1,4 @@
-//! AI usage-limit trackers: Claude, ChatGPT, Gemini, Grok, DeepSeek, GLM (AiUsageWidgets.tsx). Tiles show slim bars
+//! AI usage-limit trackers: Claude, ChatGPT, Gemini, Antigravity, Grok, DeepSeek, GLM (AiUsageWidgets.tsx). Tiles show slim bars
 //! (green, amber / red near the limit) with reset times and an alert ring past the Settings › Automations thresholds;
 //! a click opens the telemetry flyout: every tier, this window's burn chart with its projection to 100 %, the plan
 //! and a Refresh that re-reads the provider at once.
@@ -21,17 +21,9 @@ use crate::ui::theme::{rgba, with_alpha};
 const GREEN: Rgba = rgba(0x22, 0xC5, 0x5E, 1.0);
 const CORAL: Rgba = rgba(0xEF, 0x44, 0x44, 1.0);
 
-/// An AI provider's id and display name.
+/// An AI provider's id and display name (`accounts::AI_PROVIDERS`).
 pub fn provider(id: &str) -> Option<(&'static str, &'static str)> {
-    Some(match id {
-        "claude" => ("claude", "Claude"),
-        "chatgpt" => ("chatgpt", "ChatGPT"),
-        "gemini" => ("gemini", "Gemini"),
-        "grok" => ("grok", "Grok"),
-        "deepseek" => ("deepseek", "DeepSeek"),
-        "glm" => ("glm", "GLM"),
-        _ => return None,
-    })
+    lucent_core::providers::accounts::ai(id).map(|p| (p.id, p.name))
 }
 
 pub fn make(id: &str) -> Option<Box<dyn DockWidget>> {

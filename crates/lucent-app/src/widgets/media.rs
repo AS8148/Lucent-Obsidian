@@ -112,13 +112,23 @@ impl Media {
         let dur = num(m, "durationMs").unwrap_or(0.0) as i64;
         let pos = self.position(m);
         let hit = [r[0], r[1] - 5.0, r[2], r[3] + 8.0];
-        if ui.clicked(hit) {
-            let frac = ((ui.input.cursor.0 - r[0]) / r[2]).clamp(0.0, 1.0);
-            let target = (frac as f64 * dur as f64) as i64;
-            self.held = Some((target, Instant::now(), num(m, "positionAt").unwrap_or(0.0) as i64));
-            ui.act(Act::Seek(target));
+        // Pressed on the bar, the pointer is the bar's: the card / dock never moves with it. Scrubs while held, seeks
+        // on release.
+        let id = ui.id(0x5ee6);
+        if ui.enabled && ui.input.press.is_some_and(|(x, y, b)| b == crate::dock::Button::Left && crate::widgets::ui::inside(hit, (x, y))) {
+            ui.input.active = Some(id);
         }
-        let frac = if dur > 0 { pos as f32 / dur as f32 } else { 0.0 };
+        let scrub = (ui.input.active == Some(id)).then(|| ((ui.input.cursor.0 - r[0]) / r[2]).clamp(0.0, 1.0));
+        if let Some(frac) = scrub {
+            if ui.input.down {
+                ui.moving = true;
+            } else {
+                let target = (frac as f64 * dur as f64) as i64;
+                self.held = Some((target, Instant::now(), num(m, "positionAt").unwrap_or(0.0) as i64));
+                ui.act(Act::Seek(target));
+            }
+        }
+        let frac = scrub.unwrap_or(if dur > 0 { pos as f32 / dur as f32 } else { 0.0 });
         let accent = ui.t().accent;
         ui.progress_ltr(r, frac, accent);
     }
@@ -334,8 +344,9 @@ impl DockWidget for Media {
         let seek = full && flag(m, "canSeek") && num(m, "durationMs").unwrap_or(0.0) > 0.0;
         // Card first (the click lands on it unless a control took it).
         let card_click = ui.card(r, true);
-        let on_cover = !thumb.is_empty() && full && ui.picture(&hash_key("cover", thumb), thumb, r, true, cx.card_radius);
-        if on_cover {
+        let backdrop = ui.backdrop_cover && !thumb.is_empty();
+        let on_cover = backdrop || (!thumb.is_empty() && full && ui.picture(&hash_key("cover", thumb), thumb, r, true, cx.card_radius));
+        if on_cover && !backdrop {
             // `.lb-cover-scrim`: keeps white text readable over any cover.
             ui.quad(Quad::new(r[0], r[1], r[2], r[3], [0.0; 4]).radius(cx.card_radius).ramp(1.0, [0.0, 0.55, 1.0], [[0.0, 0.0, 0.0, 0.62], [0.0, 0.0, 0.0, 0.42], [0.0, 0.0, 0.0, 0.3]]));
         } else {

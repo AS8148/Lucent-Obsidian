@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/lucent-core", "crates/lucent-render", "crates/lucent-app"]
 
 [workspace.package]
-version = "3.0.16"
+version = "3.0.17"
 edition = "2024"
 license = "MIT"
 authors = ["Ayoub-Yone"]

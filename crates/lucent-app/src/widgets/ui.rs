@@ -274,6 +274,8 @@ pub struct Ui<'a> {
     /// The tile asked to open / close its flyout; the flyout asked to close.
     pub toggle_flyout: bool,
     pub close_flyout: bool,
+    /// The card already paints the cover behind (the notch's blurred cover): the media tile draws none of its own.
+    pub backdrop_cover: bool,
     /// A control is animating: draw again.
     pub moving: bool,
     /// Draw again after this long (s).
@@ -286,7 +288,7 @@ pub struct Ui<'a> {
 
 impl<'a> Ui<'a> {
     pub fn new(p: &'a mut Painter, m: &'a mut dyn Measure, input: &'a mut Input, acts: &'a mut Vec<Act>, cx: &'a Cx<'a>, alpha: f32) -> Ui<'a> {
-        Ui { kb_n: Default::default(), kb_last: std::cell::Cell::new([f32::NAN; 4]), kb_rect: Default::default(), a11y: Default::default(), a11y_name: Default::default(), a11y_kind: std::cell::Cell::new(Kind::Button), p, m, input, acts, cx, alpha, enabled: true, id_base: 0, open: false, toggle_flyout: false, close_flyout: false, moving: false, wake: None, icons: Vec::new(), pictures: Vec::new() }
+        Ui { kb_n: Default::default(), kb_last: std::cell::Cell::new([f32::NAN; 4]), kb_rect: Default::default(), a11y: Default::default(), a11y_name: Default::default(), a11y_kind: std::cell::Cell::new(Kind::Button), p, m, input, acts, cx, alpha, enabled: true, id_base: 0, open: false, toggle_flyout: false, close_flyout: false, backdrop_cover: false, moving: false, wake: None, icons: Vec::new(), pictures: Vec::new() }
     }
 
     pub fn id(&self, n: u64) -> u64 {
@@ -552,6 +554,18 @@ impl<'a> Ui<'a> {
         self.pictures.push((key.to_string(), String::new()));
         // The whole cover stretched over the rect (no crop): blurred, every colour of it reaches the edges.
         self.quad(Quad::new(r[0], r[1], r[2], r[3], [0.0; 4]).radius(radius).picture(layer, b).blurred(lod));
+        true
+    }
+
+    /// The same, cropped instead of stretched: the cover keeps its shape and overflows the rect (the notch).
+    pub fn picture_blurred_cropped(&mut self, key: &str, src: &str, r: [f32; 4], radius: f32, lod: f32) -> bool {
+        let Some((layer, b)) = self.cx.pictures.peek(key) else {
+            self.pictures.push((key.to_string(), src.to_string()));
+            return false;
+        };
+        self.pictures.push((key.to_string(), String::new()));
+        let (rect, uv) = fit_picture(r, b, true);
+        self.quad(Quad::new(rect[0], rect[1], rect[2], rect[3], [0.0; 4]).radius(radius).picture(layer, uv).blurred(lod));
         true
     }
 

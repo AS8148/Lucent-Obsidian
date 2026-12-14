@@ -287,6 +287,8 @@ enum Cmd {
     ResetStartImage,
     /// Delete a stored secret.
     Forget(&'static str),
+    /// Open the provider's official CLI sign-in (`accounts::start_login`).
+    SignIn(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -473,6 +475,40 @@ const TINTS: [&str; 8] = ["clear", "azure", "violet", "mint", "smoke", "rose", "
 /// Tauri app is kept (no swatch selected) until one is picked.
 const ACCENTS: [&str; 8] = ["#0A84FF", "#5E5CE6", "#BF5AF2", "#FF375F", "#FF9F0A", "#FFD60A", "#30D158", "#64D2FF"];
 
+/// « Mode Legacy » on: keep the current look, then put the original Lucent one (WinGlass / Lucent 2.x defaults: Segoe UI,
+/// clear liquid glass at 0.2 frost, refraction 1, bulge, medium bar, no Clear mode). Off: the kept look comes back.
+pub(crate) fn set_legacy(s: &mut Settings, on: bool) {
+    if on == s.legacy_mode {
+        return;
+    }
+    if on {
+        s.legacy_backup = serde_json::json!({
+            "font": s.font, "theme": s.theme, "size": s.size, "frost": s.glass_frost_level, "refraction": s.glass_refraction,
+            "tint": s.glass_tint, "bulge": s.glass_bulge, "clear": s.clear_mode,
+        })
+        .to_string();
+        s.font = "Segoe UI".into();
+        s.theme = "liquid-glass".into();
+        s.size = "medium".into();
+        s.glass_frost_level = 0.2;
+        s.glass_refraction = 1.0;
+        s.glass_tint = "clear".into();
+        s.glass_bulge = true;
+        s.clear_mode = false;
+    } else if let Ok(b) = serde_json::from_str::<serde_json::Value>(&s.legacy_backup) {
+        let t = |k: &str| b.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string);
+        if let Some(v) = t("font") { s.font = v; }
+        if let Some(v) = t("theme") { s.theme = v; }
+        if let Some(v) = t("size") { s.size = v; }
+        if let Some(v) = t("tint") { s.glass_tint = v; }
+        if let Some(v) = b.get("frost").and_then(|v| v.as_f64()) { s.glass_frost_level = v.clamp(0.0, 1.0); }
+        if let Some(v) = b.get("refraction").and_then(|v| v.as_f64()) { s.glass_refraction = v.clamp(0.5, 2.0); }
+        if let Some(v) = b.get("bulge").and_then(|v| v.as_bool()) { s.glass_bulge = v; }
+        if let Some(v) = b.get("clear").and_then(|v| v.as_bool()) { s.clear_mode = v; }
+    }
+    s.legacy_mode = on;
+}
+
 /// `GLASS_STYLES` (ThemeEngine.ts): theme, frost, refraction, tint.
 /// `aura` (Optimized only): frosted glass, the colours behind diffused, almost no lens (a frosted nav-bar look).
 const STYLE_IDS: [&str; 7] = ["calibrated", "optical", "frost", "smoked", "lagoon", "blush", "aura"];
@@ -648,14 +684,26 @@ fn set_clock_zone<const N: usize>(s: &mut Settings, v: &str) {
 type Account = (&'static str, &'static [(&'static str, &'static str)], Option<&'static str>);
 
 /// `AI_ACCOUNTS` / `OTHER_ACCOUNTS`: name, (secret, label) fields, note.
-const AI_ACCOUNTS: [Account; 6] = [
+const AI_ACCOUNTS: [Account; 7] = [
     ("Claude", &[("claude_session_key", "account.claude.session"), ("claude_oauth_token", "account.claude.oauth")], Some("account.claude.note")),
     ("ChatGPT", &[("chatgpt_access_token", "account.chatgpt.token"), ("chatgpt_account_id", "account.chatgpt.account")], Some("account.chatgpt.note")),
     ("Gemini", &[("gemini_oauth_token", "account.gemini.token"), ("gemini_project_id", "account.gemini.project")], None),
+    ("Antigravity", &[], Some("account.antigravity.note")),
     ("Grok (xAI)", &[("xai_management_key", "account.grok.key"), ("xai_team_id", "account.grok.team")], None),
     ("DeepSeek", &[("deepseek_api_key", "account.apiKey")], None),
     ("GLM (Z.ai)", &[("glm_api_key", "account.glm.key")], None),
 ];
+/// « Sign in with … » for the AI accounts whose official CLI can sign in (`accounts::AI_PROVIDERS`).
+fn sign_in_button(section: &str) -> Option<&'static [(Label, Cmd)]> {
+    Some(match section {
+        "Claude" => &[(Label::Key("account.signIn.claude"), Cmd::SignIn("claude"))],
+        "ChatGPT" => &[(Label::Key("account.signIn.chatgpt"), Cmd::SignIn("chatgpt"))],
+        "Gemini" => &[(Label::Key("account.signIn.gemini"), Cmd::SignIn("gemini"))],
+        "Antigravity" => &[(Label::Key("account.signIn.antigravity"), Cmd::SignIn("antigravity"))],
+        _ => return None,
+    })
+}
+
 const OTHER_ACCOUNTS: [Account; 9] = [
     ("Stripe", &[("stripe_api_key", "account.stripe.key")], None),
     ("Polar", &[("polar_access_token", "account.polar.token")], None),
@@ -861,7 +909,6 @@ fn build() -> Table {
     )
     .show = |s| s.auto_hide_dock || s.desktop_only;
     b.row(K("settings.desktopOnly"), Some("settings.desktopOnlyHint"), toggle!(desktop_only));
-    b.row(K("settings.dwellReveal"), None, toggle!(fullscreen_dwell_reveal)).show = |s| (s.hide_on_fullscreen || s.hide_on_maximized) && !(s.keep_other_screens && s.dock_all_monitors);
     b.row(
         K("settings.windowOverlap"),
         Some("settings.windowOverlapHint"),
@@ -1013,6 +1060,7 @@ fn build() -> Table {
             dot: Some(|v| theme::theme(v, "#0A84FF").surface),
         },
     );
+    b.row(K("settings.legacy"), Some("settings.legacyHint"), Ctl::Toggle(|s| s.legacy_mode, set_legacy));
     b.row(K("settings.font"), None, seg(&lucent_render::FONTS, |s| s.font.clone(), |s, v| s.font = v.into(), |_, v| v.into()));
     b.row(K("settings.frost"), Some("settings.frostHint"), Ctl::Slider { get: |s| s.glass_frost_level, set: |s, v| s.glass_frost_level = v, min: 0.0, max: 1.0, step: 0.05, fmt: pct });
     b.row(K("settings.dockRadius"), Some("settings.dockRadiusHint"), Ctl::Slider { get: |s| s.dock_radius, set: |s, v| s.dock_radius = v, min: 8.0, max: 34.0, step: 1.0, fmt: px });
@@ -1083,6 +1131,7 @@ fn build() -> Table {
     b.sec(K("settings.dock"), None);
     b.row(K("settings.lockWidgets"), Some("settings.lockWidgetsHint"), toggle!(lock_widgets));
     b.row(K("settings.lockBarSize"), Some("settings.lockBarSizeHint"), toggle!(lock_bar_size));
+    b.row(K("settings.dynamicNotch"), Some("settings.dynamicNotchHint"), toggle!(dynamic_notch));
     b.row(K("settings.appsScope"), Some("settings.appsScopeHint"), seg(&["all", "monitor"], |s| s.apps_scope.clone(), |s, v| s.apps_scope = v.into(), |l, v| dk(l, &format!("settings.appsScope.{v}"), v)));
     b.row(
         K("settings.appsMax"),
@@ -1188,6 +1237,9 @@ fn build() -> Table {
     b.row(K("settings.localCli"), Some("settings.localCliHint"), toggle!(providers.use_local_cli_credentials));
     for (name, fields, note) in AI_ACCOUNTS {
         b.sec(Raw(name), note);
+        if let Some(button) = sign_in_button(name) {
+            b.row(Label::None, None, Ctl::Actions(button));
+        }
         for (secret, label) in fields {
             b.row(K(label), None, Ctl::Secret(secret));
         }
@@ -2445,6 +2497,7 @@ impl State {
                 }
             }
             Cmd::Forget(name) => p.acts.push(Act::Secret(name, String::new())),
+            Cmd::SignIn(id) => p.acts.push(Act::SignIn(id)),
         }
     }
 
@@ -2771,6 +2824,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_mode_puts_the_look_back() {
+        let mut s = Settings::default();
+        s.font = "Georgia".into();
+        s.theme = "cobalt".into();
+        s.glass_frost_level = 0.7;
+        set_legacy(&mut s, true);
+        assert!(s.legacy_mode && s.font == "Segoe UI" && s.theme == "liquid-glass" && (s.glass_frost_level - 0.2).abs() < 1e-9);
+        set_legacy(&mut s, false);
+        assert!(!s.legacy_mode && s.font == "Georgia" && s.theme == "cobalt" && (s.glass_frost_level - 0.7).abs() < 1e-9);
+    }
+
 
     #[test]
     fn choosing_always_visible_clears_desktop_only_without_changing_fullscreen() {

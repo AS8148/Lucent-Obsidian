@@ -199,7 +199,7 @@ pub fn note_with_ratio(data: &Data, id: &str, ratio: f32) -> String {
 
 /// Every widget id of the registry, with its default span (`apps` is the dock's own app strip).
 pub const KNOWN: &[(&str, &str)] = &[
-    ("apps", "auto"), ("claude", "2x1"), ("chatgpt", "2x1"), ("gemini", "2x1"), ("grok", "2x1"), ("deepseek", "2x1"), ("glm", "2x1"),
+    ("apps", "auto"), ("claude", "2x1"), ("chatgpt", "2x1"), ("gemini", "2x1"), ("antigravity", "2x1"), ("grok", "2x1"), ("deepseek", "2x1"), ("glm", "2x1"),
     ("media-frame", "auto"), ("media", "2x1"), ("screen-time", "2x1"), ("calendar", "2x1"), ("pomodoro", "2x1"), ("todos", "2x1"),
     ("day-timeline", "3x1"), ("clipboard", "2x1"), ("notes", "1x1"), ("stripe", "3x1"), ("polar", "2x1"), ("dodo", "2x1"),
     ("datafast", "2x1"), ("gmail", "2x1"), ("x", "1x1"), ("youtube", "1x1"), ("instagram", "1x1"), ("tiktok", "1x1"),
@@ -207,7 +207,7 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("mic", "2x1"), ("top-cpu", "2x1"), ("top-ram", "2x1"), ("gpu", "1x1"), ("cpu-temp", "1x1"), ("network", "2x1"),
     ("battery", "1x1"), ("device-battery", "2x1"), ("storage", "1x1"), ("hidden-tray", "auto"), ("usb", "auto"), ("brightness", "1x1"), ("volume", "1x1"),
     ("keyboard", "1x1"), ("clock", "1x1"), ("search", "2x1"), ("world-clocks", "3x1"), ("weather", "2x1"), ("prayer", "2x1"),
-    ("recent", "2x1"), ("sun", "2x1"), ("folders", "2x1"), ("stopwatch", "1x1"), ("desktops", "2x1"), ("shelf", "1x1"), ("folder", "auto"), ("games", "2x1"), ("launcher", "1x1"), ("notifications", "1x1"), ("links", "1x1"), ("wifi", "1x1"),
+    ("recent", "2x1"), ("sun", "2x1"), ("folders", "2x1"), ("stopwatch", "1x1"), ("desktops", "2x1"), ("shelf", "1x1"), ("folder", "auto"), ("games", "2x1"), ("launcher", "1x1"), ("notifications", "1x1"), ("links", "1x1"), ("wifi", "1x1"), ("desk-widgets", "1x1"),
 ];
 
 /// The stored layout (`kv.layout`, JSON) as `sanitizeLayout` reads it: unknown widgets and repeated instances
@@ -843,7 +843,7 @@ mod tests {
         let missing: Vec<&str> = KNOWN.iter().map(|&(id, _)| id).filter(|&id| id != "apps" && make(id).is_none()).collect();
         let allowed: Vec<&str> = if lucent_core::win32::power::has_battery() { Vec::new() } else { vec!["battery"] };
         assert_eq!(missing, allowed, "no native widget for {missing:?}");
-        assert_eq!(KNOWN.len(), 62, "the WebView registry has 55 widgets, plus the native folder, device batteries, Gaming Hub, Games, Notifications, Lucent links and Wi-Fi");
+        assert_eq!(KNOWN.len(), 64, "the WebView registry has 55 widgets, plus the native folder, device batteries, Gaming Hub, Games, Notifications, Lucent links, Wi-Fi, Desktop and Antigravity widgets");
     }
 
     #[test]

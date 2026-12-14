@@ -1495,7 +1495,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lucent-app"
-version = "3.0.16"
+version = "3.0.17"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "lucent-core"
-version = "3.0.16"
+version = "3.0.17"
 dependencies = [
  "base64",
  "chrono",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "lucent-render"
-version = "3.0.16"
+version = "3.0.17"
 dependencies = [
  "bytemuck",
  "glyphon",

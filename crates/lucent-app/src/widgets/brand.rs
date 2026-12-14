@@ -100,6 +100,15 @@ pub fn brand(ui: &mut Ui, id: &str, x: f32, y: f32, s: f32) {
             let r = 2.6 * k;
             ui.quad(Quad::new(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r, [0.0; 4]).radius(r).border(2.0 * k, white));
         }
+        "antigravity" => {
+            // No official mark in brandLogos.json: an arch lifting off its base, in Google blue.
+            tile(ui, x, y, s, rgba(0x12, 0x16, 0x22, 1.0));
+            let arch: Vec<(f32, f32)> = (0..=12).map(|i| {
+                let u = i as f32 / 12.0;
+                p(5.0 + 14.0 * u, 19.0 - 14.0 * (1.0 - (2.0 * u - 1.0).powi(2)))
+            }).collect();
+            polyline(ui, &arch, 2.4 * k, rgba(0x42, 0x85, 0xF4, 1.0));
+        }
         "grok" => {
             tile(ui, x, y, s, rgba(0x11, 0x11, 0x11, 1.0));
             let r = 8.0 * k;
