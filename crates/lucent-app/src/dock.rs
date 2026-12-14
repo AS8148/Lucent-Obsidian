@@ -946,7 +946,8 @@ impl Dock {
             Some([x + (w - len) / 2.0, at - 1.5, len, 3.0])
         } else {
             if let Some((left, width)) = self.strip_window(0) {
-                at = at.clamp(left + 2.0, left + width - 2.0);
+                // A strip narrower than 4 px would give `clamp` its bounds the wrong way round, and that panics.
+                at = at.clamp(left + 2.0, (left + width - 2.0).max(left + 2.0));
             }
             Some([at - 1.5, y + (h - len) / 2.0, 3.0, len])
         }
@@ -1935,7 +1936,8 @@ impl Dock {
         let shift = self.motion.get(si).map_or(0.0, |mo| mo.shift);
         let r = self.rect_of(&Key::App(app.id.clone()), w);
         let cx = r[0] + shift + w / 2.0;
-        let x = (cx - lw / 2.0).clamp(4.0, self.window.0 - lw - 4.0);
+        // A label wider than the window would give `clamp` its bounds the wrong way round, and that panics.
+        let x = (cx - lw / 2.0).clamp(4.0, (self.window.0 - lw - 4.0).max(4.0));
         let pill = self.pill();
         let y = if self.top() { pill[1] + pill[3] + LABEL_GAP } else { pill[1] - LABEL_GAP - lh };
         let a = self.label;
@@ -2722,7 +2724,8 @@ impl Dock {
         let top = DROP_REACH - self.size.height * 0.5 - th * 0.5;
         // Dragged back from the screen: it falls in from where the floating card was.
         let (from, sx) = match self.lure.take() {
-            Some(l) => (self.lure_rise(l).clamp(0.0, top), l[0] + l[2] / 2.0 - (self.pill()[0] + self.pill()[2] / 2.0)),
+            // A bar taller than the drop reach puts `top` below zero, and a clamp with its bounds the wrong way round panics.
+            Some(l) => (self.lure_rise(l).clamp(0.0, top.max(0.0)), l[0] + l[2] / 2.0 - (self.pill()[0] + self.pill()[2] / 2.0)),
             None => (top, f32::NAN),
         };
         self.melt = Some(Melt { x: 0.0, size: th, t: 0.0, out: false, key: Some(k), from, sx });

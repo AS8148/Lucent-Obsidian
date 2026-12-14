@@ -969,7 +969,9 @@ impl<'a> Ui<'a> {
             } else {
                 ui.text(text, size, 400, l, cy, text_c);
             }
-            let x = x_of(ui, l, caret.at).clamp(r[0], r[0] + r[2] - 1.5);
+            // A rect narrower than the caret would give `clamp` its bounds the wrong way round, and `f32::clamp` panics on
+            // that: the caret sits at the rect's left edge instead of taking the whole app down.
+            let x = x_of(ui, l, caret.at).clamp(r[0], (r[0] + r[2] - 1.5).max(r[0]));
             ui.quad(Quad::new(x, cy - size * 0.6, 1.5, size * 1.2, accent));
         });
     }

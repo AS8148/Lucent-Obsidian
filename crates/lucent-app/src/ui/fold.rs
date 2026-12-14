@@ -197,7 +197,8 @@ impl Fold {
                 d(a).total_cmp(&d(b))
             });
             if let Some(c) = near.filter(|c| (p.1 - (c.s[1] + c.s[3] / 2.0)).abs() <= c.s[3] / 2.0 + 4.0) {
-                let x = (p.0 - c.s[0] + c.v[0]).clamp(c.v[0], c.v[0] + c.v[2] - 0.01);
+                // A viewport narrower than 0.01 px would give `clamp` its bounds the wrong way round, and that panics.
+                let x = (p.0 - c.s[0] + c.v[0]).clamp(c.v[0], (c.v[0] + c.v[2] - 0.01).max(c.v[0]));
                 return (x, p.1 - c.s[1] + c.v[1]);
             }
         }

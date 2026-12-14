@@ -354,7 +354,10 @@ impl Pinned {
                 widget.tile(ui, r, crate::widgets::Span::Two);
             } else {
                 let w = widget.flyout_width(ui.cx).unwrap_or(320.0);
-                let h = widget.flyout(ui, [r[0] + DESK_PAD, r[1] + DESK_PAD, r[2] - 2.0 * DESK_PAD, 2000.0]);
+                // Laid out for its own width, not the card's: a card still at the size it was born with (320) would have
+                // the widget lay itself out past its right edge — the calendar's two columns put its event field at
+                // x = 397 in a 292 px card, and a rect with a negative width panicked the app inside `edit_line`.
+                let h = widget.flyout(ui, [r[0] + DESK_PAD, r[1] + DESK_PAD, w, 2000.0]);
                 want = Some((w + 2.0 * DESK_PAD, (h + 2.0 * DESK_PAD).max(64.0).round()));
             }
             // No flyout to open or close here.
