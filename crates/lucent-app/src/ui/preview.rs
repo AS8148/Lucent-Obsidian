@@ -66,6 +66,19 @@ pub fn max_items(window_w: f32) -> usize {
 }
 
 impl Preview {
+    pub(crate) fn translate_y(&mut self, dy: f32) {
+        self.rect[1] += dy;
+        self.bridge[1] += dy;
+        if let Some((_, y)) = &mut self.aim {
+            *y += dy;
+        }
+        for item in &mut self.items {
+            item.rect[1] += dy;
+            item.thumb[1] += dy;
+            item.close[1] += dy;
+        }
+    }
+
     /// The card for `app` over its icon slot `anchor` (`[x, y, w, h]`), the capsule's top at `pill_top` (or under it,
     /// from `below`, the capsule's bottom on a top dock). `title_of` shortens a title to the row's text width. Windows
     /// read in list order, right to left when `rtl`.

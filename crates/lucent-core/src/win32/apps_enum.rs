@@ -1657,8 +1657,15 @@ pub fn working_dir(target: &str) -> Option<String> {
     path.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_string_lossy().into_owned())
 }
 
+// For .lnk files, forcing "open" enumerates shell verbs and can leave dozens
+// of registry handles in this process per launch. Let Windows activate the
+// shortcut normally, preserving its arguments, working directory and flags.
+fn explicit_verb<'a>(verb: &'a str, target: &str) -> Option<&'a str> {
+    (!(verb == "open" && is_shortcut(target) && !target.contains("://"))).then_some(verb)
+}
+
 fn shell_exec(verb: &str, target: &str, args: Option<&str>, show: SHOW_WINDOW_CMD) -> Result<(), String> {
-    let wverb = wide(verb);
+    let wverb = explicit_verb(verb, target).map(wide);
     let wtarget = wide(target);
     let wargs = args.map(wide);
     // Start in the program's own folder, like Explorer does: apps such as G-Helper only open their window when
@@ -1669,7 +1676,7 @@ fn shell_exec(verb: &str, target: &str, args: Option<&str>, show: SHOW_WINDOW_CM
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
-        lpVerb: PCWSTR(wverb.as_ptr()),
+        lpVerb: wverb.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
         lpFile: PCWSTR(wtarget.as_ptr()),
         lpParameters: wargs.as_ref().map(|a| PCWSTR(a.as_ptr())).unwrap_or(PCWSTR::null()),
         lpDirectory: wdir.as_ref().map(|d| PCWSTR(d.as_ptr())).unwrap_or(PCWSTR::null()),
@@ -1682,6 +1689,15 @@ fn shell_exec(verb: &str, target: &str, args: Option<&str>, show: SHOW_WINDOW_CM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_ordinary_shortcut_launches_use_the_default_shell_verb() {
+        assert_eq!(explicit_verb("open", r"C:\Test Files\app.LNK"), None);
+        assert_eq!(explicit_verb("runas", "app.lnk"), Some("runas"));
+        assert_eq!(explicit_verb("open", "app.lnk.exe"), Some("open"));
+        assert_eq!(explicit_verb("open", "example.url"), Some("open"));
+        assert_eq!(explicit_verb("open", "https://example.org/app.lnk"), Some("open"));
+    }
 
     #[test]
     fn explorer_pins_accept_only_launchers_and_folders() {

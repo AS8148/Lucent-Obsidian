@@ -481,8 +481,14 @@ impl GlassRenderer {
             return;
         }
         if self.source.as_ref().is_none_or(|s| (s.w, s.h) != (width, height)) {
-            self.source = Some(target(&self.device, width, height, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, "source"));
+            // The bind groups retain the old capture and its blur textures.
+            // A hidden dock may not present another frame for some time.
+            self.comp_group = None;
+            self.blur_groups.clear();
+            self.chain.clear();
             self.chain_levels = 0;
+            self.blur_key = None;
+            self.source = Some(target(&self.device, width, height, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, "source"));
         }
         let source = self.source.as_ref().expect("source texture");
         self.queue.write_texture(
