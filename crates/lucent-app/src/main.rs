@@ -2234,27 +2234,11 @@ impl App {
     /// Which dock (`0..bars.len()`) should animate `soundWave` and `musicAmbiance` for `source_app`:
     /// visible window's monitor first, else minimized window's monitor, else secondary monitor (for background players).
     fn media_target_bar(&self, source_app: &str) -> Option<usize> {
-        if !self.settings.per_monitor_media || self.bars.len() <= 1 {
+        if !self.settings.per_monitor_media || self.bars.len() <= 1 || source_app.is_empty() {
             return None;
         }
-        let key = lucent_core::win32::meter::exe_key(source_app);
-        if !key.is_empty() {
-            let mut minimized_bar = None;
-            for app in self.apps.iter().filter(|a| a.exe_path.as_deref().is_some_and(|p| lucent_core::win32::meter::exe_key(p) == key)) {
-                for w in &app.windows {
-                    let Some(mon) = monitor_rect_of(HWND(w.hwnd as *mut _)) else { continue };
-                    let Some(idx) = self.bars.iter().position(|b| b.monitor_rect == mon) else { continue };
-                    if !w.is_minimized {
-                        return Some(idx);
-                    }
-                    minimized_bar.get_or_insert(idx);
-                }
-            }
-            if minimized_bar.is_some() {
-                return minimized_bar;
-            }
-        }
-        Some(1)
+        let rects: Vec<RECT> = self.bars.iter().map(|b| b.monitor_rect).collect();
+        pick_media_bar(source_app, &self.apps, &rects, |hwnd| monitor_rect_of(HWND(hwnd as *mut _)))
     }
 
     fn sync_media_monitor(&mut self) {
@@ -4364,6 +4348,50 @@ fn main() {
     }
 }
 
+/// Which bar owns the per-monitor media wave/ambiance for `source_app`: prefers the active visible window, then
+/// any visible window, then a minimized window, and falls back to the secondary monitor (`1`) for windowless
+/// background players.
+fn pick_media_bar(
+    source_app: &str,
+    apps: &[lucent_core::win32::apps_enum::AppEntry],
+    bars: &[RECT],
+    monitor_of: impl Fn(i64) -> Option<RECT>,
+) -> Option<usize> {
+    if bars.len() <= 1 || source_app.is_empty() {
+        return None;
+    }
+    let key = lucent_core::win32::meter::exe_key(source_app);
+    if !key.is_empty() {
+        let mut visible_bar = None;
+        let mut minimized_bar = None;
+        let matches = |app: &&lucent_core::win32::apps_enum::AppEntry| {
+            app.exe_path.as_deref().is_some_and(|p| lucent_core::win32::meter::same_app(&key, &lucent_core::win32::meter::exe_key(p)))
+                || lucent_core::win32::meter::same_app(&key, &lucent_core::win32::meter::exe_key(&app.id))
+        };
+        for app in apps.iter().filter(matches) {
+            for w in &app.windows {
+                let Some(mon) = monitor_of(w.hwnd) else { continue };
+                let Some(idx) = bars.iter().position(|&b| b == mon) else { continue };
+                if w.is_active && !w.is_minimized {
+                    return Some(idx);
+                }
+                if !w.is_minimized {
+                    visible_bar.get_or_insert(idx);
+                } else {
+                    minimized_bar.get_or_insert(idx);
+                }
+            }
+        }
+        if visible_bar.is_some() {
+            return visible_bar;
+        }
+        if minimized_bar.is_some() {
+            return minimized_bar;
+        }
+    }
+    Some(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4426,5 +4454,33 @@ mod tests {
         assert!(s.contains((250, 524)) && s.contains((130, 310)));
         assert!(!s.contains((101, 501)), "rounded corner");
         assert!(!s.contains((50, 524)) && !s.contains((250, 450)));
+    }
+
+    #[test]
+    fn per_monitor_media_prefers_active_visible_window() {
+        use lucent_core::win32::apps_enum::{AppEntry, AppWindow};
+        let mon0 = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let mon1 = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let bars = [mon0, mon1];
+        let win = |hwnd, is_active, is_minimized| AppWindow { hwnd, title: String::new(), is_minimized, is_active };
+        let apps = vec![AppEntry {
+            id: r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
+            name: "Chrome".into(),
+            exe_path: Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe".into()),
+            icon_key: String::new(),
+            pinned_path: None,
+            launch_path: None,
+            windows: vec![win(2, false, false), win(1, true, false)],
+            is_active: true,
+        }];
+        let mon_of = |hwnd: i64| match hwnd {
+            1 => Some(mon0),
+            2 => Some(mon1),
+            _ => None,
+        };
+        assert_eq!(pick_media_bar("chrome.exe", &apps, &bars, mon_of), Some(0));
+        assert_eq!(pick_media_bar("com.google.chrome", &apps, &bars, mon_of), Some(0));
+        assert_eq!(pick_media_bar("Spotify.exe", &apps, &bars, mon_of), Some(1));
+        assert_eq!(pick_media_bar("", &apps, &bars, mon_of), None);
     }
 }

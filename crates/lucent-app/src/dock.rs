@@ -1345,11 +1345,17 @@ impl Dock {
             self.beat = 0.0;
             return None;
         }
-        let source = if on { lucent_core::win32::meter::exe_key(text("sourceApp")) } else { String::new() };
         let dt = dt.clamp(0.0, 0.05);
         // Perceptual curve. The level alone only breathes: the bulge jumps on each kick (the level rising above its
         // own ~0.5 s average) on top of a body that follows the loudness, and can swell past the cursor droplet.
-        let v = lucent_core::win32::meter::level(&source).sqrt();
+        // Only query the global meter when this bar actually owns active media; a decaying inactive bar must not
+        // overwrite the shared source with "".
+        let v = if on {
+            let source = lucent_core::win32::meter::exe_key(text("sourceApp"));
+            lucent_core::win32::meter::level(&source).sqrt()
+        } else {
+            0.0
+        };
         self.beat_avg += (v - self.beat_avg) * (1.0 - (-dt * 4.0).exp());
         let kick = (v - self.beat_avg).max(0.0);
         let target = if on { (1.1 * v + 10.0 * kick).min(2.0) } else { 0.0 };
