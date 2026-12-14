@@ -2,7 +2,7 @@
 //! Same rule as the Tauri dock (`window_manager::prepare_overlay`): styles are set once with raw calls and
 //! never through the toolkit's flag setters afterwards (winit, like tao, rewrites styles from its own flags).
 
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
@@ -524,6 +524,58 @@ pub fn start_float_keeper() {
     });
 }
 
+/// Desktop widgets: kept at the bottom of the window stack (on the desktop, under every app), pushed back there by
+/// the same watch (clicking the desktop raises it above them otherwise).
+static DESKS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+// shortcut: Win+D (Show desktop) still covers these cards; parent them to the WorkerW behind the icons if users ask.
+pub fn keep_on_desktop(hwnd: HWND, on: bool) {
+    if let Ok(mut d) = DESKS.lock() {
+        d.retain(|&h| h != hwnd.0 as isize);
+        if on {
+            d.push(hwnd.0 as isize);
+        }
+    }
+    if on {
+        use windows::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, SWP_NOMOVE, SWP_NOSIZE};
+        // Out of the topmost band first.
+        let _ = unsafe { SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        place_on_desktop(hwnd);
+    }
+}
+
+/// Right above the desktop, under every app. Never HWND_BOTTOM: that is under the desktop window itself (Progman, or
+/// the WorkerW holding the icons), which covers the whole screen, so the card vanished.
+fn place_on_desktop(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, FindWindowExW, FindWindowW, GW_HWNDPREV, GetWindow, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, WS_EX_TOPMOST};
+    use windows::core::{BOOL, w};
+    unsafe extern "system" fn holds_icons(h: HWND, out: LPARAM) -> BOOL {
+        if unsafe { FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), None) }.is_ok_and(|d| !d.is_invalid()) {
+            unsafe { *(out.0 as *mut isize) = h.0 as isize };
+            return false.into();
+        }
+        true.into()
+    }
+    let mut desk: isize = 0;
+    let _ = unsafe { EnumWindows(Some(holds_icons), LPARAM(&mut desk as *mut isize as isize)) };
+    let desk = if desk != 0 { HWND(desk as *mut core::ffi::c_void) } else { unsafe { FindWindowW(w!("Progman"), None) }.unwrap_or_default() };
+    if desk.is_invalid() {
+        return;
+    }
+    let above = unsafe { GetWindow(desk, GW_HWNDPREV) }.ok().filter(|h| !h.is_invalid());
+    if above == Some(hwnd) {
+        return;
+    }
+    // Under the window just above the desktop; when that one is topmost (desktop in front), top of the normal band.
+    let topmost = above.is_some_and(|h| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0);
+    let after = match above {
+        Some(h) if !topmost => h,
+        _ => HWND_TOP,
+    };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+    let _ = unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) };
+}
+
 pub fn raise_floats() {
     use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE};
     let list = FLOATS.lock().map(|f| f.clone()).unwrap_or_default();
@@ -534,6 +586,9 @@ pub fn raise_floats() {
         if unsafe { IsWindowVisible(hwnd) }.as_bool() {
             let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
         }
+    }
+    for h in DESKS.lock().map(|d| d.clone()).unwrap_or_default() {
+        place_on_desktop(HWND(h as *mut core::ffi::c_void));
     }
 }
 

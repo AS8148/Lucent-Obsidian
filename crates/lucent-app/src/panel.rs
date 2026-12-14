@@ -69,7 +69,10 @@ pub struct Panel {
     pub alpha: f32,
     last_scene: u64,
     dirty: bool,
-    region: (i32, i32, i32),
+    region: (i32, i32, i32, i32, i32),
+    /// The shape actually drawn and hit inside the card (CSS px from the card's top-left); None = the whole card. The
+    /// notch animates this instead of resizing its window every frame (a resize per frame flashed).
+    view: Option<[f32; 4]>,
     /// Replaces the theme surface (the live island tinted by the cover); None = the theme's.
     pub body: Option<[f32; 3]>,
     /// Cover colours for the rim glow around the card (the island), and how opaque its glass is (1 = solid).
@@ -139,7 +142,8 @@ impl Panel {
             alpha: 1.0,
             last_scene: 0,
             dirty: true,
-            region: (0, 0, 0),
+            region: (0, 0, 0, 0, 0),
+            view: None,
             body: None,
             ambient: None,
             opacity: 1.0,
@@ -252,22 +256,38 @@ impl Panel {
         }
     }
 
+    /// Draw and hit only `view` inside the card (None = the whole card).
+    pub fn set_view(&mut self, view: Option<[f32; 4]>) {
+        if view != self.view {
+            self.view = view;
+            self.sync_region();
+            self.dirty = true;
+        }
+    }
+
+    /// The shape inside the card, CSS px from its top-left.
+    fn shape(&self) -> [f32; 4] {
+        self.view.unwrap_or([0.0, 0.0, self.card.0, self.card.1])
+    }
+
     /// Clicks beside the card go through: the window's region is the card's rounded rect.
     fn sync_region(&mut self) {
         use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
         let s = self.scale;
-        let pad = (PAD as f64 * s).round() as i32;
-        let (w, h) = ((self.card.0 as f64 * s).round() as i32, (self.card.1 as f64 * s).round() as i32);
+        let v = self.shape();
+        let (x, y) = (((PAD + v[0]) as f64 * s).round() as i32, ((PAD + v[1]) as f64 * s).round() as i32);
+        let (w, h) = ((v[2] as f64 * s).round() as i32, (v[3] as f64 * s).round() as i32);
         let d = (2.0 * self.radius as f64 * s).round() as i32;
-        if self.region == (w, h, d) {
+        if self.region == (x, y, w, h, d) {
             return;
         }
-        self.region = (w, h, d);
+        self.region = (x, y, w, h, d);
+        let pad = (x, y);
         unsafe {
             // A GDI region is aliased and its round corners are coarse: grow it 6 px so it never cuts the shader's
             // anti-aliased rim (2 px left pixel steps on the corners).
             let g = (6.0 * s).ceil() as i32;
-            let rgn = CreateRoundRectRgn(pad - g, pad - g, pad + w + 1 + g, pad + h + 1 + g, d + 2 * g, d + 2 * g);
+            let rgn = CreateRoundRectRgn(pad.0 - g, pad.1 - g, pad.0 + w + 1 + g, pad.1 + h + 1 + g, d + 2 * g, d + 2 * g);
             // The window owns the region from here on.
             let _ = SetWindowRgn(self.hwnd, Some(rgn), true);
         }
@@ -372,7 +392,8 @@ impl Panel {
 
     /// The card's rect inside the window, CSS px.
     pub fn card_rect(&self) -> [f32; 4] {
-        [PAD, PAD, self.card.0, self.card.1]
+        let v = self.shape();
+        [PAD + v[0], PAD + v[1], v[2], v[3]]
     }
 
     /// Paint the content with `f` (it gets the card rect) and present it when anything changed.
@@ -415,8 +436,10 @@ impl Panel {
         out.pictures.retain(|(k, src)| !src.is_empty() && self.pictures.layers.peek(k).is_none() && self.pictures.layers.should_load(k));
         let mut look = self.look(style);
         look.radius *= self.zoom;
-        let (vw, vh) = (win.0 * s * self.zoom, win.1 * s * self.zoom);
-        let viewport = [(win.0 * s - vw) / 2.0, (win.1 * s - vh) / 2.0, vw, vh];
+        let v = self.shape();
+        let (fw, fh) = ((v[2] + 2.0 * PAD) * s, (v[3] + 2.0 * PAD) * s);
+        let (vw, vh) = (fw * self.zoom, fh * self.zoom);
+        let viewport = [v[0] * s + (fw - vw) / 2.0, v[1] * s + (fh - vh) / 2.0, vw, vh];
         let glass = GlassDraw { look, hover: Hover::default(), viewport, inner: self.inner };
         let scene = crate::scene_hash(&glass, &p.quads, &p.texts);
         if self.shown && (self.dirty || scene != self.last_scene) {
@@ -473,6 +496,7 @@ impl Panel {
 impl Drop for Panel {
     fn drop(&mut self) {
         crate::overlay::keep_on_top(self.hwnd, false);
+        crate::overlay::keep_on_desktop(self.hwnd, false);
         // A floating card that closes ends its own capture thread.
         if let Some(l) = self.live.take() {
             lucent_core::graphics::dxgi_capture::clear_overlay(&l);
