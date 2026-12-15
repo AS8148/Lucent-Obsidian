@@ -528,6 +528,28 @@ impl Widgets {
         self.menu_open()
     }
 
+    fn search_index(&self) -> Option<usize> {
+        self.items.iter().position(|it| it.widget == "search")
+    }
+
+    pub fn has_search(&self) -> bool {
+        self.search_index().is_some()
+    }
+
+    /// True while this bar's Search widget flyout is open.
+    pub fn search_open(&self) -> bool {
+        self.search_index().is_some_and(|i| self.open_index() == Some(i))
+    }
+
+    /// Open or close the Search widget flyout; `None` when this bar has no Search widget.
+    pub fn toggle_search(&mut self) -> Option<bool> {
+        let i = self.search_index()?;
+        let mut acts = Vec::new();
+        self.toggle(i, true, &mut acts);
+        self.pending.extend(acts);
+        Some(self.open_index() == Some(i))
+    }
+
     /// The strip with the dock's app list where `apps` sits in the stored layout.
     pub fn strip(all: &[Item], widgets: &Widgets) -> Vec<StripEntry> {
         let mut k = 0;

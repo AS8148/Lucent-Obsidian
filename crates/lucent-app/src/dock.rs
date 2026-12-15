@@ -790,7 +790,7 @@ impl Dock {
             Some((p, v, at, _)) if p == pid && at.elapsed().as_secs_f32() < 2.0 => v,
             _ => real,
         };
-        let v = (current + crate::widgets::audio::wheel_step(lines, &mut self.app_vol_wheel, self.settings.volume_step) as f64).clamp(0.0, 100.0);
+        let v = (current + crate::widgets::audio::wheel_step(lines, &mut self.app_vol_wheel, self.settings.app_volume_step as f64) as f64).clamp(0.0, 100.0);
         self.app_vol = Some((pid, v, std::time::Instant::now(), id.to_string()));
         self.widgets.push_act(crate::widgets::Act::AppVolume(pid, v.round() as u32));
         true
@@ -2687,6 +2687,18 @@ impl Dock {
         self.widgets.toggle_menu()
     }
 
+    /// True while the surface `toggle_search` controls (Search widget when present, else Start) is open.
+    pub fn search_open(&self) -> bool {
+        if self.widgets.has_search() { self.widgets.search_open() } else { self.widgets.menu_open() }
+    }
+
+    /// Open or close Lucent search (Alt+Space): uses the Search widget when present, else falls back to Start.
+    pub fn toggle_search(&mut self) -> bool {
+        self.close_preview();
+        self.menu = None;
+        self.widgets.toggle_search().unwrap_or_else(|| self.widgets.toggle_menu())
+    }
+
     /// Escape, or a click in another window.
     pub fn dismiss(&mut self) -> bool {
         self.press = None;
@@ -3713,6 +3725,36 @@ mod tests {
             frames += 1;
             assert!(frames < 120, "settles");
         }
+    }
+
+    #[test]
+    fn app_volume_wheel_uses_app_volume_step() {
+        let mut d = dock(Lang::En);
+        d.widgets.data.apply("mixer", serde_json::json!([{ "pid": 42, "exe": "b.exe", "volume": 50.0, "isSystem": false }]));
+        d.settings.volume_step = 10.0;
+        for step in [1u32, 2, 5] {
+            d.settings.app_volume_step = step;
+            d.app_vol = None;
+            d.app_vol_wheel = None;
+            assert!(d.app_volume("b", 1.0));
+            assert_eq!(d.app_vol.as_ref().map(|x| (x.0, x.1)), Some((42, 50.0 + step as f64)));
+        }
+    }
+
+    #[test]
+    fn toggle_search_opens_search_widget_or_falls_back_to_start() {
+        let mut d = dock(Lang::En);
+        d.reload_layout(vec![widgets::Item { instance: "search-1".into(), widget: "search".into(), span: widgets::Span::One }]);
+        assert!(d.toggle_search());
+        assert!(d.widgets.search_open() && !d.widgets.menu_open());
+        assert!(!d.toggle_search());
+        assert!(!d.widgets.search_open());
+
+        d.reload_layout(Vec::new());
+        assert!(d.toggle_search());
+        assert!(d.widgets.menu_open());
+        assert!(!d.toggle_search());
+        assert!(!d.widgets.menu_open());
     }
 }
 

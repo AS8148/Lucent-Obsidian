@@ -222,8 +222,7 @@ fn value<T: Serialize>(v: &T) -> Value {
 fn poll_of(need: Need) -> Option<(&'static str, Option<Duration>)> {
     let s = Duration::from_secs;
     Some(match need {
-        // shortcut: re-listed every 5 s while wanted (the Tauri sentinel's WM_DEVICECHANGE push is not in the native
-        // dock yet); emitted only on change. Move to a device-notification window if this shows in CPU traces.
+        // Re-listed every 5 s while wanted as a backstop; WM_DEVICECHANGE also triggers an immediate refresh.
         Need::Usb => ("usb", Some(s(5))),
         // Fn keys and monitor buttons change it too: re-read now and then (the WebView tile: every 60 s).
         Need::Brightness => ("brightness", Some(s(60))),
@@ -300,6 +299,7 @@ fn fetch(need: Need, host: &HostRef) -> Value {
 enum Msg {
     Demand(Vec<Need>),
     Now(Need),
+    RefreshIfWanted(Need),
 }
 
 /// Reads the polled topics the dock wants, each at its own pace, and emits a topic only when its value changed.
@@ -320,6 +320,11 @@ impl Poller {
 
     pub fn now(&self, need: Need) {
         let _ = self.0.send(Msg::Now(need));
+    }
+
+    /// Refresh `need` immediately only if a visible widget currently demands it (push notifications).
+    pub fn refresh_if_wanted(&self, need: Need) {
+        let _ = self.0.send(Msg::RefreshIfWanted(need));
     }
 }
 
@@ -356,6 +361,12 @@ fn poll_loop(host: HostRef, rx: Receiver<Msg>) {
                     last.remove(topic);
                 }
                 read(n, &mut last);
+            }
+            Ok(Msg::RefreshIfWanted(n)) => {
+                if due.contains_key(&n) {
+                    read(n, &mut last);
+                    due.insert(n, poll_of(n).and_then(|(_, every)| every).map(|d| Instant::now() + d));
+                }
             }
             Err(RecvTimeoutError::Timeout) => {
                 let now = Instant::now();

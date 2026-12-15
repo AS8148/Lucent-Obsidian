@@ -1935,6 +1935,42 @@ impl App {
         }
     }
 
+    /// Index of the bar whose monitor contains the cursor (0 = primary when single-screen or outside).
+    fn bar_under_cursor(&self) -> usize {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return 0;
+        }
+        let rects: Vec<RECT> = self.bars.iter().map(|b| b.monitor_rect).collect();
+        bar_index_for_point(&rects, (pt.x, pt.y))
+    }
+
+    /// Opt-in Alt+Space hotkey (`searchHotkey`): toggles Lucent search on the screen under the cursor.
+    fn on_search_hotkey(&mut self) {
+        let open: Vec<usize> = (0..self.bars.len()).filter(|&i| self.bars[i].dock.search_open()).collect();
+        if open.is_empty() {
+            let idx = self.bar_under_cursor();
+            let Some(bar) = self.bars.get_mut(idx) else { return };
+            bar.dock.toggle_search();
+            bar.auto_hidden = false;
+            bar.dock.set_hidden(false);
+            bar.peek = bar.full;
+            bar.show();
+            bar.sync_hit(idx, &self.watch);
+            self.watch.update(idx, |d| d.revealed = true);
+            bar.redraw();
+            return;
+        }
+        for i in open {
+            let bar = &mut self.bars[i];
+            bar.dock.toggle_search();
+            bar.sync_hit(i, &self.watch);
+            bar.redraw();
+        }
+    }
+
     /// Live glass <-> theme surface, or snapshot mode on / off, on the docks as they are (no new windows).
     fn swap_glass(&mut self, body: Body) {
         self.body = body;
@@ -3191,6 +3227,12 @@ impl App {
                 self.switcher = None;
             }
         }
+        if new.eco_mode != old.eco_mode {
+            lucent_core::win32::os::set_eco_setting(new.eco_mode);
+        }
+        if new.search_hotkey != old.search_hotkey {
+            lucent_core::win32::sentinel::set_search_hotkey(new.search_hotkey);
+        }
         if (&new.window_animation_style, &new.window_animation_speed, new.macos_window_animation) != (&old.window_animation_style, &old.window_animation_speed, old.macos_window_animation) {
             genie::set_style(&new.window_animation_style, &new.window_animation_speed);
             genie::set_title_bar_hook(new.macos_window_animation);
@@ -3731,6 +3773,9 @@ impl ApplicationHandler<UserEvent> for App {
                 switcher::note_foreground();
                 self.watch.poke();
             }
+            UserEvent::Shell(shell::Event::SearchHotkey) => self.on_search_hotkey(),
+            UserEvent::Shell(shell::Event::DevicesChanged) => self.poller.refresh_if_wanted(widgets::Need::Usb),
+            UserEvent::Shell(shell::Event::BrightnessChanged) => self.poller.refresh_if_wanted(widgets::Need::Brightness),
             UserEvent::Watch(e) => self.on_watch(e, event_loop),
             UserEvent::Data(topic, v) if topic == "settings" => {
                 // A widget changed a setting (Focus, prayer bells, the Start picture), already saved. Only the keys
@@ -4591,6 +4636,8 @@ fn main() {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();
+    lucent_core::win32::os::set_eco_setting(settings.eco_mode);
+    lucent_core::win32::sentinel::set_search_hotkey(settings.search_hotkey);
     shell::start_sentinel(proxy.clone());
     let watch = watch::start(proxy.clone());
     let (wake, wake_rx) = mpsc::channel();
@@ -4826,6 +4873,23 @@ mod tests {
         assert!(!s.contains((101, 501)), "rounded corner");
         assert!(!s.contains((50, 524)) && !s.contains((250, 450)));
     }
+
+    #[test]
+    fn bar_index_for_point_picks_cursor_monitor_or_falls_back_to_primary() {
+        let screens = [
+            RECT { left: 0, top: 0, right: 2560, bottom: 1440 },
+            RECT { left: -1920, top: 351, right: 0, bottom: 1431 },
+        ];
+        assert_eq!(bar_index_for_point(&screens, (100, 100)), 0);
+        assert_eq!(bar_index_for_point(&screens, (-500, 800)), 1);
+        assert_eq!(bar_index_for_point(&screens, (-500, 100)), 0);
+        assert_eq!(bar_index_for_point(&[], (100, 100)), 0);
+    }
+}
+
+/// Bar index whose monitor rect contains `pt` (`[left, right) × [top, bottom)`), or 0 (primary).
+fn bar_index_for_point(rects: &[RECT], pt: (i32, i32)) -> usize {
+    rects.iter().position(|r| pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom).unwrap_or(0)
 }
 
 #[cfg(test)]

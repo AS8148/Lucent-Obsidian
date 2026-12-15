@@ -29,6 +29,12 @@ pub enum Event {
     Foreground,
     /// The PC woke from sleep: the bars are made again.
     Resumed,
+    /// Opt-in Alt+Space hotkey (`searchHotkey`): toggle Lucent search on the cursor's screen.
+    SearchHotkey,
+    /// A volume arrived or left (`WM_DEVICECHANGE`): refresh the USB widget immediately when active.
+    DevicesChanged,
+    /// Laptop panel brightness changed outside Lucent (`PBT_POWERSETTINGCHANGE`): refresh brightness when active.
+    BrightnessChanged,
 }
 
 /// `lucent-obsidian --lucent-guardian <pid>`: the guardian copy of this exe (started by `guardian::spawn`). Runs it and
@@ -160,6 +166,9 @@ pub fn start_sentinel<E: From<Event> + 'static + Send + std::fmt::Debug>(proxy: 
                 exit_log("lucent-obsidian: woke from sleep");
                 Event::Resumed
             }
+            SentinelEvent::SearchHotkey => Event::SearchHotkey,
+            SentinelEvent::DevicesChanged => Event::DevicesChanged,
+            SentinelEvent::BrightnessChanged(_) => Event::BrightnessChanged,
             _ => return,
         };
         let _ = proxy.lock().send_event(ev.into());
