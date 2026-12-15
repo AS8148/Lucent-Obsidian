@@ -166,6 +166,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("widget.links.desc", "The Lucent Discord server and GitHub page, one click away", "Le serveur Discord et la page GitHub de Lucent, à un clic"),
     ("settings.dateFormat", "Date", "Date"),
     ("settings.dateFormatHint", "The order of day, month and year on the clock. Automatic follows the language.", "L'ordre du jour, du mois et de l'année sur l'horloge. Automatique suit la langue."),
+    ("startbtn.windows", "Use Windows logo", "Utiliser le logo Windows"),
     ("settings.lockBarSize", "Lock the bar size", "Verrouiller la taille de la barre"),
     ("settings.lockBarSizeHint", "Dragging the ends or the edge of the bar no longer resizes it. The size slider still works.", "Tirer les bouts ou le bord de la barre ne la redimensionne plus. Le curseur de taille fonctionne toujours."),
     ("settings.lockWidgetsHint", "Widgets on the bar can no longer be moved, resized or removed by accident.", "Les widgets de la barre ne peuvent plus être déplacés, redimensionnés ou retirés par erreur."),

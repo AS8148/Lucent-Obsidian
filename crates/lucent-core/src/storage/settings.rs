@@ -338,6 +338,8 @@ pub struct Settings {
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
     /// `None` = the default mark.
     pub start_button_image_path: Option<String>,
+    /// Use the Windows logo as the Start button's default mark.
+    pub start_button_windows_logo: bool,
     /// Start button width in square tiles (1 .. 4), set by dragging its edge.
     pub start_button_width: f64,
     /// Fully round ends: a circle one tile wide, an oval when wider. Off = the app-icon square.
@@ -446,6 +448,7 @@ impl Default for Settings {
             time_format: "auto".into(),
             date_format: "auto".into(),
             start_button_image_path: None,
+            start_button_windows_logo: false,
             start_button_width: 1.0,
             start_button_round: false,
             start_slot: 0,
@@ -605,6 +608,13 @@ impl Settings {
         db.kv_set("settings", &json).map_err(|e| e.to_string())
     }
 
+    /// Select a built-in Start icon in place of any custom picture. Returns true if the selection changed.
+    pub fn use_builtin_start_icon(&mut self, windows: bool) -> bool {
+        let had_picture = self.start_button_image_path.take().is_some();
+        let previous_windows = std::mem::replace(&mut self.start_button_windows_logo, windows);
+        had_picture || previous_windows != windows
+    }
+
     /// The liquid-glass backdrop is captured only while the bar itself is drawn: Mode Clear removes it.
     pub fn uses_glass_capture(&self) -> bool {
         matches!(self.theme.as_str(), "liquid-glass" | "matte-glass") && !self.clear_mode
@@ -695,6 +705,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_FROST_LEVEL, DEFAULT_MINIMIZED_OPACITY, MAX_CUSTOM_CSS, Settings};
+
+    #[test]
+    fn built_in_start_buttons_replace_the_picture_and_reset_the_logo() {
+        let mut settings = Settings {
+            start_button_image_path: Some("frame-17.gif".into()),
+            ..Settings::default()
+        };
+        assert!(settings.use_builtin_start_icon(true));
+        assert!(settings.start_button_windows_logo);
+        assert!(settings.start_button_image_path.is_none());
+        assert!(!settings.use_builtin_start_icon(true));
+
+        assert!(settings.use_builtin_start_icon(false));
+        assert!(!settings.start_button_windows_logo);
+        assert!(!settings.use_builtin_start_icon(false));
+    }
 
     #[test]
     fn the_start_button_picture_is_only_ever_one_of_our_media_files() {

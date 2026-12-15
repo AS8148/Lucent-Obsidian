@@ -1922,7 +1922,7 @@ impl App {
             }
             Command::ResetStartPicture => {
                 let mut new = self.settings.clone();
-                new.start_button_image_path = None;
+                new.use_builtin_start_icon(false);
                 return self.apply_settings(event_loop, new, true);
             }
             Command::PinStart { target, name, icon_key } => {
@@ -3472,6 +3472,9 @@ impl ApplicationHandler<UserEvent> for App {
                     s.prayer.alerts = w.prayer.alerts;
                     s.prayer.reminder_minutes = w.prayer.reminder_minutes;
                     s.start_button_image_path = w.start_button_image_path;
+                    if s.start_button_image_path.is_some() {
+                        s.start_button_windows_logo = false;
+                    }
                     // The Start menu's switches (`Act::Flag`).
                     s.clear_mode = w.clear_mode;
                     s.music_ambiance = w.music_ambiance;

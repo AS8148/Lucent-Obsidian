@@ -1611,7 +1611,8 @@ impl Dock {
 
         // An app-icon theme's Start button shows that theme's own Lucent capsule (loaded like an app icon).
         let rims = widgets::brand::GLASS_RIMS.iter().filter(|_| is_glass(&self.theme)).map(|id| widgets::brand::capsule_key(id));
-        for key in start_capsule(&self.theme).into_iter().chain(rims).filter(|_| self.media.is_none()) {
+        let capsule = (!self.settings.start_button_windows_logo).then(|| start_capsule(&self.theme)).flatten();
+        for key in capsule.into_iter().chain(rims).filter(|_| self.media.is_none()) {
             if self.icons.get(&key).is_none() {
                 self.widgets.want_icons.push(key);
             }
@@ -1812,6 +1813,12 @@ impl Dock {
             if self.widgets.menu_open() {
                 p.quad(face(Quad::new(r[0], r[1], r[2], r[3], [0.0; 4]).border(1.5, t.accent)));
             }
+        }
+        if self.settings.start_button_windows_logo {
+            for quad in windows_logo(r, a) {
+                p.quad(quad);
+            }
+            return;
         }
         if let Some(key) = start_capsule(t) {
             if let Some(layer) = self.icons.peek(&key) {
@@ -2684,7 +2691,7 @@ impl Dock {
                 (Target::Widget(*k), menu::widget_entries(self.lang, menu::intern(i18n::ui_fill(self.lang, "menu.removeWidget", &[("name", name)])), frame, self.settings.lock_widgets))
             }
             (None, Some(Key::Start)) => {
-                let mut e = menu::start_entries(self.lang, self.settings.start_button_image_path.is_some());
+                let mut e = menu::start_entries(self.lang, self.settings.start_button_image_path.is_some() || self.settings.start_button_windows_logo);
                 let at = e.iter().position(|x| x.action == menu::Action::Undo).unwrap_or(e.len());
                 e.splice(at..at, menu::shape_entries(self.lang, self.settings.start_button_round, self.settings.start_button_width, self.side()));
                 (Target::Start, e)
@@ -2997,6 +3004,20 @@ pub fn brand_glyph(r: [f32; 4], ink: [f32; 4], a: f32) -> [Quad; 3] {
         Quad::new(gx + 3.0 * u, gy + 2.3 * u, 18.0 * u, 3.6 * u, [1.0, 1.0, 1.0, 0.26]).radius(1.8 * u).opacity(a),
         Quad::new(gx + 6.05 * u, gy + 10.7 * u, 11.9 * u, (0.9 * u).max(1.0), prism[1]).radius(0.45 * u).ramp(1.0, [0.15, 0.5, 0.85], prism).opacity(a),
     ]
+}
+
+/// Windows 11 Start uses four square panes, centred in the button at any aspect ratio.
+fn windows_logo([x, y, w, h]: [f32; 4], opacity: f32) -> [Quad; 4] {
+    let side = w.min(h) * 0.56;
+    let gap = side / 12.0;
+    let pane = (side - gap) / 2.0;
+    let x = x + (w - side) / 2.0;
+    let y = y + (h - side) / 2.0;
+    let step = pane + gap;
+    let blue = theme::rgba(0x00, 0x78, 0xD4, 1.0);
+    [(x, y), (x + step, y), (x, y + step), (x + step, y + step)].map(|(x, y)| {
+        Quad::new(x, y, pane, pane, blue).opacity(opacity)
+    })
 }
 
 /// The body `settings` paint the capsule with (live capture only where the theme wants it and Windows allows it).
