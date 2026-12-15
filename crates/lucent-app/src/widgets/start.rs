@@ -169,9 +169,7 @@ fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
-/// Moves `app` out of folder `from` (if any) and into folder `to`, or into a new folder with `onto`.
-/// The source folder is dropped once empty. Returns the folders afterwards.
-/// « Открепить от меню Пуск »: the app leaves every folder it sits in, and a folder left empty goes.
+/// « Unpin from Start »: the app leaves every folder it sits in, and a folder left empty goes.
 fn unpin_from(mut groups: Vec<Group>, target: &str) -> Vec<Group> {
     for g in &mut groups {
         g.apps.retain(|a| !a.target.eq_ignore_ascii_case(target));
@@ -180,6 +178,8 @@ fn unpin_from(mut groups: Vec<Group>, target: &str) -> Vec<Group> {
     groups
 }
 
+/// Moves `app` out of folder `from` (if any) and into folder `to`, or into a new folder with `onto`.
+/// The source folder is dropped once empty. Returns the folders afterwards.
 fn regroup(mut groups: Vec<Group>, app: &App, from: Option<usize>, to: Option<usize>, onto: Option<&App>, new_name: &str) -> Vec<Group> {
     // The destination is remembered by id: taking the source folder away shifts the indices.
     let to_id = to.and_then(|t| groups.get(t)).map(|g| g.id);
@@ -426,7 +426,8 @@ impl StartMenu {
             return;
         }
         self.pruned = true;
-        let alive = lucent_core::win32::apps_enum::target_alive;
+        // Files only: a Store app is missing for a moment while it updates, and this is written down.
+        let alive = |t: &str| !lucent_core::win32::apps_enum::file_gone(t);
         let groups: Vec<Group> = self
             .groups
             .iter()
@@ -710,7 +711,7 @@ impl StartMenu {
                     if pinned {
                         ui.act(Act::UnpinStart(app.target.clone()));
                         // Inside a folder the tile is a copy kept in the folders note: leave it there and the app stays
-                        // on screen, which looks like « Открепить » did nothing.
+                        // on screen, which looks like « Unpin » did nothing.
                         let groups = unpin_from(self.groups.clone(), &app.target);
                         if groups != self.groups {
                             self.save(ui, groups);
@@ -1635,7 +1636,7 @@ mod tests {
         assert_eq!(after.len(), 2, "the folder keeps its other app: {after:?}");
         assert_eq!(after[0].apps.len(), 1);
         assert_eq!(after[0].apps[0].target, "b.lnk");
-        // The last app of a folder leaves the folder itself gone, as « Открепить » from the grid does.
+        // The last app of a folder leaves the folder itself gone, as « Unpin » from the grid does.
         let after = unpin_from(after, "c.lnk");
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].name, "A");

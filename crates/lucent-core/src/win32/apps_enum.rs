@@ -175,11 +175,25 @@ pub fn pins() -> Vec<Pin> {
     PINS.lock().get_or_insert(seed).clone()
 }
 
+/// A file pin whose file is gone for good. Only a fixed drive can tell: a link (`steam://…`) is not a file, an unplugged
+/// or network drive comes back (and asking an offline share blocks for seconds).
+pub fn file_gone(target: &str) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_FIXED: u32 = 3;
+    let b = target.as_bytes();
+    if b.len() < 4 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        return false;
+    }
+    let root = wide(&target[..3]);
+    let fixed = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == DRIVE_FIXED;
+    fixed && !Path::new(target).exists()
+}
+
 /// Is a pin's target still there? Uninstalling an app takes its shortcut with it, and Windows drops such a pin too;
 /// a packaged app is asked through its AUMID, which ends up in no folder once the package is gone.
 pub fn target_alive(target: &str) -> bool {
     let Some(aumid) = target.strip_prefix(APPS_FOLDER_PREFIX) else {
-        return Path::new(target).exists();
+        return !file_gone(target);
     };
     // Asked once per half minute: the bar lists its pins a few times a second.
     static SEEN: Lazy<Mutex<std::collections::HashMap<String, (bool, Instant)>>> = Lazy::new(Default::default);
@@ -637,6 +651,9 @@ mod alive_tests {
     fn a_pin_to_a_missing_app_is_not_alive() {
         assert!(!target_alive("C:\\definitely-not-installed\\app.lnk"));
         assert!(target_alive("C:\\Windows\\notepad.exe"));
+        // Not files, or not answerable: never taken away.
+        assert!(target_alive("steam://rungameid/570"));
+        assert!(target_alive("\\\\nas\\apps\\tool.exe"));
         // A package that is not on the machine answers with nothing to bind.
         assert!(!target_alive("shell:AppsFolder\\NoSuchPackage_0000000000000!App"));
     }
