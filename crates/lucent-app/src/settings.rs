@@ -356,6 +356,57 @@ fn table() -> &'static Table {
     T.get_or_init(build)
 }
 
+/// The row that configures a provider widget: the account's secret row when it has one (Accounts), else its field
+/// or section (Integrations, Calendar). None for an id the table does not know.
+pub fn setup_row(provider: &str) -> Option<usize> {
+    // (secret name, or label / section marker)
+    let (secret, mark): (&str, &str) = match provider {
+        "claude" => ("claude_session_key", ""),
+        "chatgpt" => ("chatgpt_access_token", ""),
+        "gemini" => ("gemini_oauth_token", ""),
+        "grok" => ("xai_management_key", ""),
+        "deepseek" => ("deepseek_api_key", ""),
+        "glm" => ("glm_api_key", ""),
+        "stripe" => ("stripe_api_key", ""),
+        "polar" => ("polar_access_token", ""),
+        "dodo" => ("dodo_api_key", ""),
+        "datafast" => ("datafast_api_key", ""),
+        "gmail" => ("gmail_oauth_token", ""),
+        "x" => ("x_bearer_token", ""),
+        "youtube" => ("youtube_api_key", ""),
+        "instagram" => ("instagram_access_token", ""),
+        "github" => ("github_token", ""),
+        "calendar" => ("ics_urls", ""),
+        "antigravity" => ("", "Antigravity"),
+        "tiktok" => ("", "settings.tiktokHandle"),
+        "leetcode" => ("", "settings.leetcodeUser"),
+        "api_counter" => ("", "settings.endpointUrl"),
+        "weather" => ("", "weather.searchCity"),
+        "prayer" => ("", "prayer.name"),
+        _ => return None,
+    };
+    let t = table();
+    if !secret.is_empty() {
+        if let Some(i) = t.rows.iter().position(|r| matches!(r.ctl, Ctl::Secret(s) if s == secret)) {
+            return Some(i);
+        }
+    }
+    if !mark.is_empty() {
+        if let Some(i) = t.rows.iter().position(|r| matches!(r.label, Label::Key(k) if k == mark)) {
+            return Some(i);
+        }
+        // A section title (Antigravity's sign-in row, the Prayer block): its first row.
+        let sec = t.secs.iter().position(|s| matches!(s.title, Label::Key(k) if k == mark) || matches!(s.title, Label::Raw(n) if n == mark))?;
+        return t.rows.iter().position(|r| r.sec == sec);
+    }
+    None
+}
+
+/// The tab a row of the table lives on.
+pub fn row_tab(i: usize) -> Option<Tab> {
+    table().rows.get(i).map(|r| r.tab)
+}
+
 struct B {
     t: Table,
     tab: Tab,
@@ -1585,6 +1636,13 @@ impl SettingsPanel {
             self.st.tab = t;
             self.st.launcher = true;
         }
+        crate::overlay::set_focusable(self.panel.hwnd, true);
+        self.panel.redraw();
+    }
+
+    /// Land on a row of the table: its tab, scrolled to it and outlined briefly (a widget's « Set up »).
+    pub fn show_row(&mut self, row: usize) {
+        self.st.go(row);
         crate::overlay::set_focusable(self.panel.hwnd, true);
         self.panel.redraw();
     }
@@ -2980,6 +3038,25 @@ mod tests {
         // A pill wider than the line still gets one of its own.
         assert_eq!(wrap(&[150.0, 20.0], 100.0).1, 2);
         assert_eq!(wrap(&[], 100.0).1, 1);
+    }
+
+    #[test]
+    fn every_provider_setup_lands_on_its_settings_row() {
+        let rows = &table().rows;
+        for id in lucent_core::providers::api_poller::PROVIDERS {
+            let i = setup_row(id).unwrap_or_else(|| panic!("no settings row for provider {id}"));
+            assert!(row_tab(i).is_some(), "{id}: row {i} is not on a tab");
+        }
+        let github = setup_row("github").unwrap();
+        assert!(matches!(rows[github].ctl, Ctl::Secret("github_token")));
+        assert_eq!(rows[github].tab, Tab::Accounts);
+        let leetcode = setup_row("leetcode").unwrap();
+        assert!(matches!(rows[leetcode].label, Label::Key("settings.leetcodeUser")));
+        assert_eq!(rows[leetcode].tab, Tab::Integrations);
+        let weather = setup_row("weather").unwrap();
+        assert!(matches!(rows[weather].label, Label::Key("weather.searchCity")));
+        assert_eq!(rows[weather].tab, Tab::Widgets);
+        assert!(setup_row("nope").is_none());
     }
 
     #[test]

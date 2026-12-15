@@ -36,13 +36,17 @@ impl View<'_> {
     }
 }
 
-/// The unconfigured / error / loading tile. A click on an error tile refetches.
-// shortcut: « Set up » cannot open Settings yet (the Settings window is Step 3b); the click refetches instead.
+/// The unconfigured / error / loading tile. A click on an error tile refetches; on « Set up » it opens Settings on
+/// the row that configures the provider.
 pub fn state_tile(ui: &mut Ui, r: [f32; 4], span: Span, id: &str, mark: Mark, name: &str, v: &View) {
     let cx = ui.cx;
     let loading = v.status == "loading";
     if ui.card(r, !loading) {
-        ui.act(Act::Refresh(id.to_string()));
+        if v.status == "unconfigured" {
+            ui.act(Act::Setup(id.to_string()));
+        } else {
+            ui.act(Act::Refresh(id.to_string()));
+        }
     }
     let cy = r[1] + r[3] / 2.0;
     let (text_c, muted) = (cx.theme.text, cx.theme.muted);

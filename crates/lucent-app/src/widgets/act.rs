@@ -81,6 +81,8 @@ pub enum Act {
     MicMute(bool),
     /// Refetch one provider now.
     Refresh(String),
+    /// A provider's « Set up » tile: open Settings on the row that configures it (answered as `open:setup`).
+    Setup(String),
     /// Open an AI provider's official CLI sign-in and watch for its credentials (`accounts::start_login`).
     SignIn(&'static str),
     ClearRam,
@@ -754,6 +756,7 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
         Act::OpenLiner => slow("liner", || report("liner", lucent_core::win32::liner::focus_or_launch().map(drop))),
         Act::Poke(n) => poller.now(n),
         Act::Refresh(id) => refresh(host, rt, &id),
+        Act::Setup(id) => emit("open:setup", Value::String(id)),
         Act::SignIn(id) => match lucent_core::providers::accounts::start_login(host, id) {
             Ok(watch) => drop(rt.spawn(watch)),
             Err(e) => report("sign in", Err(e)),
