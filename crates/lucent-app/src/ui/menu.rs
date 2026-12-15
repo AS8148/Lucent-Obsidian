@@ -245,6 +245,8 @@ pub fn dock_entries(lang: Lang) -> Vec<Entry> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
+    anchor: (f32, f32),
+    label_w: f32,
     pub target: Target,
     pub entries: Vec<Entry>,
     /// Panel `[x, y, w, h]`.
@@ -288,7 +290,12 @@ impl Menu {
             rows.push([left + ROW_INSET, y, if e.action.is_edge() { cell } else { w - 2.0 * ROW_INSET }, ROW_H]);
             y += ROW_H;
         }
-        Menu { target, entries, rect: [left, top, w, h], rows, seps, hover: None }
+        Menu { target, entries, anchor, label_w, rect: [left, top, w, h], rows, seps, hover: None }
+    }
+
+    pub(crate) fn resized(mut self, dy: f32, bounds: (f32, f32), rtl: bool, below: bool) -> Self {
+        self.anchor.1 += dy;
+        Self::placed(self.target, self.entries, self.label_w, self.anchor, bounds, rtl, below)
     }
 
     pub fn contains(&self, p: (f32, f32)) -> bool {

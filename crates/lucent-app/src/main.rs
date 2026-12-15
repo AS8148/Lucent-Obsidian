@@ -110,7 +110,7 @@ const NEAR_PX: i32 = 48;
 const APPS_POLL: Duration = Duration::from_millis(1000);
 /// The Start picture is decoded at most this tall (px): crisp on a 58 px bar at 200 %.
 const MEDIA_MAX_H: u32 = 128;
-/// Room the widget drop may travel above / below the capsule (CSS px; inside the window's `TOP` band).
+/// Room the widget drop may travel above / below the capsule (CSS px).
 const MELT_REACH: f32 = dock::DROP_REACH;
 /// The Settings window's live-glass capture slot (`glass:frame` target).
 const SETTINGS_GLASS: &str = "settings";
@@ -860,6 +860,17 @@ impl Bar {
         let s = self.scale as f32;
         self.sync_stone();
         let frame = self.dock.frame(dt, self.renderer.text(), s);
+        let r = overlay::bar_rect(self.base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
+        // A newly opened card needs a taller surface. Preserve its actions
+        // and present the new layout without flashing a clipped first frame.
+        if r.bottom - r.top > self.window_rect.bottom - self.window_rect.top {
+            acts.extend(frame.acts);
+            load_icons.extend(frame.load_icons);
+            load_pictures.extend(frame.load_pictures);
+            self.layout(self.base);
+            self.sync_hit(index, watch);
+            return false;
+        }
         // Adaptive luminance, eased like the WebGL version (the first frame jumps straight to it).
         self.lum = if self.lum < 0.0 { self.lum_target } else { self.lum + (self.lum_target - self.lum) * (1.0 - (-dt / LUM_TAU).exp()) };
         let moving = frame.moving || (self.lum_target - self.lum).abs() > 0.004;
@@ -927,11 +938,8 @@ impl Bar {
             self.shared.keyboard.store(frame.focus, Ordering::Relaxed);
             overlay::set_focusable(self.hwnd, frame.focus);
         }
-        // An open flyout taller than the room above the capsule grows the window; it shrinks back once it closed.
-        let r = overlay::bar_rect(self.base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
         if r != self.window_rect {
-            let base = self.base;
-            self.layout(base);
+            self.layout(self.base);
         }
         self.sync_hit(index, watch);
         if self.peek && !self.dock.holds() {
@@ -2120,6 +2128,12 @@ impl App {
                 }
                 if let Some(t) = &self.taskbar {
                     t.enforce();
+                }
+                let now = Instant::now();
+                for bar in &mut self.bars {
+                    if bar.shown && bar.visible() && bar.dock.compact_if_idle(now) {
+                        bar.layout(bar.base);
+                    }
                 }
                 // A resolution change (a 4:3 game and back) lets Windows move the dock windows by itself, after Lucent
                 // placed them: one that is no longer where it was placed goes back, on its monitor's current area.
