@@ -123,6 +123,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("menu.unfloat", "Close floating picture", "Fermer l'image flottante"),
     ("menu.framePicture", "Choose a picture or GIF…", "Choisir une image ou un GIF…"),
     ("menu.floatNew", "Float a picture on screen…", "Faire flotter une image…"),
+    ("settings.alwaysOnTop", "Always on top", "Toujours au premier plan"),
     ("settings.desktopOnly", "Only on the desktop", "Seulement sur le bureau"),
     (
         "settings.desktopOnlyHint",

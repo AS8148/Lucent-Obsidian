@@ -2627,7 +2627,7 @@ impl App {
         // Settings is never excluded from capture nor backed by a live capture of the desktop: dwm.exe crashed (udwm.dll
         // access violation, the whole screen froze) as it opened with that big excluded window over a duplicated output.
         let scale = bar.scale;
-        match settings::SettingsPanel::new(event_loop, &mut self.gpus, work, scale, self.lang, false, secrets, tab.unwrap_or(settings::Tab::General)) {
+        match settings::SettingsPanel::new(event_loop, &mut self.gpus, work, scale, self.lang, self.settings.settings_always_on_top, secrets, tab.unwrap_or(settings::Tab::General)) {
             Ok(p) => self.settings_panel = Some(p),
             Err(e) => eprintln!("lucent-obsidian: settings: {e}"),
         }
@@ -2957,7 +2957,8 @@ impl App {
         if let Some(p) = &self.picker {
             p.panel.redraw();
         }
-        if let Some(p) = &self.settings_panel {
+        if let Some(p) = &mut self.settings_panel {
+            p.panel.set_topmost(new.settings_always_on_top);
             p.panel.redraw();
         }
         if let Some(w) = &self.wizard {

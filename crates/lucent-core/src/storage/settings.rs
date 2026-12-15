@@ -242,6 +242,8 @@ pub struct Settings {
     pub simulation: bool,
     pub do_not_disturb: bool,
     pub launch_at_login: bool,
+    /// Keep the Settings window above other apps after it loses focus.
+    pub settings_always_on_top: bool,
     /// « Mode économie (PC peu puissant) »: live glass at 15 fps, slower hardware sampling. A missing
     /// value (fresh install or an older settings document) starts on when the PC is low-end.
     pub eco_mode: bool,
@@ -399,6 +401,7 @@ impl Default for Settings {
             do_not_disturb: false,
             // « Lancer au démarrage de Windows » is on for a fresh install.
             launch_at_login: true,
+            settings_always_on_top: false,
             eco_mode: crate::win32::os::low_end_pc(),
             accent: "#0A84FF".into(),
             language: "fr".into(),
@@ -818,6 +821,15 @@ mod tests {
             s.size = size.into();
             assert_eq!(s.dock_height(), height);
         }
+    }
+
+    #[test]
+    fn settings_window_pinning_is_opt_in_and_persists() {
+        let (mut settings, _) = Settings::parse("{}");
+        assert!(!settings.settings_always_on_top);
+        settings.settings_always_on_top = true;
+        let (saved, _) = Settings::parse(&serde_json::to_string(&settings).unwrap());
+        assert!(saved.settings_always_on_top);
     }
 
     #[test]
