@@ -428,7 +428,8 @@ fn games_app(host: &HostRef) -> app_search::AppHit {
 /// The apps, « Jeux » at its place.
 fn all_apps(host: &HostRef) -> Vec<app_search::AppHit> {
     let (mut all, own) = (app_search::all(), games_app(host));
-    let at = all.partition_point(|a| app_search::fold(&a.name) < app_search::fold(&own.name));
+    let key = app_search::sort_key(&own.name);
+    let at = all.partition_point(|a| app_search::sort_key(&a.name) < key);
     all.insert(at, own);
     all
 }

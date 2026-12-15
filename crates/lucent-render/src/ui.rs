@@ -80,6 +80,22 @@ impl Quad {
         self.fill = colors;
         self
     }
+    /// A soft radial reflection clipped to this rounded quad. The centre is in
+    /// normalized local coordinates; radius is in multiples of the quad height.
+    /// Mode 3 is opt-in; ordinary gradients and textured quads are unchanged.
+    pub fn radial_sheen(mut self, center: [f32; 2], radius: f32) -> Quad {
+        self.stops = [3.0, center[0], center[1], radius.max(0.001)];
+        self
+    }
+    /// Mode 4: a curved-light overlay with a moving face reflection, directional
+    /// inner rim and opposing soft shadow. Uses existing instance fields; no texture
+    /// or pipeline layout changes. Call on an untextured, borderless quad.
+    pub fn liquid_light(mut self, center: [f32; 2], radius: f32, rim: Rgba, shade: Rgba) -> Quad {
+        self.stops = [4.0, center[0], center[1], radius.max(0.001)];
+        self.fill[1] = rim;
+        self.fill[2] = shade;
+        self
+    }
     /// The icon in array `layer`, drawn over the fill.
     pub fn icon(mut self, layer: u32) -> Quad {
         self.tex = [1.0, layer as f32, 0.0, 0.0];
