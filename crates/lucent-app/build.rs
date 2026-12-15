@@ -16,4 +16,8 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("lucent-obsidian.rc");
     std::fs::write(&out, rc).expect("write the filled-in .rc");
     embed_resource::compile(&out, embed_resource::NONE).manifest_required().expect("Windows resources (rc.exe from the Windows SDK)");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Export `RTSSHooksCompatibility` (u32 = 0) in the PE export table so RTSS skips hooking the dock.
+        println!("cargo:rustc-link-arg-bin=lucent-obsidian=/EXPORT:RTSSHooksCompatibility,DATA");
+    }
 }
