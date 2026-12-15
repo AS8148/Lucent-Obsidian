@@ -66,7 +66,7 @@ impl DockWidget for ScreenTime {
         // The text column is as wide as its longest line; the histogram takes the rest.
         let tw = ui.measure(label, cx.size.small, 400).max(ui.measure(&total, big, 600)).min(r[2] - x - 8.0);
         ui.label(label, cx.size.small, 400, ui.at(r, x, tw), tw, cy - crate::widgets::ls(8.0), Align::Start, muted);
-        ui.label_ltr(&total, big, 600, ui.at(r, x, tw), tw, cy + crate::widgets::ls(7.0), if cx.rtl { Align::End } else { Align::Start }, text_c);
+        ui.label(&total, big, 600, ui.at(r, x, tw), tw, cy + crate::widgets::ls(7.0), Align::Start, text_c);
         if span == Span::One {
             return;
         }
@@ -115,7 +115,7 @@ impl DockWidget for ScreenTime {
                 let d = format::duration(cx.lang, secs);
                 let dw = ui.measure(&d, small, 500);
                 ui.label(name, small, 500, ui.at(r, 0.0, r[2] - dw - 8.0), r[2] - dw - 8.0, y + 8.0, Align::Start, text_c);
-                ui.label_ltr(&d, small, 500, ui.at(r, r[2] - dw, dw), dw, y + 8.0, Align::Start, muted);
+                ui.label(&d, small, 500, ui.at(r, r[2] - dw, dw), dw, y + 8.0, Align::Start, muted);
                 ui.progress([r[0], y + 18.0, r[2], 3.0], (secs / top) as f32, accent);
                 y += 28.0;
             }

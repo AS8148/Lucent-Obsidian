@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use lucent_core::diagnostics;
 use lucent_core::graphics;
 use lucent_core::host::HostRef;
-use lucent_core::i18n::{Lang, Text, tr, ui};
+use lucent_core::i18n::{Lang, Text, bi, tr, ui};
 use lucent_core::storage::settings::Settings;
 use lucent_core::win32::os;
 use parking_lot::Mutex;
@@ -75,8 +75,13 @@ pub fn summary(s: &Settings, lang: Lang) -> Vec<(String, String)> {
         ("Windows".to_string(), windows_line()),
         ("GPU".to_string(), if gpus.is_empty() { "—".into() } else { format!("{gpus} · DX12") }),
         (tr(lang, Text::DiagScreens).to_string(), screens_line(&diagnostics::monitors())),
-        (tr(lang, Text::DiagRender).to_string(), format!("{} · {}", s.theme, if s.capture_visible { "snapshot" } else { "live" })),
-        (tr(lang, Text::DiagMemory).to_string(), format!("{ws} MB working set · {private} MB private")),
+        (tr(lang, Text::DiagRender).to_string(), format!("{} · {}", s.theme, if s.capture_visible { bi(lang, "instantané", "snapshot") } else { bi(lang, "en direct", "live") })),
+        (
+            tr(lang, Text::DiagMemory).to_string(),
+            bi(lang, "{ws} Mo utilisés · {private} Mo privés", "{ws} MB working set · {private} MB private")
+                .replace("{ws}", &ws.to_string())
+                .replace("{private}", &private.to_string()),
+        ),
         (tr(lang, Text::DiagErrors).to_string(), format!("{}{last}", errors.len())),
     ];
     // Masked like the export: a path in an error line never shows the user's folder.

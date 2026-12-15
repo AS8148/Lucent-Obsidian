@@ -1493,7 +1493,7 @@ mod tests {
     #[test]
     fn enter_runs_the_command_said_but_never_steals_an_app() {
         let app = |n: &str| Item::App(App { name: n.into(), target: n.into(), icon: n.into() }, None);
-        let cmds = |q: &str| super::super::answer::answers(q, false, chrono::Utc::now(), None).into_iter().map(search::Item::Answer).collect::<Vec<_>>();
+        let cmds = |q: &str| super::super::answer::answers(q, lucent_core::i18n::Lang::En, chrono::Utc::now(), None).into_iter().map(search::Item::Answer).collect::<Vec<_>>();
         let pick = |q: &str, apps: &[Item]| default_pick(q, true, &cmds(q), apps);
         // A setting or a sum beats a loose app match.
         assert_eq!(pick("theme cobalt", &[app("Themes")]), Some(0));

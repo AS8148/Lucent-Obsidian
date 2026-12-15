@@ -2,13 +2,11 @@
 //! the time in a city (« time in tokyo »), dock settings said in words (« dock size 70 », « corner radius 100 »,
 //! « make it pink », « theme cobalt ») and Windows settings pages (« display »). Pure: the search widget turns each
 //! answer into a row.
-//
-// shortcut: answer titles are French for `Lang::Fr` and English for every other language; move them to the
-// dictionaries if a translator asks.
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, Offset, Utc};
+use lucent_core::i18n::{Lang, Text, bi, tr, ui, ui_dyn};
 use lucent_core::win32::app_search::fold;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,7 +32,7 @@ pub enum Answer {
 
 pub const THEMES: [&str; 13] = ["liquid-glass", "matte-glass", "beige", "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "black", "transparent"];
 
-pub fn answers(q: &str, fr: bool, now: DateTime<Utc>, rates: Option<&HashMap<String, f64>>) -> Vec<Answer> {
+pub fn answers(q: &str, lang: Lang, now: DateTime<Utc>, rates: Option<&HashMap<String, f64>>) -> Vec<Answer> {
     let q = q.trim();
     let mut out = Vec::new();
     if q.is_empty() {
@@ -44,14 +42,14 @@ pub fn answers(q: &str, fr: bool, now: DateTime<Utc>, rates: Option<&HashMap<Str
         let s = num(v);
         out.push(Answer::Value { title: s.clone(), sub: format!("{q} ="), copy: s });
     }
-    if let Some(a) = convert(q, fr, rates) {
+    if let Some(a) = convert(q, lang, rates) {
         out.push(a);
     }
-    if let Some(a) = time_in(q, fr, now) {
+    if let Some(a) = time_in(q, lang, now) {
         out.push(a);
     }
-    out.extend(tweak(q, fr));
-    out.extend(pages(q, fr));
+    out.extend(tweak(q, lang));
+    out.extend(pages(q, lang));
     out
 }
 
@@ -267,7 +265,7 @@ fn currency(u: &str) -> Option<&'static str> {
     })
 }
 
-fn convert(q: &str, fr: bool, rates: Option<&HashMap<String, f64>>) -> Option<Answer> {
+fn convert(q: &str, lang: Lang, rates: Option<&HashMap<String, f64>>) -> Option<Answer> {
     let (n, from, to) = split_conversion(q)?;
     let value = |v: f64, unit: &str| {
         let s = num(v);
@@ -291,7 +289,7 @@ fn convert(q: &str, fr: bool, rates: Option<&HashMap<String, f64>>) -> Option<An
         let rates = rates?;
         let v = n / rates.get(a)? * rates.get(b)?;
         let s = num((v * 100.0).round() / 100.0);
-        let sub = if fr { format!("{} {a} · taux BCE du jour", num(n)) } else { format!("{} {a} · ECB daily rate", num(n)) };
+        let sub = format!("{} {a} · {}", num(n), bi(lang, "taux BCE du jour", "ECB daily rate"));
         return Some(Answer::Value { title: format!("{s} {b}"), sub, copy: s });
     }
     let ((da, fa), (db, fb)) = (unit(&from)?, unit(&to)?);
@@ -355,7 +353,7 @@ fn city_zone(city: &str) -> Option<chrono_tz::Tz> {
     })
 }
 
-fn time_in(q: &str, fr: bool, now: DateTime<Utc>) -> Option<Answer> {
+fn time_in(q: &str, lang: Lang, now: DateTime<Utc>) -> Option<Answer> {
     let f = fold(q);
     let f = f.trim();
     let city = ["quelle heure a ", "quelle heure est-il a ", "heure a ", "heure en ", "heure au ", "time in ", "what time in ", "what time is it in ", "now in "]
@@ -368,7 +366,7 @@ fn time_in(q: &str, fr: bool, now: DateTime<Utc>) -> Option<Answer> {
     let off = t.offset().fix().local_minus_utc();
     let utc = if off % 3600 == 0 { format!("UTC{:+}", off / 3600) } else { format!("UTC{:+}:{:02}", off / 3600, (off.abs() % 3600) / 60) };
     let name = tz.name().rsplit('/').next().unwrap_or("").replace('_', " ");
-    let day = if fr { t.format("%d/%m").to_string() } else { t.format("%b %d").to_string() };
+    let day = if lang == Lang::Fr { t.format("%d/%m").to_string() } else { super::format::month_day(lang, t.date_naive()) };
     let hm = t.format("%H:%M").to_string();
     Some(Answer::Value { title: hm.clone(), sub: format!("{name} · {day} · {utc}"), copy: hm })
 }
@@ -407,12 +405,13 @@ fn on_off(f: &str) -> Option<bool> {
     }
 }
 
-fn tweak(q: &str, fr: bool) -> Vec<Answer> {
+fn tweak(q: &str, lang: Lang) -> Vec<Answer> {
     let f = fold(q);
     let has = |words: &[&str]| words.iter().any(|w| f.contains(w));
     let mut out = Vec::new();
     let t = |title: String, sub: &str, tweak: Tweak| Answer::Tweak { title, sub: sub.into(), tweak };
-    let sub = if fr { "Réglage de Lucent" } else { "Lucent setting" };
+    let colon = if lang == Lang::Fr { " : " } else { ": " };
+    let sub = bi(lang, "Réglage de Lucent", "Lucent setting");
     if has(&["dock size", "taille du dock", "taille dock", "bar size", "taille de la barre", "dock height", "hauteur du dock"]) {
         let size = match number(&f) {
             Some(n) if n <= 25.0 => Some("xs"),
@@ -425,37 +424,33 @@ fn tweak(q: &str, fr: bool) -> Vec<Answer> {
             None if has(&["large", "big", "grand"]) => Some("large"),
             None => None,
         };
-        let names = |s: &str| match (s, fr) {
-            ("xs", true) => "très petite",
-            ("compact", true) => "petite",
-            ("medium", true) => "moyenne",
-            ("large", true) => "grande",
-            ("xs", false) => "extra small",
-            ("compact", false) => "small",
-            ("medium", false) => "medium",
-            _ => "large",
+        let size_key = |s: &str| match s {
+            "xs" => "size.xs",
+            "compact" => "size.compact",
+            "medium" => "size.medium",
+            _ => "size.large",
         };
         let opts: Vec<&'static str> = size.map_or_else(|| vec!["xs", "compact", "medium", "large"], |s| vec![s]);
         for s in opts {
-            out.push(t(if fr { format!("Taille du dock : {}", names(s)) } else { format!("Dock size: {}", names(s)) }, sub, Tweak::Size(s)));
+            out.push(t(format!("{}{colon}{}", bi(lang, "Taille du dock", "Dock size"), ui(lang, size_key(s))), sub, Tweak::Size(s)));
         }
     }
     if has(&["radius", "rayon", "arrondi", "coins", "corners"]) {
         // 0..100 % of the slider (8..34 px); a bigger number is pixels.
         let r = number(&f).map(|n| if n <= 100.0 { 8.0 + 26.0 * n / 100.0 } else { n }).unwrap_or(20.0).clamp(8.0, 34.0);
         let pct = ((r - 8.0) / 26.0 * 100.0).round();
-        out.push(t(if fr { format!("Rayon des coins : {pct} %") } else { format!("Corner radius: {pct}%") }, sub, Tweak::Radius(r.round())));
+        out.push(t(format!("{}{colon}{}", ui(lang, "settings.dockRadius"), super::format::percent(lang, pct)), sub, Tweak::Radius(r.round())));
     }
     if has(&["frost", "givre", "flou", "blur"]) {
         if let Some(n) = number(&f) {
             let v = (n / 100.0).clamp(0.0, 1.0);
-            out.push(t(if fr { format!("Givré : {} %", (v * 100.0).round()) } else { format!("Frost: {}%", (v * 100.0).round()) }, sub, Tweak::Frost(v)));
+            out.push(t(format!("{}{colon}{}", bi(lang, "Givré", "Frost"), super::format::percent(lang, (v * 100.0).round())), sub, Tweak::Frost(v)));
         }
     }
     if has(&["refraction", "distortion", "distorsion"]) {
         if let Some(n) = number(&f) {
             let v = (0.5 + 1.5 * n / 100.0).clamp(0.5, 2.0);
-            out.push(t(if fr { format!("Réfraction : {} %", n.clamp(0.0, 100.0).round()) } else { format!("Refraction: {}%", n.clamp(0.0, 100.0).round()) }, sub, Tweak::Refraction(v)));
+            out.push(t(format!("{}{colon}{}", ui(lang, "settings.refraction"), super::format::percent(lang, n.clamp(0.0, 100.0).round())), sub, Tweak::Refraction(v)));
         }
     }
     // « make it pink », « couleur rose », « accent green »: a colour word with an accent / make / colour word, or alone.
@@ -463,34 +458,30 @@ fn tweak(q: &str, fr: bool) -> Vec<Answer> {
     if let Some((_, hex)) = COLOURS.iter().find(|(names, _)| names.iter().any(|n| words.contains(n))) {
         let colour_word = words.iter().find(|w| COLOURS.iter().any(|(n, _)| n.contains(w))).copied().unwrap_or("");
         if words.len() <= 4 && !has(&["theme", "thème"]) {
-            let title = if fr { format!("Couleur d'accent : {colour_word}") } else { format!("Accent colour: {colour_word}") };
+            let title = format!("{}{colon}{colour_word}", ui(lang, "settings.accent"));
             out.push(t(title, sub, Tweak::Accent((*hex).into())));
         }
     }
     for id in THEMES {
         let name = id.replace('-', " ");
         if words.len() <= 3 && (f.contains(&name) || f.contains(id)) && !(id == "rose" && !has(&["theme", "thème"])) && !(id == "orange" && !has(&["theme", "thème"])) {
-            out.push(t(if fr { format!("Thème : {name}") } else { format!("Theme: {name}") }, sub, Tweak::Theme(id)));
+            let shown = ui_dyn(lang, &format!("theme.{id}.name")).unwrap_or(&name);
+            out.push(t(format!("{}{colon}{shown}", bi(lang, "Thème", "Theme")), sub, Tweak::Theme(id)));
         }
     }
-    let flags: [(&[&str], &'static str, &str, &str); 6] = [
-        (&["auto hide", "autohide", "masquer auto", "masquage auto", "cacher le dock"], "autohide", "Masquer automatiquement le dock", "Auto-hide the dock"),
-        (&["visualiseur", "visualizer", "bulle musique", "bulle qui bat", "sound wave", "onde sonore"], "wave", "Bulle qui bat avec la musique", "Bulge beats with the music"),
-        (&["paroles", "lyrics"], "lyrics", "Afficher les paroles", "Show lyrics"),
-        (&["effet de bulle", "bulge", "goutte"], "bulge", "Effet de bulle", "Glass bulge"),
-        (&["ambiance"], "ambiance", "Ambiance musique", "Music ambiance"),
-        (&["game mode", "mode jeu"], "game", "Mode jeu de Lucent", "Lucent game mode"),
+    let flags: [(&[&str], &'static str, &'static str); 6] = [
+        (&["auto hide", "autohide", "masquer auto", "masquage auto", "cacher le dock"], "autohide", "settings.autoHideDock"),
+        (&["visualiseur", "visualizer", "bulle musique", "bulle qui bat", "sound wave", "onde sonore"], "wave", "settings.soundWave"),
+        (&["paroles", "lyrics"], "lyrics", "settings.showLyrics"),
+        (&["effet de bulle", "bulge", "goutte"], "bulge", "sysmenu.bulge"),
+        (&["ambiance"], "ambiance", "sysmenu.ambiance"),
+        (&["game mode", "mode jeu"], "game", "settings.gameMode"),
     ];
-    for (keys, id, fr_name, en_name) in flags {
+    for (keys, id, label_key) in flags {
         if has(keys) {
             for on in on_off(&f).map_or(vec![true, false], |v| vec![v]) {
-                let state = match (fr, on) {
-                    (true, true) => "activé",
-                    (true, false) => "désactivé",
-                    (false, true) => "on",
-                    (false, false) => "off",
-                };
-                out.push(t(format!("{} : {state}", if fr { fr_name } else { en_name }), sub, Tweak::Flag(id, on)));
+                let state = ui(lang, if on { "sysmenu.on" } else { "sysmenu.off" });
+                out.push(t(format!("{}{colon}{state}", ui(lang, label_key)), sub, Tweak::Flag(id, on)));
             }
         }
     }
@@ -499,40 +490,59 @@ fn tweak(q: &str, fr: bool) -> Vec<Answer> {
 
 // ---- Windows settings pages ----
 
-const PAGES: &[(&[&str], &str, &str, &str)] = &[
-    (&["display", "ecran", "affichage", "resolution", "hdr"], "Écran", "Display", "ms-settings:display"),
-    (&["projecting", "projection", "projeter"], "Projection sur ce PC", "Projecting to this PC", "ms-settings:project"),
-    (&["sound", "son", "audio"], "Son", "Sound", "ms-settings:sound"),
-    (&["notification"], "Notifications", "Notifications", "ms-settings:notifications"),
-    (&["power", "alimentation", "batterie", "battery", "energie"], "Alimentation et batterie", "Power & battery", "ms-settings:powersleep"),
-    (&["storage", "stockage", "disque"], "Stockage", "Storage", "ms-settings:storagesense"),
-    (&["clipboard", "presse-papiers", "presse papiers"], "Presse-papiers", "Clipboard", "ms-settings:clipboard"),
-    (&["bluetooth", "appareils", "devices"], "Bluetooth et appareils", "Bluetooth & devices", "ms-settings:bluetooth"),
-    (&["printer", "imprimante"], "Imprimantes", "Printers & scanners", "ms-settings:printers"),
-    (&["mouse", "souris"], "Souris", "Mouse", "ms-settings:mousetouchpad"),
-    (&["wifi", "wi-fi", "reseau", "network", "internet"], "Réseau et Internet", "Network & internet", "ms-settings:network-status"),
-    (&["vpn"], "VPN", "VPN", "ms-settings:network-vpn"),
-    (&["wallpaper", "fond d'ecran", "fond ecran", "arriere-plan", "background"], "Arrière-plan", "Background", "ms-settings:personalization-background"),
-    (&["colors", "couleurs", "dark mode", "mode sombre"], "Couleurs", "Colours", "ms-settings:colors"),
-    (&["themes"], "Thèmes", "Themes", "ms-settings:themes"),
-    (&["apps", "applications", "programmes", "installed"], "Applications installées", "Installed apps", "ms-settings:appsfeatures"),
-    (&["default apps", "applications par defaut"], "Applications par défaut", "Default apps", "ms-settings:defaultapps"),
-    (&["startup", "demarrage"], "Applications au démarrage", "Startup apps", "ms-settings:startupapps"),
-    (&["accounts", "comptes", "compte"], "Comptes", "Accounts", "ms-settings:yourinfo"),
-    (&["date", "time", "heure", "fuseau"], "Date et heure", "Date & time", "ms-settings:dateandtime"),
-    (&["language", "langue", "clavier", "keyboard"], "Langue et région", "Language & region", "ms-settings:regionlanguage"),
-    (&["game mode", "mode jeu", "gaming", "jeu"], "Mode Jeu", "Game Mode", "ms-settings:gaming-gamemode"),
-    (&["privacy", "confidentialite", "location", "localisation"], "Confidentialité et sécurité", "Privacy & security", "ms-settings:privacy"),
-    (&["update", "mise a jour", "windows update"], "Windows Update", "Windows Update", "ms-settings:windowsupdate"),
-    (&["about", "a propos", "system info", "specs"], "Informations système", "About", "ms-settings:about"),
-    (&["focus", "concentration", "ne pas deranger", "do not disturb"], "Concentration", "Focus", "ms-settings:focus"),
-    (&["night light", "eclairage nocturne", "lumiere bleue"], "Éclairage nocturne", "Night light", "ms-settings:nightlight"),
-    (&["taskbar", "barre des taches"], "Barre des tâches", "Taskbar", "ms-settings:taskbar"),
-    (&["microphone", "micro"], "Microphone", "Microphone", "ms-settings:privacy-microphone"),
-    (&["camera", "webcam"], "Caméra", "Camera", "ms-settings:privacy-webcam"),
+#[derive(Clone, Copy)]
+enum PageLabel {
+    Key(&'static str),
+    Native(Text),
+    Bi(&'static str, &'static str),
+    Raw(&'static str),
+}
+
+impl PageLabel {
+    fn resolve(self, lang: Lang) -> &'static str {
+        match self {
+            PageLabel::Key(k) => ui(lang, k),
+            PageLabel::Native(t) => tr(lang, t),
+            PageLabel::Bi(fr, en) => bi(lang, fr, en),
+            PageLabel::Raw(s) => s,
+        }
+    }
+}
+
+const PAGES: &[(&[&str], PageLabel, &str)] = &[
+    (&["display", "ecran", "affichage", "resolution", "hdr"], PageLabel::Key("cap.display"), "ms-settings:display"),
+    (&["projecting", "projection", "projeter"], PageLabel::Bi("Projection sur ce PC", "Projecting to this PC"), "ms-settings:project"),
+    (&["sound", "son", "audio"], PageLabel::Bi("Son", "Sound"), "ms-settings:sound"),
+    (&["notification"], PageLabel::Key("widget.notifications.name"), "ms-settings:notifications"),
+    (&["power", "alimentation", "batterie", "battery", "energie"], PageLabel::Bi("Alimentation et batterie", "Power & battery"), "ms-settings:powersleep"),
+    (&["storage", "stockage", "disque"], PageLabel::Bi("Stockage", "Storage"), "ms-settings:storagesense"),
+    (&["clipboard", "presse-papiers", "presse papiers"], PageLabel::Key("widget.clipboard.name"), "ms-settings:clipboard"),
+    (&["bluetooth", "appareils", "devices"], PageLabel::Bi("Bluetooth et appareils", "Bluetooth & devices"), "ms-settings:bluetooth"),
+    (&["printer", "imprimante"], PageLabel::Bi("Imprimantes", "Printers & scanners"), "ms-settings:printers"),
+    (&["mouse", "souris"], PageLabel::Bi("Souris", "Mouse"), "ms-settings:mousetouchpad"),
+    (&["wifi", "wi-fi", "reseau", "network", "internet"], PageLabel::Bi("Réseau et Internet", "Network & internet"), "ms-settings:network-status"),
+    (&["vpn"], PageLabel::Raw("VPN"), "ms-settings:network-vpn"),
+    (&["wallpaper", "fond d'ecran", "fond ecran", "arriere-plan", "background"], PageLabel::Bi("Arrière-plan", "Background"), "ms-settings:personalization-background"),
+    (&["colors", "couleurs", "dark mode", "mode sombre"], PageLabel::Bi("Couleurs", "Colours"), "ms-settings:colors"),
+    (&["themes"], PageLabel::Bi("Thèmes", "Themes"), "ms-settings:themes"),
+    (&["apps", "applications", "programmes", "installed"], PageLabel::Key("winx.apps"), "ms-settings:appsfeatures"),
+    (&["default apps", "applications par defaut"], PageLabel::Bi("Applications par défaut", "Default apps"), "ms-settings:defaultapps"),
+    (&["startup", "demarrage"], PageLabel::Bi("Applications au démarrage", "Startup apps"), "ms-settings:startupapps"),
+    (&["accounts", "comptes", "compte"], PageLabel::Bi("Comptes", "Accounts"), "ms-settings:yourinfo"),
+    (&["date", "time", "heure", "fuseau"], PageLabel::Bi("Date et heure", "Date & time"), "ms-settings:dateandtime"),
+    (&["language", "langue", "clavier", "keyboard"], PageLabel::Bi("Langue et région", "Language & region"), "ms-settings:regionlanguage"),
+    (&["game mode", "mode jeu", "gaming", "jeu"], PageLabel::Key("settings.gameMode"), "ms-settings:gaming-gamemode"),
+    (&["privacy", "confidentialite", "location", "localisation"], PageLabel::Bi("Confidentialité et sécurité", "Privacy & security"), "ms-settings:privacy"),
+    (&["update", "mise a jour", "windows update"], PageLabel::Raw("Windows Update"), "ms-settings:windowsupdate"),
+    (&["about", "a propos", "system info", "specs"], PageLabel::Native(Text::About), "ms-settings:about"),
+    (&["focus", "concentration", "ne pas deranger", "do not disturb"], PageLabel::Bi("Concentration", "Focus"), "ms-settings:focus"),
+    (&["night light", "eclairage nocturne", "lumiere bleue"], PageLabel::Bi("Éclairage nocturne", "Night light"), "ms-settings:nightlight"),
+    (&["taskbar", "barre des taches"], PageLabel::Bi("Barre des tâches", "Taskbar"), "ms-settings:taskbar"),
+    (&["microphone", "micro"], PageLabel::Key("widget.mic.name"), "ms-settings:privacy-microphone"),
+    (&["camera", "webcam"], PageLabel::Bi("Caméra", "Camera"), "ms-settings:privacy-webcam"),
 ];
 
-fn pages(q: &str, fr: bool) -> Vec<Answer> {
+fn pages(q: &str, lang: Lang) -> Vec<Answer> {
     let f = fold(q);
     let f = f.trim();
     if f.chars().count() < 3 {
@@ -542,7 +552,7 @@ fn pages(q: &str, fr: bool) -> Vec<Answer> {
         .iter()
         .filter(|(keys, ..)| keys.iter().any(|k| k.starts_with(f) || f.starts_with(k) || (f.len() >= 4 && k.contains(f)) || (!f.contains(' ') && lucent_core::win32::app_search::near(f, k).is_some())))
         .take(3)
-        .map(|(_, fr_name, en_name, uri)| Answer::Page { title: if fr { (*fr_name).into() } else { (*en_name).into() }, uri })
+        .map(|(_, label, uri)| Answer::Page { title: label.resolve(lang).into(), uri })
         .collect()
 }
 
@@ -552,7 +562,7 @@ mod tests {
 
     fn first_value(q: &str) -> Option<String> {
         let rates: HashMap<String, f64> = [("EUR".to_string(), 1.0), ("USD".to_string(), 1.25)].into_iter().collect();
-        answers(q, true, Utc::now(), Some(&rates)).into_iter().find_map(|a| match a {
+        answers(q, Lang::Fr, Utc::now(), Some(&rates)).into_iter().find_map(|a| match a {
             Answer::Value { copy, .. } => Some(copy),
             _ => None,
         })
@@ -579,16 +589,16 @@ mod tests {
     #[test]
     fn time_in_a_city() {
         let now: DateTime<Utc> = "2026-01-15T12:00:00Z".parse().unwrap();
-        let a = answers("time in tokyo", false, now, None);
+        let a = answers("time in tokyo", Lang::En, now, None);
         assert!(matches!(&a[0], Answer::Value { title, sub, .. } if title == "21:00" && sub.contains("UTC+9")), "{a:?}");
-        let a = answers("heure à new york", true, now, None);
+        let a = answers("heure à new york", Lang::Fr, now, None);
         assert!(matches!(&a[0], Answer::Value { title, .. } if title == "07:00"), "{a:?}");
-        assert!(answers("time in nowhereville", false, now, None).iter().all(|a| !matches!(a, Answer::Value { .. })));
+        assert!(answers("time in nowhereville", Lang::En, now, None).iter().all(|a| !matches!(a, Answer::Value { .. })));
     }
 
     #[test]
     fn settings_said_in_words() {
-        let tw = |q: &str| tweak(q, false).into_iter().filter_map(|a| if let Answer::Tweak { tweak, .. } = a { Some(tweak) } else { None }).collect::<Vec<_>>();
+        let tw = |q: &str| tweak(q, Lang::En).into_iter().filter_map(|a| if let Answer::Tweak { tweak, .. } = a { Some(tweak) } else { None }).collect::<Vec<_>>();
         assert_eq!(tw("dock size 70"), vec![Tweak::Size("medium")]);
         assert_eq!(tw("dock size 100"), vec![Tweak::Size("large")]);
         assert_eq!(tw("corner radius 100"), vec![Tweak::Radius(34.0)]);
@@ -596,6 +606,7 @@ mod tests {
         assert_eq!(tw("theme cobalt"), vec![Tweak::Theme("cobalt")]);
         assert_eq!(tw("lyrics off"), vec![Tweak::Flag("lyrics", false)]);
         assert!(tw("chrome").is_empty());
-        assert!(matches!(pages("display", true).first(), Some(Answer::Page { uri: "ms-settings:display", .. })));
+        assert!(matches!(pages("display", Lang::Fr).first(), Some(Answer::Page { uri: "ms-settings:display", .. })));
+        assert!(matches!(pages("sound", Lang::Ru).first(), Some(Answer::Page { title, .. }) if title == "Звук"));
     }
 }

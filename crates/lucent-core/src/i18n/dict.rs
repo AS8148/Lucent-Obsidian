@@ -215,6 +215,10 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("settings.dimMinimized", "Dim minimized apps", "Atténuer les applications réduites"),
     ("settings.dimMinimizedHint", "An app whose windows are all minimized shows a fainter icon.", "Une application dont toutes les fenêtres sont réduites affiche une icône plus pâle."),
     ("settings.minimizedOpacity", "Visibility of minimized apps", "Visibilité des applications réduites"),
+    ("widget.folder.name", "App Folder", "Dossier d'applications"),
+    ("widget.folder.desc", "Group apps in one tile, with your own picture or GIF", "Regroupe des apps dans une tuile, avec votre image ou GIF"),
+    ("settings.launcher", "Launcher", "Lanceur"),
+    ("settings.keywordsPlaceholder", "renewal, subscription", "renouvellement, abonnement"),
 ];
 
 /// Values are leaked: a dictionary lives for the whole process (one per language used, about 100 KB).

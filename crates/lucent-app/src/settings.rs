@@ -344,12 +344,12 @@ struct Table {
 }
 
 /// The Gaming page's first sub-tab: games and apps to start. Its other sections make the second one.
-const LAUNCHER: &str = "Launcher";
+const LAUNCHER_KEY: &str = "settings.launcher";
 const GAME_COLS: usize = 6;
 const GAME_H: f32 = 98.0;
 
 fn is_launcher(sec: &Sec) -> bool {
-    matches!(sec.title, Label::Raw(LAUNCHER))
+    matches!(sec.title, Label::Key(LAUNCHER_KEY))
 }
 
 fn table() -> &'static Table {
@@ -1114,7 +1114,7 @@ fn build() -> Table {
 
     // ------------------------------------------------ Gaming
     b.tab = Tab::Gaming;
-    b.sec(Raw(LAUNCHER), None);
+    b.sec(K(LAUNCHER_KEY), None);
     b.row(Label::None, None, Ctl::Custom(Custom::Launcher));
     b.sec(K("settings.gamePerformance"), None);
     b.row(K("settings.gameMode"), None, toggle!(game_mode));
@@ -1306,7 +1306,7 @@ fn build() -> Table {
         Ctl::Text(Field {
             get: |s| s.automations.renewal_reminder.keywords.join(", "),
             set: |s, v| s.automations.renewal_reminder.keywords = v.split(',').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect(),
-            placeholder: "renewal, subscription",
+            placeholder: "settings.keywordsPlaceholder",
         }),
     );
     b.sec(K("settings.testing"), None);
@@ -2188,7 +2188,7 @@ impl State {
         ui.quad(Quad::new(ui.at(r, SIDE, r[2] - SIDE), r[1] + 60.0, r[2] - SIDE, 1.0, t.track));
         let mut area = [pane[0], r[1] + 72.0, pw, r[3] - 72.0 - 8.0];
         if self.tab == Tab::Gaming {
-            let tabs = [(LAUNCHER.to_string(), None, self.launcher), (lucent_core::i18n::bi(lang, "Performances", "Performance").to_string(), None, !self.launcher)];
+            let tabs = [(tr(lang, LAUNCHER_KEY).to_string(), None, self.launcher), (lucent_core::i18n::bi(lang, "Performances", "Performance").to_string(), None, !self.launcher)];
             let bar = [area[0], area[1], pw, PILL_H];
             self.hot.push(bar);
             if let Some(k) = pills(ui, bar, &tabs, false) {
@@ -2467,7 +2467,8 @@ impl State {
         let focused = self.focus == Some(Focus::Field(i, sub));
         // While typing, the field scrolls to keep the caret in view.
         let shown = if focused { self.edit.clone() } else { (f.get)(s) };
-        ui.text_field(r, &shown, f.placeholder, focused.then_some(&mut self.caret), 12.5);
+        let placeholder = ui_dyn(ui.cx.lang, f.placeholder).unwrap_or(f.placeholder);
+        ui.text_field(r, &shown, placeholder, focused.then_some(&mut self.caret), 12.5);
         if focused {
             self.zone = Some(r);
         }
@@ -2897,7 +2898,7 @@ mod tests {
             }
         }
         // Raw text is the same in every language: names only (French settings showed up in all of them).
-        let names: Vec<&str> = AI_ACCOUNTS.iter().map(|a| a.0).chain(OTHER_ACCOUNTS.iter().map(|a| a.0)).chain([LAUNCHER, "Lucent Obsidian", "Wi-Fi", "Bluetooth"]).collect();
+        let names: Vec<&str> = AI_ACCOUNTS.iter().map(|a| a.0).chain(OTHER_ACCOUNTS.iter().map(|a| a.0)).chain(["Lucent Obsidian", "Wi-Fi", "Bluetooth"]).collect();
         for l in tb.secs.iter().map(|s| s.title).chain(tb.rows.iter().map(|r| r.label)) {
             if let Label::Raw(text) = l {
                 assert!(names.contains(&text), "« {text} » is not translated");
