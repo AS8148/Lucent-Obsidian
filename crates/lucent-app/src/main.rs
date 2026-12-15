@@ -2039,6 +2039,9 @@ impl App {
                 bar.redraw();
             }
             watch::Event::Monitors(screens) => {
+                if let Some(t) = &mut self.taskbar {
+                    t.screens_changed(screens);
+                }
                 if let Err(e) = self.sync_bars(event_loop) {
                     self.error = Some(e);
                     return self.quit(event_loop, concat!("main.rs:", line!()));
@@ -2086,7 +2089,7 @@ impl App {
                     }
                     bar.force();
                 }
-                if let Some(t) = &self.taskbar {
+                if let Some(t) = &mut self.taskbar {
                     t.enforce();
                 }
                 // A resolution change (a 4:3 game and back) lets Windows move the dock windows by itself, after Lucent
@@ -3450,6 +3453,9 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Shell(shell::Event::Quit) => self.quit(event_loop, concat!("main.rs:", line!())),
             UserEvent::Shell(shell::Event::Resumed) => {
                 self.rebuild_at = Some(Instant::now() + Duration::from_secs(2));
+                if let Some(t) = &mut self.taskbar {
+                    t.screens_changed(true);
+                }
             }
             UserEvent::Shell(shell::Event::TaskbarRecreated) => {
                 if let Some(t) = &self.taskbar {
