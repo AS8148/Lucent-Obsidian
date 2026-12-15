@@ -82,12 +82,10 @@ fn kept<'a>(cx: &Cx<'a>) -> Vec<&'a Value> {
 /// What the app shows now, else the picture of the last listing.
 fn draw_icon(ui: &mut Ui, icon: &Value, r: [f32; 4]) {
     let live = ui.cx.data.get(&format!("tray:icon:{}", text(icon, "exe").to_lowercase()));
-    match live.as_str().or_else(|| icon.get("iconPng").and_then(Value::as_str)) {
-        Some(png) => ui.app_icon(png, r),
-        None => {
-            let muted = ui.t().muted;
-            ui.glyph(glyph::LAYERS, r[2] * 0.68, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, muted)
-        }
+    let png = live.as_str().or_else(|| icon.get("iconPng").and_then(Value::as_str));
+    if !png.is_some_and(|png| ui.native_png_icon(png, r)) {
+        let muted = ui.t().muted;
+        ui.glyph(glyph::LAYERS, r[2] * 0.68, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, muted);
     }
 }
 

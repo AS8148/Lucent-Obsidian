@@ -100,6 +100,29 @@ pub fn icon_mips(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(mips)
 }
 
+/// Read a tray PNG's longest edge from its IHDR without decoding the image on the UI thread.
+pub fn png_max_edge(key: &str) -> Option<u32> {
+    use base64::Engine;
+    let prefix = key.strip_prefix("data:image/png;base64,")?.get(..32)?;
+    let mut header = [0; 24];
+    base64::engine::general_purpose::STANDARD.decode_slice(prefix, &mut header).ok()?;
+    if header[..16] != *b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+    (width > 0 && height > 0).then_some(width.max(height))
+}
+
+/// Center the square icon layer within its slot using physical pixels. The layer already
+/// contains any padding needed to preserve the bitmap's aspect ratio.
+pub fn native_icon_rect(r: [f32; 4], native_edge: u32, scale: f32) -> [f32; 4] {
+    let side = (r[2].min(r[3]) * scale).floor().min(native_edge.min(ICON_SIZE) as f32);
+    let x = ((r[0] + r[2] / 2.0) * scale - side / 2.0).round();
+    let y = ((r[1] + r[3] / 2.0) * scale - side / 2.0).round();
+    [x / scale, y / scale, side / scale, side / scale]
+}
+
 /// Which icon key sits in which layer of the renderer's icon array.
 pub struct Layers {
     slots: HashMap<String, (u32, u64)>,
@@ -323,6 +346,20 @@ pub fn cover_palette(image: &image::DynamicImage) -> Option<[[f32; 3]; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_icon_cap_uses_the_source_bitmap_at_the_monitors_dpi() {
+        use base64::Engine;
+        let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png(16, 12, [12, 34, 56, 255])));
+        let native = png_max_edge(&url).unwrap();
+        assert_eq!(native, 16);
+        assert_eq!(png_max_edge("data:image/png;base64,a"), None);
+        assert_eq!(native_icon_rect([0.0, 0.0, 22.0, 22.0], native, 1.0), [3.0, 3.0, 16.0, 16.0]);
+        let hi_dpi = native_icon_rect([0.0, 0.0, 22.0, 22.0], native, 1.5);
+        assert_eq!(hi_dpi.map(|v| v * 1.5), [9.0, 9.0, 16.0, 16.0]);
+        assert_eq!(native_icon_rect([0.0, 0.0, 22.0, 22.0], 32, 1.0), [0.0, 0.0, 22.0, 22.0]);
+        assert_eq!(native_icon_rect([0.0, 0.0, 40.0, 40.0], 256, 2.0), [4.0, 4.0, 32.0, 32.0]);
+    }
 
     #[test]
     fn a_cover_palette_puts_its_vivid_colour_first() {

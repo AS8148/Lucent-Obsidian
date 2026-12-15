@@ -132,7 +132,7 @@ fn record(n: &Notify) {
     let png = n
         .icon
         .filter(|h| *h != 0)
-        .and_then(|h| apps_enum::hicon_to_png(HICON(h as usize as *mut c_void)))
+        .and_then(|h| apps_enum::native_icon_png(HICON(h as usize as *mut c_void)))
         .map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
     let known = LIVE.lock().iter().any(|l| l.is(n));
     // Looked up outside the lock: a new icon only.
