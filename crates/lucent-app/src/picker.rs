@@ -469,7 +469,8 @@ impl Picker {
                         let room = dw - 2.0 * dsize.padding - 12.0;
                         let span = preview_span(d, chosen, room, dsize);
                         let cx = ui.cx;
-                        let tw = widget.width(cx, &mut *ui.m, span, dsize).clamp(1.0, room);
+                        // A picker narrower than its padding leaves no room, and a clamp with its bounds the wrong way round panics.
+                        let tw = widget.width(cx, &mut *ui.m, span, dsize).clamp(1.0, room.max(1.0));
                         let th = tile_height(dsize);
                         let tile = [band[0] + (dw - tw) / 2.0, band[1] + (band[3] - th) / 2.0, tw, th];
                         let (enabled, moving, id_base, wake_before) = (ui.enabled, ui.moving, ui.id_base, ui.wake.take());

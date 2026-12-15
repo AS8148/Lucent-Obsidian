@@ -35,7 +35,8 @@ fn clamp_premultiplied(img: &mut RgbaImage) {
 fn fit(img: &RgbaImage, w: u32, h: u32, filter: FilterType) -> RgbaImage {
     let (iw, ih) = img.dimensions();
     let k = (w as f32 / iw as f32).min(h as f32 / ih as f32);
-    let (fw, fh) = (((iw as f32 * k).round() as u32).clamp(1, w), ((ih as f32 * k).round() as u32).clamp(1, h));
+    // A box of 0 px would give `clamp` its bounds the wrong way round, and that panics.
+    let (fw, fh) = (((iw as f32 * k).round() as u32).clamp(1, w.max(1)), ((ih as f32 * k).round() as u32).clamp(1, h.max(1)));
     let mut out = if (fw, fh) == (iw, ih) { img.clone() } else { image::imageops::resize(img, fw, fh, filter) };
     clamp_premultiplied(&mut out);
     out
