@@ -64,8 +64,11 @@ pub struct Dock {
     pub hwnd: isize,
     /// Its own edge when it differs per screen; `None` = the shared one.
     pub edge: Option<DockEdge>,
-    /// Hidden behind a fullscreen app right now: the watcher starts from it (a dock rebuilt mid-game stays hidden).
+    /// How the event loop shows it right now (hidden over a fullscreen app / slid away by auto-hide): the watcher
+    /// starts again from there after `set_docks`, not from « shown ». Starting from « shown » left a hidden dock
+    /// hidden for good (no Reveal is sent for a dock the watcher believes visible), e.g. after a resolution change.
     pub full: bool,
+    pub auto_hidden: bool,
 }
 
 impl Dock {
@@ -178,7 +181,7 @@ fn reconcile_docks(per: &mut Vec<PerDock>, docks: &[Dock]) {
     let mut previous = std::mem::take(per);
     *per = docks.iter().map(|dock| {
         let old = previous.iter().position(|p| p.hwnd == dock.hwnd);
-        old.map_or_else(|| PerDock { hwnd: dock.hwnd, hold: FullscreenHold::new(dock.full), ..PerDock::default() }, |i| previous.swap_remove(i))
+        old.map_or_else(|| PerDock { hwnd: dock.hwnd, hold: FullscreenHold::new(dock.full), auto: if dock.auto_hidden { AutoHide::hidden() } else { AutoHide::default() }, ..PerDock::default() }, |i| previous.swap_remove(i))
     }).collect();
 }
 

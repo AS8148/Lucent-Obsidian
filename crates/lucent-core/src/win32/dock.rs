@@ -350,6 +350,11 @@ pub struct AutoHide {
 }
 
 impl AutoHide {
+    /// Already slid away (the watcher starting again while the dock is hidden).
+    pub fn hidden() -> AutoHide {
+        AutoHide { phase: AutoHidePhase::Hidden, away_since: None }
+    }
+
     pub fn is_hidden(&self) -> bool {
         self.phase != AutoHidePhase::Shown
     }
