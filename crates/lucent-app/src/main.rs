@@ -3554,8 +3554,8 @@ impl ApplicationHandler<UserEvent> for App {
                 } else {
                     let Some((work, _)) = self.bars.first().and_then(|b| overlay::areas(hmonitor(&b.monitor))) else { return };
                     let s = self.bars.first().map_or(1.0, |b| b.scale);
-                    let n = self.pinned.iter().filter(|p| p.desk).count() as f64;
-                    let pos = (work.right - (380.0 * s) as i32, work.top + ((40.0 + 48.0 * n) * s) as i32);
+                    // Start on this monitor. The settled layout uses the measured card size.
+                    let pos = ((work.right - (380.0 * s) as i32).max(work.left), work.top + (40.0 * s) as i32);
                     let item = widgets::Item { instance: format!("desk-{id}"), widget: id.into(), span: widgets::Span::Two };
                     self.open_pinned(event_loop, &pinned::Saved { item, pos, notch: false, desk: true });
                 }
@@ -3914,6 +3914,7 @@ impl ApplicationHandler<UserEvent> for App {
                 p.save_at = Some(now + Duration::from_millis(40));
             }
         } else if self.pinned.iter().any(|p| p.save_at.is_some_and(|t| now >= t)) {
+            pinned::settle_desktop(&mut self.pinned);
             for p in &mut self.pinned {
                 p.save_at = None;
             }

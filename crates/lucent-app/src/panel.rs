@@ -181,7 +181,7 @@ impl Panel {
     }
 
     /// The card on screen, physical px.
-    fn card_screen(&self) -> RECT {
+    pub(crate) fn card_screen(&self) -> RECT {
         let s = self.scale;
         let (w, h) = ((self.card.0 as f64 * s).round() as i32, (self.card.1 as f64 * s).round() as i32);
         RECT { left: self.pos.0, top: self.pos.1, right: self.pos.0 + w, bottom: self.pos.1 + h }
