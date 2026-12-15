@@ -285,6 +285,19 @@ impl Shared {
     }
 }
 
+fn dock_client_rect(placed: RECT, size: PhysicalSize<u32>) -> RECT {
+    if size.width == 0 || size.height == 0 {
+        return placed;
+    }
+    RECT { right: placed.left + size.width as i32, bottom: placed.top + size.height as i32, ..placed }
+}
+
+fn pill_on_monitor([x, y, w, h]: [f32; 4], monitor: RECT) -> bool {
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    w > 0.0 && h > 0.0 && (monitor.left as f32..monitor.right as f32).contains(&cx)
+        && (monitor.top as f32..monitor.bottom as f32).contains(&cy)
+}
+
 fn key_down(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
 }
@@ -557,7 +570,7 @@ struct Bar {
     body: Body,
     test_pill: bool,
     /// Screen position of the last uploaded frame's top-left pixel (live capture).
-    origin: [i32; 2],
+    origin: Option<[i32; 2]>,
     frame_size: (u32, u32),
     capture_rect: Option<RECT>,
     lum: f32,
@@ -574,7 +587,6 @@ struct Bar {
     thumbs: Vec<(i64, [f32; 4])>,
     /// A hover delay ends then: draw again.
     wake_at: Option<Instant>,
-    /// When the bar was made: live glass that has no picture soon after falls back to the theme surface.
     made: Instant,
     /// Current blend of the cover art and when its drifting band was last uploaded.
     cover: Option<Arc<image::RgbaImage>>,
@@ -592,9 +604,6 @@ struct Bar {
     /// Theme whose stone is in the Start picture's texture (None: the user's picture, or none).
     stone: Option<String>,
 }
-
-/// How long a live-glass bar waits for its first picture of the desktop.
-const FIRST_PICTURE_WAIT: Duration = Duration::from_millis(1500);
 
 impl Drop for Bar {
     fn drop(&mut self) {
@@ -638,14 +647,24 @@ impl Bar {
         let r = overlay::bar_rect(base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
         self.dock.placed = self.dock.settings.edge_offset() as f32;
         self.window_rect = r;
-        self.shared.set_window(r);
         overlay::place(self.hwnd, r);
-        let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
-        self.renderer.resize(w, h);
-        self.dock.set_window(w as f32 / self.scale as f32, h as f32 / self.scale as f32);
+        self.sync_client_size();
         self.capture_rect = None;
         self.sync_capture();
         self.force();
+    }
+
+    /// During fullscreen startup Windows may queue a temporary size before the
+    /// final placement. Use the current client area for layout, input and rendering
+    /// together, even when it has returned to the planned size.
+    fn sync_client_size(&mut self) {
+        let size = self.window.inner_size();
+        let r = self.window_rect;
+        let client = dock_client_rect(r, size);
+        self.shared.set_window(client);
+        let (w, h) = ((client.right - r.left) as u32, (client.bottom - r.top) as u32);
+        self.renderer.resize(w, h);
+        self.dock.set_window(w as f32 / self.scale as f32, h as f32 / self.scale as f32);
     }
 
     /// CSS px in the window -> screen physical px.
@@ -681,8 +700,16 @@ impl Bar {
 
     fn show(&mut self) {
         if !self.shown {
-            self.shown = true;
+            // A fullscreen game can deny desktop duplication on another output, too.
+            // Draw the theme immediately. Replace it in place once capture succeeds.
+            if self.frame_size == (0, 0) {
+                self.upload_flat();
+            }
             overlay::show_no_activate(self.hwnd);
+            self.sync_client_size();
+            self.sync_capture();
+            self.shown = true;
+            self.dirty = true;
         }
         if self.main() && self.live() {
             graphics::set_paused(false);
@@ -701,6 +728,7 @@ impl Bar {
 
     /// Solid / pure themes and the frosted fallback: the glass refracts a flat frame of the surface colour.
     fn upload_flat(&mut self) {
+        self.origin = None;
         // Under the cover backdrop the frame is the cover itself, stretched over the capsule: the glass blurs and refracts
         // it, and the bulge past the capsule shows the cover's own edges.
         if self.dock.has_music_backdrop() && !self.test_pill {
@@ -722,7 +750,7 @@ impl Bar {
 
     fn on_frame(&mut self) {
         // Hidden behind a fullscreen app: nothing draws, so nothing is uploaded either (the last picture stays).
-        if self.full && self.frame_size != (0, 0) {
+        if !self.shown || !self.live() {
             return;
         }
         let pill = Self::rect_of(self.to_screen(self.dock.screen_pill()));
@@ -737,14 +765,10 @@ impl Bar {
         let got = if self.label == MAIN { dxgi_capture::with_latest(read) } else { dxgi_capture::with_extra(&self.label, read) };
         if let Some((origin, size, lum)) = got {
             // Live glass is excluded from screenshots: this line is the proof a dock gets its capture.
-            if cfg!(debug_assertions) && self.frame_size == (0, 0) {
+            if cfg!(debug_assertions) && self.origin.is_none() {
                 eprintln!("lucent-obsidian: {} first frame {}x{}", self.label, size.0, size.1);
             }
-            (self.origin, self.frame_size, self.lum_target) = (origin, size, lum);
-            // Shown (still empty, fully transparent) before the first draw.
-            if self.visible() {
-                self.show();
-            }
+            (self.origin, self.frame_size, self.lum_target) = (Some(origin), size, lum);
             self.force();
         }
     }
@@ -849,8 +873,8 @@ impl Bar {
         }
         let pill = frame.pill;
         let screen = self.to_screen(pill);
-        let inner = if self.live() {
-            [screen[0] - self.origin[0] as f32, screen[1] - self.origin[1] as f32, screen[2], screen[3]]
+        let inner = if let Some(origin) = self.origin {
+            [screen[0] - origin[0] as f32, screen[1] - origin[1] as f32, screen[2], screen[3]]
         } else {
             [0.0, 0.0, self.frame_size.0 as f32, self.frame_size.1 as f32]
         };
@@ -875,8 +899,12 @@ impl Bar {
             self.last_scene = scene;
             self.window.pre_present_notify();
             let started = Instant::now();
-            if !self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) && cfg!(debug_assertions) {
-                eprintln!("lucent-obsidian: {} frame not presented", self.label);
+            // The scene cache is valid only after the swapchain accepts the frame.
+            if !self.renderer.render(&glass, &frame.quads, &frame.texts, frame.over) {
+                self.dirty = true;
+                if cfg!(debug_assertions) {
+                    eprintln!("lucent-obsidian: {} frame not presented", self.label);
+                }
             }
             // LUCENT_PERF=1: a dock frame that took long enough to compete with a genie on the same device.
             let took = started.elapsed().as_secs_f32() * 1e3;
@@ -920,13 +948,14 @@ impl Bar {
             let next = self.cover_at + COVER_STEP;
             self.wake_at = Some(self.wake_at.map_or(next, |w| w.min(next)));
         }
-        if changed && genie {
-            // The frame is due but a genie holds the device: present it once the animation is over.
+        if changed && (genie || self.dirty) {
+            // A busy device or an occluded swapchain can reject the only startup
+            // frame. Retry even when no animation or new capture is pending.
             self.dirty = true;
             let retry = now + Duration::from_millis(120);
             self.wake_at = Some(self.wake_at.map_or(retry, |w| w.min(retry)));
         }
-        if moving && !genie {
+        if moving && !genie && !self.dirty {
             self.redraw();
         } else {
             // Settled: the next animation starts with a fresh dt instead of the idle gap.
@@ -1553,7 +1582,7 @@ impl App {
             interactive: false,
             body,
             test_pill: self.options.test_pill,
-            origin: [0; 2],
+            origin: None,
             frame_size: (0, 0),
             capture_rect: None,
             lum: -1.0,
@@ -1591,13 +1620,8 @@ impl App {
         }
         start_cursor_thread(index, self.proxy.clone(), bar.shared.clone());
         bar.layout(base);
-        if !bar.live() {
-            bar.upload_flat();
-            bar.show();
-        } else if index > 0 {
-            // An extra dock's capture runs only while its window is visible: shown now, empty until the first frame.
-            bar.show();
-        }
+        // Keep every new window hidden until the watcher checks its own monitor.
+        // This also avoids a topmost flash on a game running on a secondary display.
         Ok(bar)
     }
 
@@ -1639,6 +1663,8 @@ impl App {
                 }
             }
             self.sync_watch();
+            // No desktop capture until the watcher allows the first show.
+            graphics::set_paused(true);
             set_overlays_hidden(false);
         }
         self.sync_bands();
@@ -2009,8 +2035,8 @@ impl App {
 
     fn on_watch(&mut self, event: watch::Event, event_loop: &ActiveEventLoop) {
         match event {
-            watch::Event::Fullscreen(i, full) => {
-                let Some(bar) = self.bars.get_mut(i) else { return };
+            watch::Event::Fullscreen(i, hwnd, full) => {
+                let Some(bar) = self.bars.get_mut(i).filter(|b| b.hwnd.0 as isize == hwnd) else { return };
                 bar.full = full;
                 if full {
                     bar.dock.dismiss();
@@ -2092,16 +2118,6 @@ impl App {
                     }
                     self.seed_bars(data);
                 }
-                // The screen cannot be captured (rotated, another GPU, refused by the driver): a dock that waited for its
-                // first picture never came up, and the taskbar stayed. A picture that comes later takes over (`on_frame`).
-                for bar in self.bars.iter_mut().filter(|b| b.frame_size == (0, 0) && b.made.elapsed() > FIRST_PICTURE_WAIT) {
-                    lucent_core::win32::exit_log(&format!("lucent-obsidian: {} shown without live glass ({})", bar.label, graphics::status()));
-                    bar.upload_flat();
-                    if bar.visible() {
-                        bar.show();
-                    }
-                    bar.force();
-                }
                 if let Some(t) = &self.taskbar {
                     t.enforce();
                 }
@@ -2110,7 +2126,14 @@ impl App {
                 let mut moved = false;
                 for i in 0..self.bars.len() {
                     let planned = self.bars[i].window_rect;
-                    let off = overlay::actual_rect(self.bars[i].hwnd).is_some_and(|r| (r.left, r.top) != (planned.left, planned.top));
+                    let bar = &mut self.bars[i];
+                    let off = overlay::actual_rect(bar.hwnd).is_some_and(|r| (r.left, r.top) != (planned.left, planned.top));
+                    if !off && bar.shown && dock_client_rect(planned, bar.window.inner_size()) != bar.shared.window() {
+                        // A display mode switch can swallow the last WM_SIZE.
+                        bar.sync_client_size();
+                        bar.sync_capture();
+                        bar.force();
+                    }
                     if off {
                         if let Some((base, _)) = self.base(&self.bars[i].monitor.clone()) {
                             lucent_core::win32::exit_log(&format!("lucent-obsidian: dock {i} was moved by Windows, placed again"));
@@ -3299,10 +3322,15 @@ impl App {
         }
     }
 
-    /// The dock is on screen: now the taskbar may go (never before: a dock that never came up must not leave a PC
-    /// with neither). The docks then move down onto the space it freed.
-    fn on_first_show(&mut self, event_loop: &ActiveEventLoop) {
+    /// Any usable monitor can finish startup. Never replace Explorer on a failed
+    /// present, a hidden window, or while the bar is still outside its monitor.
+    fn on_first_show(&mut self, index: usize, event_loop: &ActiveEventLoop) {
         let Some(t) = self.taskbar.as_mut().filter(|t| !t.applied()) else { return };
+        let Some(bar) = self.bars.get(index) else { return };
+        if !bar.shown || !bar.visible() || bar.dirty
+            || !pill_on_monitor(bar.to_screen(bar.dock.screen_pill()), bar.monitor_rect) {
+            return;
+        }
         t.apply();
         if let Err(e) = self.sync_bars(event_loop) {
             self.error = Some(e);
@@ -3794,27 +3822,20 @@ impl ApplicationHandler<UserEvent> for App {
                         self.open_settings(event_loop, Some(tab));
                     }
                     self.sync_icon_rects();
-                    // The main dock is on screen (live or not): now the taskbar may go.
                     if i == 0 {
                         self.prepare_switcher(event_loop);
-                        self.on_first_show(event_loop);
                     }
                 }
+                // Ongoing media animations need never settle. A successful frame is enough.
+                self.on_first_show(i, event_loop);
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::Resized(_) => {
                 let bar = &mut self.bars[i];
                 if overlay::restore_if_minimized(bar.hwnd, bar.window_rect) {
                     return;
                 }
-                bar.renderer.resize(size.width, size.height);
-                // Windows (a DPI change, a size clamp, another program) gave the window another size than the one placed:
-                // draw for the real one. Drawing for the planned size stretched the bar into the window (squashed icons).
-                let r = bar.window_rect;
-                if size.width > 0 && size.height > 0 && (size.width as i32, size.height as i32) != (r.right - r.left, r.bottom - r.top) {
-                    // `window_rect` stays the planned one: the next placement asks for it again.
-                    bar.shared.set_window(RECT { left: r.left, top: r.top, right: r.left + size.width as i32, bottom: r.top + size.height as i32 });
-                    bar.dock.set_window(size.width as f32 / bar.scale as f32, size.height as f32 / bar.scale as f32);
-                }
+                bar.sync_client_size();
+                bar.sync_capture();
                 bar.force();
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -4508,6 +4529,28 @@ mod tests {
         assert_eq!(pill_luminance(&px, 8, [0, 0, 2, 2]), 0.0);
         // Pure blue (B first in BGRA) weighs 0.0722.
         assert!((pill_luminance(&[255, 0, 0, 255], 1, [0, 0, 1, 1]) - 0.0722).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fullscreen_startup_uses_current_client_size_after_a_temporary_resize() {
+        let placed = RECT { left: -1920, top: 820, right: 0, bottom: 1104 };
+        let left = RECT { left: -1920, top: 8, right: 0, bottom: 1088 };
+        let mut dock = Dock::new(Settings::default(), Lang::En);
+        for (size, visible) in [(PhysicalSize::new(1440, 790), false), (PhysicalSize::new(1920, 284), true), (PhysicalSize::new(0, 0), true)] {
+            let client = dock_client_rect(placed, size);
+            dock.set_window((client.right - client.left) as f32, (client.bottom - client.top) as f32);
+            let [_, y, _, h] = dock.screen_target_pill();
+            assert_eq!(pill_on_monitor([-1600.0, placed.top as f32 + y, 1280.0, h], left), visible);
+        }
+    }
+
+    #[test]
+    fn startup_accepts_the_left_monitor_but_not_a_slid_away_bar() {
+        let left = RECT { left: -1920, top: 8, right: 0, bottom: 1088 };
+        assert!(pill_on_monitor([-1600.0, 1020.0, 1280.0, 62.0], left));
+        assert!(!pill_on_monitor([-1600.0, 1086.0, 1280.0, 62.0], left));
+        assert!(!pill_on_monitor([320.0, 1020.0, 1280.0, 60.0], left));
+        assert!(!pill_on_monitor([-960.0, 1020.0, 0.0, 0.0], left));
     }
 
     #[test]
