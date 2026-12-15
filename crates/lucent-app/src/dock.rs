@@ -2201,7 +2201,6 @@ impl Dock {
             // Start edge: its trailing side follows the pointer, one tile = the square button.
             if let Some(b) = rz.bar {
                 let tiles = rz.tiles;
-                use lucent_core::storage::settings::{MAX_BAR_HEIGHT, MIN_BAR_HEIGHT};
                 let grow = if b.rim {
                     // A bottom bar's window grows upward: the same screen point sits lower in it by that much.
                     let shift = if self.top() { 0.0 } else { self.window.1 - b.win_h };
@@ -2210,17 +2209,15 @@ impl Dock {
                     // The bar stays centred, so its width grows twice the pull: the height follows in proportion.
                     b.sign * (p.0 - rz.x) * 2.0 * b.h / b.w.max(1.0)
                 };
-                let (scale, extra) = self.settings.size.split_once('/').map_or((self.settings.size.clone(), 0.0), |(a, e)| (a.to_string(), e.parse::<f32>().unwrap_or(0.0)));
+                let old_size = self.settings.size.clone();
+                let height = (b.h + grow).round() as f64;
                 // The rim only adds room (the content keeps its size); the ends scale everything.
-                let size = if b.rim {
-                    let e = (b.h + grow).clamp(0.0, lucent_core::storage::settings::MAX_BAR_EXTRA as f32).round();
-                    if e > 0.0 { format!("{scale}/{e}") } else { scale }
+                if b.rim {
+                    self.settings.set_dock_extra_height(height);
                 } else {
-                    let h = (b.h + grow).clamp(MIN_BAR_HEIGHT as f32, MAX_BAR_HEIGHT as f32).round();
-                    if extra > 0.0 { format!("{h}/{extra}") } else { format!("{h}") }
-                };
-                if size != self.settings.size {
-                    self.settings.size = size;
+                    self.settings.set_dock_content_height(height);
+                }
+                if self.settings.size != old_size {
                     self.size = theme::size(&self.settings.size);
                     self.droplet = Droplet::new(self.size.height);
                     self.settings.start_button_width = self.kept_start(tiles, b.start) as f64;

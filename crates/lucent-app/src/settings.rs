@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use lucent_core::graphics;
 use lucent_core::i18n::{Lang, Text, tr as native, ui as tr, ui_dyn, ui_fill};
 use lucent_core::providers::prayer_times;
-use lucent_core::storage::settings::{MAX_BAR_HEIGHT, MIN_BAR_HEIGHT, Settings, WorldClock};
+use lucent_core::storage::settings::{MAX_BAR_EXTRA, MAX_BAR_HEIGHT, MIN_BAR_HEIGHT, Settings, WorldClock};
 use lucent_render::{Gpu, Quad, Rgba};
 use windows::Win32::Foundation::RECT;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -938,6 +938,12 @@ fn build() -> Table {
         ),
     );
     b.row(K("settings.dockOffset"), Some("settings.dockOffsetHint"), Ctl::Slider { get: |s| s.dock_offset.min(48.0), set: |s, v| s.dock_offset = v, min: 0.0, max: 48.0, step: 1.0, fmt: px });
+    b.row(K("settings.dockHeight"), None, dock_height);
+    b.row(
+        K("settings.dockExtraHeight"),
+        None,
+        Ctl::Slider { get: Settings::dock_extra_height, set: Settings::set_dock_extra_height, min: 0.0, max: MAX_BAR_EXTRA, step: 1.0, fmt: px },
+    );
     b.row(K("settings.allMonitors"), Some("settings.allMonitorsHint"), toggle!(dock_all_monitors));
     b.row(K("settings.glassAllMonitors"), Some("settings.glassAllMonitorsHint"), toggle!(glass_all_monitors)).show = |s| s.dock_all_monitors;
     b.row(K("settings.hideFullscreen"), Some("settings.hideFullscreenHint"), toggle!(hide_on_fullscreen));
@@ -2992,6 +2998,20 @@ mod tests {
             assert_eq!(selected(&settings), preset);
             assert_eq!(settings.dock_extra_height(), 12.0);
         }
+    }
+
+    #[test]
+    fn extra_height_changes_padding_without_rescaling_icons() {
+        let row = table().rows.iter().find(|row| matches!(row.label, Label::Key("settings.dockExtraHeight"))).unwrap();
+        let Ctl::Slider { get, set, min, max, step, .. } = row.ctl else { panic!("expected padding dial") };
+        assert_eq!((min, max, step), (0.0, MAX_BAR_EXTRA, 1.0));
+        let mut s = Settings { size: "40".into(), ..Settings::default() };
+        set(&mut s, 12.0);
+        assert_eq!((s.dock_content_height(), get(&s), s.dock_height()), (40.0, 12.0, 52.0));
+        set_dock_height_from_dial(&mut s, 53.0);
+        assert_eq!((get(&s), s.dock_height()), (12.0, 65.0));
+        set(&mut s, 0.0);
+        assert_eq!((get(&s), s.dock_height()), (0.0, 53.0));
     }
 
     #[test]
