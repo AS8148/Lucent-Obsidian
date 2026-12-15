@@ -1,11 +1,11 @@
 import type { Dictionary } from "../translations";
 
 export const pl: Dictionary = {
-  "settings.aiQuotaRestored": "Przywrócono limit AI",
-  "settings.aiQuotaSound": "Dźwięk powiadomienia",
   "widget.day-timeline.name": "Oś dnia",
   "widget.day-timeline.desc": "Dzisiejsze wydarzenia na osi czasu ze znacznikiem obecnej chwili",
   "widget.mic.name": "Mikrofon",
+  "settings.aiQuotaRestored": "Przywrócono limit AI",
+  "settings.aiQuotaSound": "Dźwięk powiadomienia",
   "widget.mic.desc": "Wyciszanie, poziom na żywo i podgląd nasłuchującej aplikacji",
   "widget.top-cpu.name": "Top CPU",
   "widget.top-cpu.desc": "Aplikacje najbardziej obciążające procesor",

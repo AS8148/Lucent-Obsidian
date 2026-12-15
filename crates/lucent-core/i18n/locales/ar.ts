@@ -1,11 +1,11 @@
 import type { Dictionary } from "../translations";
 
 export const ar: Dictionary = {
-  "settings.aiQuotaRestored": "تجددت حصة الذكاء الاصطناعي",
-  "settings.aiQuotaSound": "صوت الإشعار",
   "widget.day-timeline.name": "خط اليوم",
   "widget.day-timeline.desc": "أحداث اليوم على خط واحد، مع مؤشر للوقت الحالي",
   "widget.mic.name": "الميكروفون",
+  "settings.aiQuotaRestored": "تجددت حصة الذكاء الاصطناعي",
+  "settings.aiQuotaSound": "صوت الإشعار",
   "widget.mic.desc": "كتم الصوت، المستوى المباشر، والتطبيق الذي يستمع",
   "widget.top-cpu.name": "الأعلى استخدامًا للمعالج",
   "widget.top-cpu.desc": "التطبيقات الأكثر استخدامًا للمعالج الآن",

@@ -81,6 +81,8 @@ pub enum Act {
     MicMute(bool),
     /// Refetch one provider now.
     Refresh(String),
+    /// Open an AI provider's official CLI sign-in and watch for its credentials (`accounts::start_login`).
+    SignIn(&'static str),
     ClearRam,
     Power(PowerAction),
     /// Windows' battery saver on / off.
@@ -192,6 +194,8 @@ pub enum Act {
     FloatPick(isize, String),
     /// Float a copy of this `widget_media` file (an Image widget's), answered as `float:add`.
     FloatCopy(String),
+    /// The desktop widgets menu: show or remove this widget's desktop card (answered as `desk:toggle`).
+    DeskWidget(String),
     /// Image files dropped on the dock (outside the shelf): each one floats.
     FloatFiles(Vec<String>),
     /// Refetch every configured provider (accounts, places or handles changed).
@@ -591,6 +595,7 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
         },
         Act::ClipPaste(id) => report("paste", clipboard::paste(id).map(drop)),
         Act::ClipPin(id, p) => emit("clipboard:changed", value(&clipboard::set_pinned(id, p))),
+        Act::DeskWidget(id) => emit("desk:toggle", Value::String(id)),
         Act::ClipDelete(id) => emit("clipboard:changed", value(&clipboard::delete(id))),
         Act::ClipClear => emit("clipboard:changed", value(&clipboard::clear())),
         Act::Lyrics(artist, title, album, dur_ms, source) => {
@@ -741,6 +746,10 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
         Act::OpenLiner => slow("liner", || report("liner", lucent_core::win32::liner::focus_or_launch().map(drop))),
         Act::Poke(n) => poller.now(n),
         Act::Refresh(id) => refresh(host, rt, &id),
+        Act::SignIn(id) => match lucent_core::providers::accounts::start_login(host, id) {
+            Ok(watch) => drop(rt.spawn(watch)),
+            Err(e) => report("sign in", Err(e)),
+        },
         // Slow or blocking: shell, devices, radios, the whole process list.
         Act::Radio(kind, on) => slow("radio", move || report("radio", telemetry::set_radio(kind, on))),
         Act::Hotspot(on) => slow("hotspot", move || report("hotspot", telemetry::set_hotspot(on))),

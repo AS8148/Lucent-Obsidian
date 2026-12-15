@@ -6,7 +6,7 @@
 //! « Afficher les paroles » on: the card grows a line under the player with the current line of the track's synced
 //! lyrics (`Act::Lyrics`, LRCLIB), following the play position.
 //!
-//! Driven by `media:state` (media_smtc). Shown while a session has a track, hidden behind a fullscreen app. Drawn
+//! Driven by `media:state` (media_smtc). Shown while a session has a track, over every app (fullscreen apps and games too). Drawn
 //! on change, at each new lyrics line, and at 240 fps only while a long line slides.
 
 use std::hash::{Hash, Hasher};
@@ -100,8 +100,6 @@ pub struct Island {
     pub data: Data,
     /// Art and text, CSS px in the window: a press there drags the island.
     grip: [f32; 4],
-    /// Hidden behind a fullscreen app.
-    pub suppressed: bool,
     /// A hand drag: the cursor and the card's position at the press (screen px).
     hold: Option<((i32, i32), (i32, i32))>,
     /// The held press moved the card (a drag, not a click).
@@ -160,7 +158,7 @@ impl Island {
         panel.sync_capture();
         // The music player stays over every other app.
         crate::overlay::keep_on_top(panel.hwnd, true);
-        Ok(Island { panel, data: Data::default(), grip: [0.0; 4], suppressed: false, dragged: false, save_at: None, asked: String::new(), lyrics: Vec::new(), line_on: None, line_prev: String::new(), line_at: None, lyrics_pause: Default::default(), vol: Default::default(), hold: None, moved: false, big: false, shown: Value::Null, leaving: None, swap_at: None, dir: 1.0, waiting: None })
+        Ok(Island { panel, data: Data::default(), grip: [0.0; 4], dragged: false, save_at: None, asked: String::new(), lyrics: Vec::new(), line_on: None, line_prev: String::new(), line_at: None, lyrics_pause: Default::default(), vol: Default::default(), hold: None, moved: false, big: false, shown: Value::Null, leaving: None, swap_at: None, dir: 1.0, waiting: None })
     }
 
     fn media(&self) -> &Value {
@@ -180,7 +178,7 @@ impl Island {
 
     /// Show or hide for the current track and fullscreen state.
     pub fn sync_visible(&mut self) {
-        if self.has_track() && !self.suppressed {
+        if self.has_track() {
             self.panel.show();
         } else {
             self.panel.hide();

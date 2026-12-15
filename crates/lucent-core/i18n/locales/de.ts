@@ -1,11 +1,11 @@
 import type { Dictionary } from "../translations";
 
 export const de: Dictionary = {
-  "settings.aiQuotaRestored": "KI-Kontingent wieder verfügbar",
-  "settings.aiQuotaSound": "Benachrichtigungston",
   "widget.day-timeline.name": "Tagesleiste",
   "widget.day-timeline.desc": "Die heutigen Termine auf einer Linie, mit Markierung für jetzt",
   "widget.mic.name": "Mikrofon",
+  "settings.aiQuotaRestored": "KI-Kontingent wieder verfügbar",
+  "settings.aiQuotaSound": "Benachrichtigungston",
   "widget.mic.desc": "Stummschalter, Live-Pegel und welche App zuhört",
   "widget.top-cpu.name": "Top-CPU",
   "widget.top-cpu.desc": "Die Apps, die gerade den meisten Prozessor nutzen",

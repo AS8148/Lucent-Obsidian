@@ -23,6 +23,7 @@ pub fn make(id: &str) -> Option<Box<dyn DockWidget>> {
         "todos" => Box::new(Todos::default()),
         "notes" => Box::new(Notes::default()),
         "folders" => Box::new(Folders),
+        "desk-widgets" => Box::new(DeskMenu),
         _ => return None,
     })
 }
@@ -618,5 +619,55 @@ mod tests {
         let s = Stopwatch { started: None, accumulated: Duration::from_millis(65_400) };
         assert_eq!(format::clock(s.elapsed().as_secs_f64()), "01:05");
         assert_eq!(s.elapsed().subsec_millis() / 100, 4);
+    }
+}
+
+/// « Widgets du bureau »: a tile that opens the list of large cards living on the desktop, under every app (`pinned.rs`
+/// desk mode), each switched on or off here (`Act::DeskWidget`); `desk:list` holds the ones shown.
+struct DeskMenu;
+
+impl DockWidget for DeskMenu {
+    fn tile(&mut self, ui: &mut Ui, r: [f32; 4], span: Span) {
+        let cx = ui.cx;
+        if ui.card(r, true) {
+            ui.toggle_flyout = true;
+        }
+        let cy = r[1] + r[3] / 2.0;
+        if span == Span::One {
+            ui.glyph(glyph::LAYERS, 17.0, r[0] + r[2] / 2.0, cy, cx.theme.text);
+            return;
+        }
+        ui.glyph(glyph::LAYERS, 17.0, ui.at(r, 10.0, 17.0) + 8.5, cy, cx.theme.accent);
+        let x = 10.0 + 17.0 + 8.0;
+        let w = r[2] - x - 10.0;
+        ui.label(cx.t("desk.title"), cx.size.font, 600, ui.at(r, x, w), w, cy, Align::Start, cx.theme.text);
+    }
+
+    fn flyout_width(&self, _cx: &Cx) -> Option<f32> {
+        Some(280.0)
+    }
+
+    fn flyout(&mut self, ui: &mut Ui, r: [f32; 4]) -> f32 {
+        let cx = ui.cx;
+        let shown = cx.data.get("desk:list");
+        let on = |id: &str| shown.as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(id)));
+        let (text_c, muted) = (cx.theme.text, cx.theme.muted);
+        let mut y = r[1];
+        ui.label(cx.t("desk.title"), 14.0, 700, r[0], r[2], y + 12.0, Align::Start, text_c);
+        y += 26.0;
+        ui.label(cx.t("desk.hint"), cx.size.small, 400, r[0], r[2], y + 8.0, Align::Start, muted);
+        y += 24.0;
+        for id in crate::pinned::DESK {
+            let row = [r[0], y, r[2], 34.0];
+            let hit = ui.row(row);
+            let w = r[2] - 10.0 - 34.0 - 16.0;
+            ui.label(crate::picker::widget_name(cx.lang, id), 13.0, 500, ui.at(row, 10.0, w), w, y + 17.0, Align::Start, text_c);
+            let flip = ui.toggle(ui.at(row, r[2] - 10.0 - 34.0, 34.0), y + 17.0, on(id));
+            if hit || flip {
+                ui.act(Act::DeskWidget((*id).to_string()));
+            }
+            y += 36.0;
+        }
+        y - r[1]
     }
 }

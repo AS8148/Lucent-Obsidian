@@ -89,7 +89,7 @@ impl Automations {
         let id = if topic == "update" { text(event, "id") } else { topic };
         let Some((id, provider)) = ai::provider(id) else { return };
         let data = &event["data"];
-        if !matches!(id, "claude" | "chatgpt" | "gemini" | "glm") { return; }
+        if !matches!(id, "claude" | "chatgpt" | "gemini" | "glm" | "antigravity") { return; }
         let name = if id == "chatgpt" { "Codex" } else { provider };
         for t in list(data, "tiers") {
             let key = text(t, "key");
@@ -356,26 +356,37 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_reset_can_be_disabled_separately() {
+        let mut s = Settings::default();
+        let mut a = fresh();
+        s.automations.ai_reset.antigravity = false;
+        a.observe_reset("update", &usage("antigravity", 90.0, 1000), &s, Lang::Zh, 1);
+        a.observe_reset("update", &usage("antigravity", 0.0, 2000), &s, Lang::Zh, 1001);
+        assert!(a.take_reset(&s, Lang::Zh).is_none());
+        assert!(s.automations.ai_reset.allows("gemini"));
+    }
+
+    #[test]
     fn quota_reset_after_sleep_merges_and_deduplicates() {
         let mut a = fresh();
         let mut s = Settings::default();
         s.automations.ai_limit_warning.enabled = false;
         let end = 3_600_000;
-        for id in ["claude","chatgpt","gemini","glm"] {
+        for id in ["claude","chatgpt","gemini","glm","antigravity"] {
             a.observe_reset("update", &usage(id, 30.0, end), &s, Lang::Zh, 1);
         }
         assert!(a.reset_due.is_none());
         let stored = a.burns.take_save().unwrap();
         a = fresh();
         a.burns = Burns::load(Some(&stored));
-        for id in ["claude","chatgpt","gemini","glm"] {
+        for id in ["claude","chatgpt","gemini","glm","antigravity"] {
             let v = usage(id, 2.0, 12 * end);
             a.observe_reset("update", &v, &s, Lang::Zh, 10 * end);
             a.observe_reset("update", &v, &s, Lang::Zh, 10 * end + 1);
         }
         let t = a.take_reset(&s, Lang::Zh).unwrap();
         assert_eq!(t.duration_ms, Some(5000));
-        assert_eq!(t.subtitle.unwrap(), "Claude、Codex、Gemini、GLM · 共 4 项");
+        assert_eq!(t.subtitle.unwrap(), "Claude、Codex、Gemini、GLM、Antigravity · 共 5 项");
         assert!(a.take_reset(&s, Lang::Zh).is_none() && a.reset_due.is_none());
     }
 

@@ -179,6 +179,9 @@ impl DockWidget for Tray {
                     ui.act(Act::Tray(id.clone(), Action::Menu));
                 }
             }
+            if ui.clicked_with(b, Button::Middle) {
+                ui.act(Act::Tray(id.clone(), Action::Quit));
+            }
             if ui.clicked(b) {
                 let double = std::time::Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
                 let again = flag(icon, "hasMenu") && self.clicked.take().is_some_and(|(c, at)| c == id && at.elapsed() < double);
@@ -266,6 +269,9 @@ impl DockWidget for Tray {
                 let pin = pin_name(icon);
                 let on = cx.settings.tray_pinned.contains(&pin);
                 ui.act(Act::TrayMenu(id, pin, on, flag(icon, "hasMenu")));
+            } else if ui.clicked_with(b, Button::Middle) {
+                // Middle click: quit the app (its windows closed, leftovers ended), like the menu's « Quitter ».
+                ui.act(Act::Tray(id, Action::Quit));
             }
         }
         if !icons.is_empty() {
