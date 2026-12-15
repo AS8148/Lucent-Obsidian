@@ -434,6 +434,8 @@ pub struct Dock {
     /// The visible part of the app strip [0] and of the widget strip [1] while they scroll: (x, width in layout px,
     /// most scroll). None when it fits.
     views: [Option<(f32, f32, f32)>; 2],
+    /// Widget indices belonging to the contiguous scrolled widget run (`views[1]`).
+    widget_scroll_ids: Vec<usize>,
     /// Dragging the app strip's scroll bar: the pointer's offset from the thumb's start.
     sbar: Option<(usize, f32)>,
     /// The real window (CSS px); `window` is the strip's, turned a quarter on a side bar.
@@ -615,6 +617,7 @@ impl Dock {
             fold: None,
             scroll: [0.0; 2],
             views: [None, None],
+            widget_scroll_ids: Vec::new(),
             sbar: None,
             screen: (1.0, 1.0),
         };
@@ -748,11 +751,33 @@ impl Dock {
             .collect()
     }
 
-    /// Wheel lines over the dock (+ = away from the user): the widget under the pointer takes them.
-    pub fn wheel(&mut self, lines: f32) {
-        // Over an app that plays sound the wheel sets its volume; elsewhere on a scrolling app strip it scrolls it.
+    /// Wheel delta over the dock (`dx`: horizontal, where winit negates Win32 `WM_MOUSEHWHEEL` so right < 0;
+    /// `dy`: vertical, + = away from the user). Horizontal touchpad/wheel input scrolls the strip directly without
+    /// changing app or widget volume; vertical input keeps its existing routing.
+    pub fn wheel(&mut self, dx: f32, dy: f32) {
+        if dx != 0.0 && dx.abs() >= dy.abs() {
+            if !in_capsule(self.pill(), self.radius(), self.cursor) || self.widgets.flyout_rect().is_some_and(|r| inside(r, self.cursor)) {
+                return;
+            }
+            // Prefer the scrolling strip under the pointer; otherwise scroll whichever strip is overflowing so
+            // two-finger horizontal swipes work anywhere along a crowded dock.
+            let strip = (0..2)
+                .find(|&k| self.strip_window(k).is_some_and(|(x, w)| self.cursor.0 >= x && self.cursor.0 <= x + w))
+                .or_else(|| (0..2).find(|&k| self.views[k].is_some()));
+            if let Some(k) = strip {
+                // Win32 WM_MOUSEHWHEEL (+right) is negated by winit (dx < 0 = right). In LTR, scrolling right
+                // increases `scroll`; in RTL, scrolling left (dx > 0) reveals items further to the left.
+                let dir = if self.rtl() { dx } else { -dx };
+                self.scroll[k] = (self.scroll[k] + dir * 60.0).clamp(0.0, self.max_scroll(k));
+            }
+            return;
+        }
+        if dy == 0.0 {
+            return;
+        }
+        // Over an app that plays sound the vertical wheel sets its volume; elsewhere on a scrolling strip it scrolls it.
         if let Some(Key::App(id)) = self.key_at(self.cursor) {
-            if self.app_volume(&id, lines) {
+            if self.app_volume(&id, dy) {
                 return;
             }
         }
@@ -767,10 +792,10 @@ impl Dock {
                     break;
                 }
             }
-            self.scroll[k] = (self.scroll[k] - lines * 60.0).clamp(0.0, self.max_scroll(k));
+            self.scroll[k] = (self.scroll[k] - dy * 60.0).clamp(0.0, self.max_scroll(k));
             return;
         }
-        self.widgets.input.wheel += lines;
+        self.widgets.input.wheel += dy;
     }
 
     /// The wheel over an app icon sets that app's own volume (its mixer session, matched by exe). False when the
@@ -1235,7 +1260,7 @@ impl Dock {
             let r = self.rect_of(k, *w);
             let view = match k {
                 Key::App(_) => views[0],
-                Key::Widget(_) => views[1],
+                Key::Widget(idx) if self.widget_scroll_ids.contains(idx) => views[1],
                 _ => None,
             };
             if let Some((x, vw)) = view {
@@ -1302,22 +1327,40 @@ impl Dock {
         self.publish_start_pins();
     }
 
-    /// The bar's layout. Wider than the screen: the app strip keeps its icon size and scrolls (`app_scroll`, the
-    /// wheel over it) inside the room left, everything after it moves in.
+    /// The bar's layout. Wider than the screen: the app strip keeps its icon size and scrolls (`scroll[0]`) inside
+    /// the room left, then the widest contiguous widget run scrolls (`scroll[1]`) without crossing over apps.
     fn fit_layout(&mut self, start_w: f32, strip: &[layout::Strip], empty_w: f32) -> layout::DockLayout {
         let mut l = layout::dock(&self.size, start_w, self.settings.start_slot as usize, strip, empty_w, self.rtl());
         self.views = [None, None];
+        self.widget_scroll_ids.clear();
         let mut excess = l.width - (self.window.0 - 16.0);
-        // The apps give way first, then the widgets; each keeps a little of itself on show.
+        // Compute contiguous widget runs and pre-scroll screen positions before strip 0 shifts scrolled-out apps.
+        let orig_x: Vec<f32> = l.items.iter().map(|p| p.x).collect();
+        let orig_end: Vec<f32> = l.items.iter().map(|p| p.x + p.w).collect();
+        let widget_run = widest_widget_run(&l.items);
+        let apps_orig_start = l.items.iter().filter(|p| matches!(p.node, Node::App(_))).map(|p| p.x).fold(f32::MAX, f32::min);
+        // The apps give way first, then the widest contiguous run of widgets; each keeps a little of itself on show.
         let keep = [2.0 * layout::slot_width(&self.size), 120.0];
         for k in 0..2 {
-            let span: Vec<(f32, f32)> = l.items.iter().filter(|p| in_strip(k, p.node)).map(|p| (p.x, p.x + p.w)).collect();
+            let in_k = |n: Node| match (k, n) {
+                (0, Node::App(_)) => true,
+                (1, Node::Widget(idx)) => widget_run.contains(&idx),
+                _ => false,
+            };
+            let span: Vec<(f32, f32)> = l.items.iter().filter(|p| in_k(p.node)).map(|p| (p.x, p.x + p.w)).collect();
             if self.side() || excess <= 0.0 || span.is_empty() {
                 self.scroll[k] = 0.0;
                 continue;
             }
             let start = span.iter().map(|a| a.0).fold(f32::MAX, f32::min);
             let end = span.iter().map(|a| a.1).fold(f32::MIN, f32::max);
+            let orig_run_end = l
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| in_k(p.node))
+                .map(|(i, _)| orig_end[i])
+                .fold(f32::MIN, f32::max);
             let e = excess.min(end - start - keep[k]);
             if e <= 0.0 {
                 self.scroll[k] = 0.0;
@@ -1326,12 +1369,21 @@ impl Dock {
             self.scroll[k] = self.scroll[k].clamp(0.0, e);
             // Right to left: a strip starts at its right end, so the scroll runs the other way.
             let shift = if self.rtl() { e - self.scroll[k] } else { self.scroll[k] };
-            for p in &mut l.items {
-                if in_strip(k, p.node) {
+            for (i, p) in l.items.iter_mut().enumerate() {
+                if in_k(p.node) {
                     p.x -= shift;
-                } else if p.x >= end {
+                } else if orig_x[i] >= orig_run_end - 0.01 {
                     p.x -= e;
                 }
+            }
+            if k == 1 {
+                // Keep the app strip's clip window aligned if the scrolled widget run sits to its left.
+                if let Some(v0) = &mut self.views[0] {
+                    if apps_orig_start >= orig_run_end - 0.01 {
+                        v0.0 -= e;
+                    }
+                }
+                self.widget_scroll_ids = widget_run.clone();
             }
             l.width -= e;
             excess -= e;
@@ -1643,7 +1695,9 @@ impl Dock {
         let cap = magnify::max_icon_scale(self.size.height / 2.0, self.size.icon / 2.0, 0.0, self.size.height, bulge, magnify::MAG_LIFT);
         let km = 1.0 - (-dt * magnify::SPRING).exp();
         let calm = self.drag.is_none() && self.pin_slot.is_none() && self.wdrag.is_none() && self.menu.is_none();
-        let mut st = self.mag.step(km, &strip, cx, over && calm && !crate::motion::reduced() && !self.side(), cap);
+        let app_view = self.strip_window(0);
+        let over_apps = over && app_view.is_none_or(|(x, w)| self.cursor.0 >= x && self.cursor.0 <= x + w);
+        let mut st = self.mag.step(km, &strip, cx, over_apps && calm && !crate::motion::reduced() && !self.side(), cap);
         if !self.settings.icon_magnify {
             // « Icons grow on hover » off: the icons stay put, the name label and the droplet still follow the cursor.
             st.slots.fill(SlotMotion { shift: 0.0, scale: 1.0, lift: 0.0 });
@@ -1721,7 +1775,18 @@ impl Dock {
         // App-name label over the largest icon (not under an open preview card).
         let label_on = !self.side() && self.over_strip && calm && self.press.is_none() && self.preview.is_none() && self.widgets.flyout.is_none();
         if label_on {
-            self.label_app = self.best.and_then(|b| slots.get(b)).and_then(|&(i, _, _)| self.apps.get(i)).map(|a| a.id.clone());
+            self.label_app = self
+                .best
+                .and_then(|b| slots.get(b))
+                .and_then(|&(i, _, w)| self.apps.get(i).map(|a| (a, w)))
+                .filter(|(a, w)| {
+                    app_view.is_none_or(|(x, vw)| {
+                        let r = self.rect_of(&Key::App(a.id.clone()), *w);
+                        let mid = r[0] + r[2] / 2.0;
+                        mid >= x && mid <= x + vw
+                    })
+                })
+                .map(|(a, _)| a.id.clone());
         }
         moving |= approach(&mut self.label, if label_on && self.label_app.is_some() { 1.0 } else { 0.0 }, 1.0 - (-dt * LABEL_RATE).exp(), 0.003);
 
@@ -1795,8 +1860,12 @@ impl Dock {
             self.widgets.set_menu_anchor(r);
         }
         let parts = CxParts { settings: &self.settings, theme: &self.theme, size: &self.size, lang: self.lang, now: chrono::Local::now(), card_radius, icons: &self.icons, pictures: &self.pictures };
-        // A scrolling widget strip: tiles cut to its visible part (flyouts are not).
-        self.widgets.tile_clip = self.strip_window(1).map(|(x, w)| ([x, pill[1] - 200.0, w, pill[3] + 400.0], self.fades(1)));
+        // A scrolling widget strip: tiles in that contiguous run are cut to its visible part (flyouts are not).
+        self.widgets.tile_clip = self.strip_window(1).map(|(x, w)| widgets::TileClip {
+            rect: [x, pill[1] - 200.0, w, pill[3] + 400.0],
+            fades: self.fades(1),
+            widgets: self.widget_scroll_ids.clone(),
+        });
         let mut wf = widgets::Frame { painter: &mut p, acts: Vec::new(), moving: false, wake: None };
         self.widgets.paint(&mut wf, &parts, m, &tiles, self.window, dt);
         let (mut acts, wmoving, wwake) = (wf.acts, wf.moving, wf.wake);
@@ -1815,7 +1884,10 @@ impl Dock {
         self.reserve_popup_space();
         self.widgets.end_frame();
         self.paint_sbars(&mut p);
-        self.paint_icon_volume(&mut p, m, &slots);
+        match self.strip_window(0) {
+            Some((x, w)) => p.clipped([x, pill[1] - 200.0, w, pill[3] + 400.0], |p| self.paint_icon_volume(p, m, &slots)),
+            None => self.paint_icon_volume(&mut p, m, &slots),
+        }
         // From here on, a layer of its own: these cards hide the texts of an open flyout under them.
         let (mut quads, mut texts) = (std::mem::take(&mut p.quads), std::mem::take(&mut p.texts));
         self.paint_label(&mut p, m, &slots);
@@ -2414,7 +2486,7 @@ impl Dock {
             }
             // Outside the flyout and any widget tile: it closes. On a tile the release decides (its own: toggle;
             // another: the flyout slides over to it, or closes if that tile has none).
-            if !self.widgets.tiles.iter().any(|t| inside(*t, p)) {
+            if !(0..self.widgets.tiles.len()).any(|j| self.widgets.tile_hit(j, p)) {
                 self.widgets.close();
             }
         }
@@ -2459,7 +2531,12 @@ impl Dock {
             return None;
         }
         let (k, it) = self.widgets.items.iter().enumerate().find(|(k, it)| {
-            (widgets::FREE_WIDTH.contains(&it.widget.as_str()) || it.span != Span::Auto) && self.widgets.tiles.get(*k).is_some_and(|r| near(*r))
+            (widgets::FREE_WIDTH.contains(&it.widget.as_str()) || it.span != Span::Auto)
+                && self.widgets.tiles.get(*k).is_some_and(|r| {
+                    let edge = if self.rtl() { r[0] } else { r[0] + r[2] };
+                    let visible = !self.widget_scroll_ids.contains(k) || self.strip_window(1).is_none_or(|(x, w)| edge >= x && edge <= x + w);
+                    visible && near(*r)
+                })
         })?;
         Some(if widgets::FREE_WIDTH.contains(&it.widget.as_str()) {
             let id = format!("{}:{}", it.widget, it.instance);
@@ -3758,9 +3835,158 @@ mod tests {
         assert!(!d.toggle_search());
         assert!(!d.widgets.menu_open());
     }
+
+    #[test]
+    fn horizontal_wheel_scrolls_crowded_app_strip_without_changing_app_volume() {
+        for lang in [Lang::En, Lang::Ar] {
+            let mut d = Dock::new(Settings::default(), lang);
+            d.set_window(420.0, d.window_height());
+            let apps: Vec<AppEntry> = (0..12)
+                .map(|i| {
+                    let mut a = app(&format!("app{i}"), &[]);
+                    a.exe_path = Some(format!(r"C:\Apps\app{i}.exe"));
+                    a
+                })
+                .collect();
+            d.set_apps(apps);
+            d.widgets.data.apply("mixer", serde_json::json!([{ "pid": 42, "exe": "app0.exe", "volume": 50.0, "isSystem": false }]));
+            d.frame(1.0 / 60.0, &mut Fixed, 1.0);
+            assert!(d.max_scroll(0) > 0.0, "app strip overflows");
+
+            // Point at the visible app0 icon inside the app strip.
+            let p = centre(&d, "app0");
+            d.pointer_move(p);
+            let forward = if d.rtl() { 1.0 } else { -1.0 };
+            d.wheel(forward, 0.0);
+            assert!(d.scroll[0] > 0.0, "horizontal wheel scrolls the app strip ({lang:?})");
+            assert!(d.app_vol.is_none(), "horizontal wheel must not change per-app volume");
+
+            d.wheel(-forward, 0.0);
+            assert_eq!(d.scroll[0], 0.0, "opposite horizontal wheel scrolls back to start");
+
+            // Vertical wheel over app0 still adjusts its volume.
+            d.wheel(0.0, 1.0);
+            assert!(d.app_vol.is_some(), "vertical wheel over an audio-playing app still sets its volume");
+
+            // Horizontal wheel over Start (outside strip_window(0) but inside the capsule) still scrolls the strip.
+            let start = d.rect_of(&Key::Start, layout::start_tile(&d.size));
+            d.pointer_move((start[0] + start[2] / 2.0, start[1] + start[3] / 2.0));
+            d.wheel(forward, 0.0);
+            assert!(d.scroll[0] > 0.0, "horizontal swipe anywhere on a crowded bar scrolls the strip");
+        }
+    }
+
+    #[test]
+    fn scrolling_widgets_around_apps_never_overlap_the_app_strip() {
+        let make_apps = |n: usize| (0..n).map(|i| app(&format!("a{i}"), &[])).collect::<Vec<_>>();
+        let items = |left: &[&str], right: &[&str]| {
+            let mut v = Vec::new();
+            for (i, w) in left.iter().enumerate() {
+                v.push(Item { instance: format!("l{i}"), widget: (*w).into(), span: Span::Two });
+            }
+            v.push(Item { instance: "apps".into(), widget: "apps".into(), span: Span::Auto });
+            for (i, w) in right.iter().enumerate() {
+                v.push(Item { instance: format!("r{i}"), widget: (*w).into(), span: Span::Two });
+            }
+            v
+        };
+
+        // Case 1: one widget before Apps, wide widget run after Apps -> only the wide right run scrolls.
+        let mut d = Dock::new(Settings::default(), Lang::En);
+        d.set_window(480.0, d.window_height());
+        d.set_layout(items(&["clock"], &["cpu", "ram", "search", "volume", "pomodoro", "notes"]));
+        d.set_apps(make_apps(8));
+        d.frame(1.0 / 60.0, &mut Fixed, 1.0);
+        let v0 = d.views[0].expect("apps scroll");
+        let v1 = d.views[1].expect("widgets scroll");
+        assert!(v0.0 + v0.1 <= v1.0 + 0.01, "app clip {v0:?} and widget clip {v1:?} must not overlap");
+        assert!(!d.widget_scroll_ids.contains(&0), "lone widget before apps stays outside scrolled widget run");
+        assert_eq!(d.widget_scroll_ids.len(), 6);
+        let lone_before = d.layout.get(Node::Widget(0)).unwrap().x;
+        d.scroll[1] = d.max_scroll(1);
+        d.frame(1.0 / 60.0, &mut Fixed, 1.0);
+        assert_eq!(d.layout.get(Node::Widget(0)).unwrap().x, lone_before, "lone widget does not shift when right widgets scroll");
+
+        // Case 2: wide widget run BEFORE Apps -> shrinking left widgets also shifts views[0] to stay aligned with Apps.
+        let mut d2 = Dock::new(Settings::default(), Lang::En);
+        d2.set_window(480.0, d2.window_height());
+        d2.set_layout(items(&["cpu", "ram", "search", "volume", "pomodoro", "notes"], &["clock"]));
+        d2.set_apps(make_apps(8));
+        d2.frame(1.0 / 60.0, &mut Fixed, 1.0);
+        let a0 = d2.views[0].expect("apps scroll");
+        let w1 = d2.views[1].expect("left widgets scroll");
+        assert!(w1.0 + w1.1 <= a0.0 + 0.01, "left widget clip {w1:?} and app clip {a0:?} must not overlap");
+        let first_app_x = d2.layout.get(Node::App(0)).unwrap().x;
+        assert!((first_app_x - a0.0).abs() < 1.0, "app clip start {} stays aligned with shifted App(0) at {}", a0.0, first_app_x);
+        // Even with both strips scrolled simultaneously, the app block shifts coherently as a whole.
+        d2.scroll[0] = d2.max_scroll(0);
+        d2.scroll[1] = d2.max_scroll(1);
+        d2.frame(1.0 / 60.0, &mut Fixed, 1.0);
+        let a0_s = d2.views[0].unwrap();
+        let last_app = d2.layout.get(Node::App(7)).unwrap();
+        assert!(((last_app.x + last_app.w) - (a0_s.0 + a0_s.1)).abs() < 1.0, "scrolled last app stays aligned with app clip end");
+    }
+
+    #[test]
+    fn hovering_widgets_next_to_scrolling_apps_does_not_show_clipped_app_label() {
+        let mut d = Dock::new(Settings::default(), Lang::En);
+        d.set_window(520.0, d.window_height());
+        d.set_layout(vec![
+            Item { instance: "apps".into(), widget: "apps".into(), span: Span::Auto },
+            Item { instance: "w0".into(), widget: "clock".into(), span: Span::Two },
+            Item { instance: "w1".into(), widget: "volume".into(), span: Span::Two },
+        ]);
+        d.set_apps((0..12).map(|i| app(&format!("app{i}"), &[])).collect());
+        for _ in 0..120 {
+            d.frame(1.0 / 60.0, &mut Fixed, 1.0);
+        }
+        let (ax, aw) = d.strip_window(0).expect("app strip scrolls");
+        // Move cursor onto the first widget (to the right of the app clip window, where scrolled-out apps logically sit).
+        let w0 = d.layout.get(Node::Widget(0)).expect("clock widget");
+        let w0_rect = d.rect_of(&Key::Widget(0), w0.w);
+        assert!(w0_rect[0] >= ax + aw - 0.5);
+        d.pointer_move((w0_rect[0] + w0_rect[2] / 2.0, w0_rect[1] + w0_rect[3] / 2.0));
+        for _ in 0..30 {
+            d.frame(1.0 / 60.0, &mut Fixed, 1.0);
+        }
+        assert!(!d.over_strip, "hovering a widget must not activate app-strip magnification");
+        assert!(d.label_app.is_none(), "hovering a widget must not show a clipped app's label");
+    }
 }
 
-/// Strip 0 = the app icons, 1 = the widgets (`fit_layout`).
-fn in_strip(k: usize, n: Node) -> bool {
-    if k == 0 { matches!(n, Node::App(_)) } else { matches!(n, Node::Widget(_)) }
+/// Widest contiguous screen-order run of `Node::Widget` items (`fit_layout`).
+/// Keeping scrolling within a single contiguous run ensures widgets placed on opposite sides of the app strip
+/// never scroll across the apps.
+fn widest_widget_run(items: &[layout::Placed]) -> Vec<usize> {
+    let mut order: Vec<&layout::Placed> = items.iter().collect();
+    order.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut best: Vec<usize> = Vec::new();
+    let mut best_span = -1.0f32;
+    let mut cur: Vec<usize> = Vec::new();
+    let mut cur_start = 0.0f32;
+    let mut cur_end = 0.0f32;
+    let finish = |cur: &mut Vec<usize>, cur_start: f32, cur_end: f32, best: &mut Vec<usize>, best_span: &mut f32| {
+        if !cur.is_empty() {
+            let span = cur_end - cur_start;
+            if span > *best_span {
+                *best_span = span;
+                *best = std::mem::take(cur);
+            } else {
+                cur.clear();
+            }
+        }
+    };
+    for p in order {
+        if let Node::Widget(idx) = p.node {
+            if cur.is_empty() {
+                cur_start = p.x;
+            }
+            cur_end = p.x + p.w;
+            cur.push(idx);
+        } else {
+            finish(&mut cur, cur_start, cur_end, &mut best, &mut best_span);
+        }
+    }
+    finish(&mut cur, cur_start, cur_end, &mut best, &mut best_span);
+    best
 }
