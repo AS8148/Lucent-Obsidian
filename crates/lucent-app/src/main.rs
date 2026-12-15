@@ -4339,11 +4339,17 @@ fn same<T: serde::Serialize>(a: &T, b: &T) -> bool {
     serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
 }
 
+/// AltGr reports itself as Ctrl+Alt: a character it types (AltGr+V on Polish, Czech or German) must reach the
+/// field, not be taken for a Ctrl shortcut.
+fn ctrl_combo(mods: ModifiersState) -> bool {
+    mods.control_key() && !mods.alt_key()
+}
+
 /// A pressed key as the widgets' text fields read it (Ctrl+V pastes the clipboard's text on one line).
 /// shortcut: no double-click word selection or undo; add them to `Caret` if fields grow.
 fn key_in(event: &winit::event::KeyEvent, mods: ModifiersState) -> Option<KeyIn> {
     use winit::keyboard::{KeyCode, PhysicalKey};
-    let (ctrl, shift) = (mods.control_key(), mods.shift_key());
+    let (ctrl, shift) = (ctrl_combo(mods), mods.shift_key());
     // Ctrl shortcuts by key position, as Windows does: on a Russian or Arabic layout the A key types no "a".
     if ctrl {
         if let PhysicalKey::Code(code) = event.physical_key {
@@ -4772,6 +4778,16 @@ mod tests {
         assert!(!pill_on_monitor([-1600.0, 1086.0, 1280.0, 62.0], left));
         assert!(!pill_on_monitor([320.0, 1020.0, 1280.0, 60.0], left));
         assert!(!pill_on_monitor([-960.0, 1020.0, 0.0, 0.0], left));
+    }
+
+    #[test]
+    fn altgr_types_a_character_instead_of_running_a_shortcut() {
+        use winit::keyboard::ModifiersState;
+        assert!(ctrl_combo(ModifiersState::CONTROL));
+        assert!(ctrl_combo(ModifiersState::CONTROL | ModifiersState::SHIFT));
+        assert!(!ctrl_combo(ModifiersState::ALT), "Alt alone is no Ctrl");
+        // The right Alt (AltGr) arrives as Ctrl+Alt and must not turn into Ctrl+A / C / X / V.
+        assert!(!ctrl_combo(ModifiersState::CONTROL | ModifiersState::ALT));
     }
 
     #[test]
