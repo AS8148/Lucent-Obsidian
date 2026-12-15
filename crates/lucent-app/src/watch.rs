@@ -40,8 +40,9 @@ pub enum Event {
     AutoHide(usize, AutoHideEffect),
     /// Whatever keeps dock `index` open was left behind (`StaleHold`): close it.
     ReleaseHolds(usize),
-    /// Monitors were added, removed or moved.
-    Monitors,
+    /// Monitors were added, removed or moved, or a work area changed. True when a screen itself changed (not just its
+    /// work area).
+    Monitors(bool),
     /// Every 500 ms (taskbar re-hide).
     Tick,
     /// A maximized or fullscreen app window is in front on dock `index`'s screen (the adaptive bar stretches).
@@ -243,7 +244,8 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             // leaves it, then it hides again. Always in « Mode jeu »: with the Windows taskbar hidden too, a game in a
             // window otherwise left no taskbar at all (reported: « gamemode hides my taskbar and i cant get it back »). Not
             // over a fullscreen game: aiming low brought the bar up mid-game (#73).
-            if full && (reveal || (gaming && !fullscreen)) {
+            // No edge reveal over games any more (2026-12-13: nobody used it, and it brought the bar up mid-game).
+            if full && reveal {
                 if let Some(c) = cursor {
                     let margin = (AUTO_HIDE_MARGIN * d.scale).round() as i32;
                     let at_edge = d.touches_reveal_edge(c, edge);
@@ -326,8 +328,9 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             last_tick = now;
             let fresh = monitor_rects();
             if fresh != monitors {
+                let screens = fresh.len() != monitors.len() || fresh.iter().zip(&monitors).any(|(a, b)| (a.0, a.1, a.2, a.3) != (b.0, b.1, b.2, b.3));
                 monitors = fresh;
-                if !send(Event::Monitors) {
+                if !send(Event::Monitors(screens)) {
                     return;
                 }
             }
