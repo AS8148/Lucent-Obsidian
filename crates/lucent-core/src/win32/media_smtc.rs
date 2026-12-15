@@ -15,6 +15,7 @@
 //!   unsupported) are re-sent as hardware media keys through `SendInput`;
 //! * a player with no SMTC session at all is still shown from its window title.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -23,9 +24,13 @@ use base64::engine::general_purpose::STANDARD;
 use once_cell::sync::OnceCell;
 use serde::Serialize;
 use crate::events::Sink;
+use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
-    GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
+    CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
+    GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+    MediaPropertiesChangedEventArgs, PlaybackInfoChangedEventArgs, SessionsChangedEventArgs,
+    TimelinePropertiesChangedEventArgs,
 };
 use windows::Storage::Streams::{DataReader, InputStreamOptions};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -118,7 +123,12 @@ struct Request {
     reply: Sender<Result<(), String>>,
 }
 
-static SENDER: OnceCell<parking_lot::Mutex<Sender<Request>>> = OnceCell::new();
+enum Msg {
+    Command(Request),
+    Wake,
+}
+
+static SENDER: OnceCell<parking_lot::Mutex<Sender<Msg>>> = OnceCell::new();
 static LATEST: OnceCell<parking_lot::Mutex<MediaState>> = OnceCell::new();
 
 pub fn latest() -> MediaState {
@@ -128,7 +138,7 @@ pub fn latest() -> MediaState {
 pub fn send(command: MediaCommand) -> Result<(), String> {
     let sender = SENDER.get().ok_or("media service not running")?.lock().clone();
     let (tx, rx) = mpsc::channel();
-    sender.send(Request { command, reply: tx }).map_err(|e| e.to_string())?;
+    sender.send(Msg::Command(Request { command, reply: tx })).map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "media command timed out".to_string())?
 }
 
@@ -614,37 +624,181 @@ fn execute(manager: &GlobalSystemMediaTransportControlsSessionManager, command: 
     Ok(())
 }
 
-fn run(app: Sink, rx: Receiver<Request>) {
+type WakeSink = Arc<parking_lot::Mutex<Sender<Msg>>>;
+
+struct ManagerHooks {
+    manager: GlobalSystemMediaTransportControlsSessionManager,
+    sessions: Option<i64>,
+    current: Option<i64>,
+}
+
+impl ManagerHooks {
+    fn attach(manager: GlobalSystemMediaTransportControlsSessionManager, wake: &WakeSink) -> Self {
+        let w1 = wake.clone();
+        let sessions = manager
+            .SessionsChanged(&TypedEventHandler::<GlobalSystemMediaTransportControlsSessionManager, SessionsChangedEventArgs>::new(move |_, _| {
+                let _ = w1.lock().send(Msg::Wake);
+                Ok(())
+            }))
+            .ok();
+        let w2 = wake.clone();
+        let current = manager
+            .CurrentSessionChanged(&TypedEventHandler::<GlobalSystemMediaTransportControlsSessionManager, CurrentSessionChangedEventArgs>::new(move |_, _| {
+                let _ = w2.lock().send(Msg::Wake);
+                Ok(())
+            }))
+            .ok();
+        Self { manager, sessions, current }
+    }
+}
+
+impl Drop for ManagerHooks {
+    fn drop(&mut self) {
+        if let Some(tok) = self.sessions {
+            let _ = self.manager.RemoveSessionsChanged(tok);
+        }
+        if let Some(tok) = self.current {
+            let _ = self.manager.RemoveCurrentSessionChanged(tok);
+        }
+    }
+}
+
+struct SessionHook {
+    session: GlobalSystemMediaTransportControlsSession,
+    playback: Option<i64>,
+    props: Option<i64>,
+    timeline: Option<i64>,
+}
+
+impl SessionHook {
+    fn attach(session: GlobalSystemMediaTransportControlsSession, wake: &WakeSink) -> Self {
+        let w1 = wake.clone();
+        let playback = session
+            .PlaybackInfoChanged(&TypedEventHandler::<GlobalSystemMediaTransportControlsSession, PlaybackInfoChangedEventArgs>::new(move |_, _| {
+                let _ = w1.lock().send(Msg::Wake);
+                Ok(())
+            }))
+            .ok();
+        let w2 = wake.clone();
+        let props = session
+            .MediaPropertiesChanged(&TypedEventHandler::<GlobalSystemMediaTransportControlsSession, MediaPropertiesChangedEventArgs>::new(move |_, _| {
+                let _ = w2.lock().send(Msg::Wake);
+                Ok(())
+            }))
+            .ok();
+        let w3 = wake.clone();
+        let timeline = session
+            .TimelinePropertiesChanged(&TypedEventHandler::<GlobalSystemMediaTransportControlsSession, TimelinePropertiesChangedEventArgs>::new(move |_, _| {
+                let _ = w3.lock().send(Msg::Wake);
+                Ok(())
+            }))
+            .ok();
+        Self { session, playback, props, timeline }
+    }
+}
+
+impl Drop for SessionHook {
+    fn drop(&mut self) {
+        if let Some(tok) = self.playback {
+            let _ = self.session.RemovePlaybackInfoChanged(tok);
+        }
+        if let Some(tok) = self.props {
+            let _ = self.session.RemoveMediaPropertiesChanged(tok);
+        }
+        if let Some(tok) = self.timeline {
+            let _ = self.session.RemoveTimelinePropertiesChanged(tok);
+        }
+    }
+}
+
+fn sync_session_hooks(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+    hooks: &mut Vec<SessionHook>,
+    wake: &WakeSink,
+) {
+    let mut live: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
+    if let Ok(list) = manager.GetSessions() {
+        let count = list.Size().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(s) = list.GetAt(i) {
+                live.push(s);
+            }
+        }
+    }
+    if live.is_empty() {
+        if let Ok(cur) = manager.GetCurrentSession() {
+            live.push(cur);
+        }
+    }
+    hooks.retain(|h| live.iter().any(|s| s == &h.session));
+    for s in live {
+        if !hooks.iter().any(|h| h.session == s) {
+            hooks.push(SessionHook::attach(s, wake));
+        }
+    }
+}
+
+fn run(app: Sink, rx: Receiver<Msg>, wake: WakeSink) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
+    let mut _mgr_hooks: Option<ManagerHooks> = None;
+    let mut session_hooks: Vec<SessionHook> = Vec::new();
     let mut last_sent: Option<MediaState> = None;
     let mut poller = Poller::default();
+    let mut first = true;
+    let mut quick_recheck = false;
     loop {
+        if !first {
+            let wait = Duration::from_millis(if quick_recheck { 120 } else { 1000 });
+            quick_recheck = false;
+            let mut handle = |msg: Msg| match msg {
+                Msg::Command(request) => {
+                    let result = match &manager {
+                        Some(m) => execute(m, request.command),
+                        None => Err("media service unavailable".into()),
+                    };
+                    if result.is_ok() {
+                        quick_recheck = true;
+                    }
+                    let _ = request.reply.send(result);
+                }
+                Msg::Wake => {}
+            };
+            match rx.recv_timeout(wait) {
+                Ok(msg) => {
+                    handle(msg);
+                    while let Ok(more) = rx.try_recv() {
+                        handle(more);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        first = false;
         // Windows' media service restarted: the old manager only answers with errors.
         if manager.as_ref().is_some_and(|m| m.GetSessions().is_err()) {
+            session_hooks.clear();
+            _mgr_hooks = None;
             manager = None;
         }
         if manager.is_none() {
             manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|op| op.join()).ok();
-        }
-        match rx.recv_timeout(Duration::from_millis(1000)) {
-            Ok(request) => {
-                let result = match &manager {
-                    Some(m) => execute(m, request.command),
-                    None => Err("media service unavailable".into()),
-                };
-                let _ = request.reply.send(result);
+            if let Some(m) = &manager {
+                _mgr_hooks = Some(ManagerHooks::attach(m.clone(), &wake));
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if let Some(m) = &manager {
+            sync_session_hooks(m, &mut session_hooks, &wake);
         }
         let state = match &manager {
             Some(m) => poller.snapshot(m),
             None => MediaState::default(),
         };
         if last_sent.as_ref() != Some(&state) {
+            quick_recheck = false;
             if let Some(latest) = LATEST.get() {
                 *latest.lock() = state.clone();
             }
@@ -670,12 +824,13 @@ struct MediaEvent<'a> {
 }
 
 pub fn start(app: Sink) {
-    let (tx, rx) = mpsc::channel::<Request>();
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let wake = Arc::new(parking_lot::Mutex::new(tx.clone()));
     let _ = SENDER.set(parking_lot::Mutex::new(tx));
     let _ = LATEST.set(parking_lot::Mutex::new(MediaState::default()));
     std::thread::Builder::new()
         .name("lucent-media".into())
-        .spawn(move || run(app, rx))
+        .spawn(move || run(app, rx, wake))
         .expect("spawn media thread");
 }
 
