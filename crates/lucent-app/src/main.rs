@@ -3781,16 +3781,22 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::Resized(_) => {
                 let bar = &mut self.bars[i];
                 if overlay::restore_if_minimized(bar.hwnd, bar.window_rect) {
                     return;
                 }
+                // The size the window has now, not the event's: winit hands over a new window's resizes once
+                // `create_bar` is done, so the size Windows made it with (about three quarters of the screen) comes
+                // after `layout` placed it. Drawn for that stale size, the bar sat outside its window: nothing on
+                // screen after the screens woke up, Windows key included, until the next placement.
+                let size = bar.window.inner_size();
                 bar.renderer.resize(size.width, size.height);
-                // Windows (a DPI change, a size clamp, another program) gave the window another size than the one placed:
-                // draw for the real one. Drawing for the planned size stretched the bar into the window (squashed icons).
-                let r = bar.window_rect;
-                if size.width > 0 && size.height > 0 && (size.width as i32, size.height as i32) != (r.right - r.left, r.bottom - r.top) {
+                // Windows (a DPI change, a size clamp, another program) may give the window another size than the one
+                // placed: draw for the real one. Drawing for the planned size stretched the bar into the window
+                // (squashed icons).
+                if size.width > 0 && size.height > 0 {
+                    let r = bar.window_rect;
                     // `window_rect` stays the planned one: the next placement asks for it again.
                     bar.shared.set_window(RECT { left: r.left, top: r.top, right: r.left + size.width as i32, bottom: r.top + size.height as i32 });
                     bar.dock.set_window(size.width as f32 / bar.scale as f32, size.height as f32 / bar.scale as f32);
