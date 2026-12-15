@@ -224,7 +224,12 @@ pub fn shape_entries(lang: Lang, round: bool, width: f64, side: bool) -> Vec<Ent
     let now = if !round { Action::StartSquare } else if width > 1.0 && !side { Action::StartOval } else { Action::StartCircle };
     let rows = [(Action::StartSquare, "Bouton carré", "Square button"), (Action::StartCircle, "Bouton rond", "Circle button"), (Action::StartOval, "Bouton ovale", "Oval button")];
     let shown = if side { 2 } else { 3 };
-    rows[..shown].iter().enumerate().map(|(i, &(a, fr, en))| entry(a, i18n::bi(lang, fr, en), if a == now { '\u{E73E}' } else { ' ' }, true, i == 0)).collect()
+    rows[..shown].iter().enumerate().map(|(i, &(a, fr, en))| entry(a, match (lang, a) {
+        (Lang::Zh, Action::StartSquare) => "方形按钮",
+        (Lang::Zh, Action::StartCircle) => "圆形按钮",
+        (Lang::Zh, Action::StartOval) => "椭圆形按钮",
+        _ => i18n::bi(lang, fr, en),
+    }, if a == now { '\u{E73E}' } else { ' ' }, true, i == 0)).collect()
 }
 
 /// On the Start button: its picture, then the bar's own entries.
