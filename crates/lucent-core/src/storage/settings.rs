@@ -256,6 +256,12 @@ pub struct Settings {
     pub accent_controls: bool,
     /// « Onde sonore »: the playing app's level swells the glass bulge in the middle of the capsule (on by default).
     pub sound_wave: bool,
+    /// « Encoche dynamique »: a black notch at the top centre of the main screen (a widget dropped there joins it).
+    pub dynamic_notch: bool,
+    /// « Mode Legacy »: the original Lucent look (Segoe UI, clear liquid glass at its first settings, bulge, medium bar).
+    pub legacy_mode: bool,
+    /// The look Legacy mode replaced, JSON (font, theme, size, glass), put back when it is turned off.
+    pub legacy_backup: String,
     /// Quick Toggles: the switches the tile shows, in order (`wifi`, `bluetooth`, `hotspot`, `focus`, `mic`, `saver`,
     /// `dark`).
     pub quick_toggles: Vec<String>,
@@ -404,6 +410,9 @@ impl Default for Settings {
             clear_mode: false,
             accent_controls: false,
             sound_wave: true,
+            dynamic_notch: false,
+            legacy_mode: false,
+            legacy_backup: String::new(),
             app_icons: std::collections::BTreeMap::new(),
             game_mode: true,
             quick_toggles: ["wifi", "bluetooth", "hotspot", "focus"].map(String::from).to_vec(),

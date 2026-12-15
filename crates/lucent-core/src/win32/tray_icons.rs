@@ -890,6 +890,12 @@ fn open_target(t: &Target) -> Result<Outcome, String> {
     if clicked {
         return Ok(Outcome::Invoked);
     }
+    // Many apps open their window on a double click only (Windows Security, CompactGUI, NVIDIA app, Focusrite: #92).
+    // The single click was the first half: the second makes it a double click, before any relaunch (which shows
+    // « already running » in single-instance apps).
+    if tray_host::clickable(&lower) && answered(&t.pids, &lower, || tray_host::click(&lower, Click::Double)) {
+        return Ok(Outcome::Invoked);
+    }
     // Packaged apps (WindowsApps) cannot be started from their image path.
     let packaged = lower.contains("\\windowsapps\\");
     if !packaged && Path::new(&t.exe).is_file() && apps_enum::shell_open(&t.exe, None).is_ok() {

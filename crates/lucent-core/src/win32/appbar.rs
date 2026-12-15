@@ -19,10 +19,11 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, LWA_ALPHA, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
+    CreateWindowExW, DefWindowProcW, LWA_ALPHA, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetLayeredWindowAttributes,
     SetWindowPos, ShowWindow, WM_APP, WM_CLOSE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
@@ -124,9 +125,9 @@ fn appbar_data(hwnd: HWND) -> APPBARDATA {
 
 fn remove(hwnd: isize) {
     let mut abd = appbar_data(HWND(hwnd as *mut core::ffi::c_void));
-    unsafe {
+    super::tray_host::bypass_for_shell(|| unsafe {
         SHAppBarMessage(ABM_REMOVE, &mut abd);
-    }
+    });
 }
 
 /// Some band reserves screen space right now (« Réserver l'espace »).
@@ -232,8 +233,39 @@ fn create_window() -> Option<HWND> {
     }
 }
 
+fn work_area_reserves(band: &Band, rect: RECT) -> bool {
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let monitor = unsafe { MonitorFromRect(&band.monitor, MONITOR_DEFAULTTONEAREST) };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return true;
+    }
+    let w = info.rcWork;
+    match band.edge {
+        ABE_BOTTOM => w.bottom <= rect.top,
+        ABE_TOP => w.top >= rect.bottom,
+        ABE_LEFT => w.left >= rect.right,
+        _ => w.right <= rect.left,
+    }
+}
+
+/// Re-sync if Explorer dropped any reserved work-area band (e.g. after the taskbar switches to ABS_AUTOHIDE).
+pub fn verify_reserved() {
+    if super::taskbar::quitting() {
+        return;
+    }
+    let desired = DESIRED.lock();
+    if desired.is_empty() {
+        return;
+    }
+    let missing = desired.iter().any(|band| !work_area_reserves(band, band.proposed()));
+    drop(desired);
+    if missing {
+        super::sentinel::post_appbar_sync();
+    }
+}
+
 /// Sentinel thread only: register / move / remove appbars until they match the wanted bands. Each rect is set only when
-/// it changes (every ABM_SETPOS makes Windows resize all maximized windows), so a re-check is cheap and loop-free.
+/// it changes (or Explorer dropped the work-area reservation), so a re-check is cheap and loop-free.
 pub(crate) fn sync() {
     let desired = DESIRED.lock().clone();
     let mut changed = false;
@@ -255,30 +287,67 @@ pub(crate) fn sync() {
                 slot.applied = None;
                 continue;
             };
-            let mut abd = appbar_data(slot.hwnd);
-            if REGISTERED[i].load(Ordering::SeqCst) == 0 {
-                abd.uCallbackMessage = WM_APPBAR_NOTIFY;
-                unsafe {
-                    SHAppBarMessage(ABM_NEW, &mut abd);
-                }
-                REGISTERED[i].store(slot.hwnd.0 as isize, Ordering::SeqCst);
-                slot.applied = None;
-            }
-            abd.uEdge = band.edge;
-            abd.rc = band.proposed();
+            let proposed = band.proposed();
+            // Position on the target monitor *before* ABM_NEW / ABM_QUERYPOS / ABM_SETPOS: the shell looks up
+            // an appbar's monitor from its window, and create_window starts off-screen at (-32000, -32000).
             unsafe {
-                SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+                let _ = SetWindowPos(
+                    slot.hwnd,
+                    None,
+                    proposed.left,
+                    proposed.top,
+                    (proposed.right - proposed.left).max(1),
+                    (proposed.bottom - proposed.top).max(1),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
-            let rect = band_rect(band, abd.rc);
-            if slot.applied == Some(rect) {
+            let mut abd = appbar_data(slot.hwnd);
+            let mut rect = proposed;
+            super::tray_host::bypass_for_shell(|| {
+                if REGISTERED[i].load(Ordering::SeqCst) == 0 {
+                    abd.uCallbackMessage = WM_APPBAR_NOTIFY;
+                    unsafe {
+                        SHAppBarMessage(ABM_NEW, &mut abd);
+                    }
+                    REGISTERED[i].store(slot.hwnd.0 as isize, Ordering::SeqCst);
+                    slot.applied = None;
+                }
+                abd.uEdge = band.edge;
+                abd.rc = proposed;
+                unsafe {
+                    SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+                }
+                rect = band_rect(band, abd.rc);
+                if (rect.right <= rect.left || rect.bottom <= rect.top) && !work_area_reserves(band, proposed) {
+                    rect = proposed;
+                }
+            });
+            if slot.applied == Some(rect) && work_area_reserves(band, rect) {
                 continue;
             }
             icons.get_or_init(super::desktop_icons::snapshot);
             abd.rc = rect;
-            unsafe {
+            super::tray_host::bypass_for_shell(|| unsafe {
                 SHAppBarMessage(ABM_SETPOS, &mut abd);
-                // Kept on its band's monitor: the shell may look up an appbar's monitor from its window.
-                let _ = SetWindowPos(slot.hwnd, None, rect.left, rect.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                if !work_area_reserves(band, rect) {
+                    SHAppBarMessage(ABM_REMOVE, &mut abd);
+                    abd.uCallbackMessage = WM_APPBAR_NOTIFY;
+                    SHAppBarMessage(ABM_NEW, &mut abd);
+                    abd.uEdge = band.edge;
+                    abd.rc = rect;
+                    SHAppBarMessage(ABM_SETPOS, &mut abd);
+                }
+            });
+            unsafe {
+                let _ = SetWindowPos(
+                    slot.hwnd,
+                    None,
+                    rect.left,
+                    rect.top,
+                    (rect.right - rect.left).max(1),
+                    (rect.bottom - rect.top).max(1),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
             slot.applied = Some(rect);
             changed = true;
