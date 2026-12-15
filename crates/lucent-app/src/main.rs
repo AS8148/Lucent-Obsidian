@@ -2618,8 +2618,16 @@ impl App {
 
     /// Settings, centred on the main dock's monitor; opened again, it comes to the front (on `tab` if given).
     fn open_settings(&mut self, event_loop: &ActiveEventLoop, tab: Option<settings::Tab>) {
+        self.open_settings_row(event_loop, tab, None);
+    }
+
+    /// The same, landing on a known row of the table (`settings::setup_row`).
+    fn open_settings_row(&mut self, event_loop: &ActiveEventLoop, tab: Option<settings::Tab>, row: Option<usize>) {
         if let Some(p) = &mut self.settings_panel {
-            return p.show_tab(tab);
+            return match row {
+                Some(i) => p.show_row(i),
+                None => p.show_tab(tab),
+            };
         }
         let Some(bar) = self.bars.first() else { return };
         let Some((work, _)) = overlay::areas(hmonitor(&bar.monitor)) else { return };
@@ -2627,8 +2635,14 @@ impl App {
         // Settings is never excluded from capture nor backed by a live capture of the desktop: dwm.exe crashed (udwm.dll
         // access violation, the whole screen froze) as it opened with that big excluded window over a duplicated output.
         let scale = bar.scale;
-        match settings::SettingsPanel::new(event_loop, &mut self.gpus, work, scale, self.lang, false, secrets, tab.unwrap_or(settings::Tab::General)) {
-            Ok(p) => self.settings_panel = Some(p),
+        let tab = tab.or_else(|| row.and_then(settings::row_tab)).unwrap_or(settings::Tab::General);
+        match settings::SettingsPanel::new(event_loop, &mut self.gpus, work, scale, self.lang, false, secrets, tab) {
+            Ok(mut p) => {
+                if let Some(i) = row {
+                    p.show_row(i);
+                }
+                self.settings_panel = Some(p);
+            }
             Err(e) => eprintln!("lucent-obsidian: settings: {e}"),
         }
     }
@@ -3522,6 +3536,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Data(topic, _) if topic == "open:games" => self.open_settings(event_loop, Some(settings::Tab::Gaming)),
+            UserEvent::Data(topic, v) if topic == "open:setup" => {
+                if let Some(id) = v.as_str() {
+                    let row = settings::setup_row(id);
+                    self.open_settings_row(event_loop, None, row);
+                }
+            }
             UserEvent::Data(topic, v) if topic == "game:boosted" => {
                 self.boosted_at = Some(Instant::now());
                 // Never over the game: a new topmost window throws an exclusive fullscreen game back to the desktop.
