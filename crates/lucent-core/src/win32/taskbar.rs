@@ -10,14 +10,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetShellWindow, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    EnumWindows, FindWindowExW, GW_OWNER, GetShellWindow, GetWindow, IsWindowVisible, PostMessageW, SW_HIDE, SW_SHOWNA, ShowWindow, WM_CLOSE,
 };
-use windows::core::w;
+use windows::core::{BOOL, w};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -269,6 +269,40 @@ pub fn enforce_hidden() {
             }
         }
     }
+}
+
+/// Explorer turned auto-hide off by itself while the mode Lucent holds wants it on. It does that as it re-docks its
+/// taskbars after the screens changed (DisplayPort screens drop out for a few seconds when they wake up): back on its
+/// screen, the main taskbar finds a secondary one still registered as that edge's auto-hide bar from where it stood in
+/// between, gives auto-hide up and says so in a box (« Une barre d'outils est déjà masquée sur ce côté de l'écran »,
+/// measured 2026-12-15). The hidden taskbar then keeps its space reserved.
+pub fn auto_hide_dropped() -> bool {
+    !QUITTING.load(Ordering::SeqCst) && matches!(CURRENT_MODE.load(Ordering::SeqCst), 1 | 2) && get_state() & ABS_AUTOHIDE == 0
+}
+
+/// Closes that box, as its only button (OK) would: a dialog of Explorer's owned by one of its taskbars. Only meant for
+/// right after Explorer gave auto-hide up (`auto_hide_dropped`). True when one was closed.
+pub fn close_auto_hide_box() -> bool {
+    struct Ctx {
+        trays: Vec<isize>,
+        closed: bool,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lparam.0 as *mut Ctx) };
+        let owner = unsafe { GetWindow(hwnd, GW_OWNER) }.map_or(0, |o| o.0 as isize);
+        if owner != 0 && ctx.trays.contains(&owner) && unsafe { IsWindowVisible(hwnd) }.as_bool() && super::dock::class_name(hwnd) == "#32770" {
+            ctx.closed |= unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok();
+        }
+        BOOL(1)
+    }
+    let mut ctx = Ctx { trays: find_taskbars().iter().map(|h| h.0 as isize).collect(), closed: false };
+    if ctx.trays.is_empty() {
+        return false;
+    }
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.closed
 }
 
 /// Restore for good: the process is exiting.
