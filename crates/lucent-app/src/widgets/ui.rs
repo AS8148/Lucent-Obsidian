@@ -117,6 +117,8 @@ pub enum KeyIn {
     Text(String),
     Backspace,
     Enter,
+    /// Explicit elevation request, handled only for selected app results.
+    AdminEnter,
     Escape,
     Up,
     Down,

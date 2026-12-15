@@ -449,7 +449,7 @@ fn boost(host: &HostRef) {
 static FAILURES: OnceLock<HostRef> = OnceLock::new();
 
 /// A failed act: stderr and `act:failed` (a warning toast).
-fn report(what: &str, r: Result<(), String>) {
+pub(crate) fn report(what: &str, r: Result<(), String>) {
     if let Err(e) = r {
         eprintln!("lucent-obsidian: {what} failed: {e}");
         lucent_core::diagnostics::note(what, "error", &e);

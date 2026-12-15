@@ -1340,7 +1340,8 @@ pub fn launch_elevated(target: &str) -> Result<(), String> {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
         let file = if target.starts_with(APPS_FOLDER_PREFIX) {
-            desktop_exe(&target).ok_or("Store apps cannot run as administrator")?
+            // A packaged desktop app (Terminal, Notepad) has Windows' own « runas » verb; a UWP app answers with an error.
+            desktop_exe(&target).unwrap_or(target)
         } else {
             target
         };

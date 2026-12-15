@@ -99,6 +99,29 @@ pub(super) enum Item {
     Web(String),
 }
 
+/// Only a selected desktop app supplies the launch target. Never interpret the query,
+/// file suggestions, a URL, or a typed command as an elevation request.
+pub(super) fn can_elevate(target: &str) -> bool {
+    if let Some(id) = target.strip_prefix(lucent_core::win32::apps_enum::APPS_FOLDER_PREFIX) {
+        return !id.is_empty() && !id.contains("_crx_");
+    }
+    let path = std::path::Path::new(target);
+    path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("lnk"))
+}
+
+fn admin_target(item: &Item) -> Option<&str> {
+    match item {
+        Item::App { path, .. } if can_elevate(path) => Some(path),
+        _ => None,
+    }
+}
+
+pub(super) fn admin_button(ui: &mut Ui, r: [f32; 4], cy: f32) -> bool {
+    let end = if ui.cx.rtl { r[0] } else { r[0] + r[2] };
+    let label = lucent_core::i18n::ui(ui.cx.lang, "menu.runAsAdmin");
+    ui.pill_button(end, cy, label, 12.0, !ui.cx.rtl).1
+}
+
 /// The query really says this command (a computed value, a setting in words, a path, a whole command word), not a guess
 /// from its first letters: the Start menu runs it on Enter before a loosely matching app.
 pub(super) fn said(item: &Item, q: &str) -> bool {
@@ -504,6 +527,14 @@ impl DockWidget for Search {
                     self.selected = (self.selected + items.len() - 1) % items.len();
                     self.armed = None;
                 }
+                KeyIn::AdminEnter => {
+                    if let Some(target) = items.get(self.selected).and_then(admin_target) {
+                        ui.act(Act::RunAsAdmin(target.into()));
+                        self.query.clear();
+                        ui.close_flyout = true;
+                        break;
+                    }
+                }
                 KeyIn::Enter => {
                     if let Some(item) = items.get(self.selected.min(items.len().saturating_sub(1))).cloned() {
                         if self.run(ui, &item) {
@@ -581,6 +612,16 @@ impl DockWidget for Search {
             }
         }
         y += list_h + 6.0;
+        if let Some(target) = items.get(self.selected).and_then(admin_target) {
+            let label = lucent_core::i18n::bi(cx.lang, "Ctrl + Maj + Entrée", "Ctrl + Shift + Enter");
+            ui.label(label, small, 400, ui.at(r, 0.0, 126.0), 126.0, y + 13.0, Align::Start, muted_c);
+            if admin_button(ui, r, y + 13.0) {
+                ui.act(Act::RunAsAdmin(target.into()));
+                self.query.clear();
+                ui.close_flyout = true;
+            }
+            return y + 27.0 - r[1];
+        }
         ui.label(cx.t("search.hint"), small, 400, r[0], r[2], y + 8.0, Align::Start, faint);
         y + 16.0 - r[1]
     }
@@ -597,6 +638,19 @@ impl DockWidget for Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_is_only_available_on_a_selected_desktop_app() {
+        let app = |s: &str| Item::App { path: s.into(), name: "test".into(), folder: None };
+        for path in [r"C:\Windows\System32\cmd.exe", r"C:\Apps\A shortcut.LNK", r"shell:AppsFolder\desktop.app", r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"] {
+            assert_eq!(admin_target(&app(path)), Some(path));
+        }
+        for path in ["cmd", "game:", "https://example.com/app.exe", r"C:\Docs\note.txt", r"C:\Apps\Site.url", r"shell:AppsFolder\Chrome._crx_abc"] {
+            assert_eq!(admin_target(&app(path)), None);
+        }
+        assert_eq!(admin_target(&Item::Web("cmd".into())), None);
+        assert_eq!(admin_target(&Item::File { name:"cmd".into(), path:r"C:\Downloads\cmd.exe".into(), is_dir:false }), None);
+    }
 
     #[test]
     fn paths_urls_and_commands_are_told_apart() {

@@ -587,8 +587,34 @@ unsafe extern "system" fn watch_proc(
     }
 }
 
+/// The localized Start shortcut is usually named "Command Prompt" or "Invite de
+/// commandes". An exact cmd query should still find Windows' own executable.
+fn command_prompt(query: &str) -> Option<AppHit> {
+    let query = query.trim();
+    if !query.eq_ignore_ascii_case("cmd") && !query.eq_ignore_ascii_case("cmd.exe") {
+        return None;
+    }
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&buf[..len])).join("cmd.exe");
+    if !path.is_file() {
+        return None;
+    }
+    Some(AppHit { name: "cmd.exe".into(), path: path.to_string_lossy().into_owned(), kind: AppKind::App, folder: Some("Windows".into()) })
+}
+
 pub fn search(query: &str) -> Vec<AppHit> {
-    rank(&index(), query, MAX_RESULTS)
+    let mut hits = rank(&index(), query, MAX_RESULTS);
+    if let Some(cmd) = command_prompt(query) {
+        hits.retain(|h| !h.path.eq_ignore_ascii_case(&cmd.path));
+        hits.insert(0, cmd);
+        hits.truncate(MAX_RESULTS);
+    }
+    hits
 }
 
 /// Every indexed app, A to Z by folded name (the Start menu's All apps list).
@@ -787,6 +813,20 @@ mod tests {
 
     fn names(hits: &[AppHit]) -> Vec<&str> {
         hits.iter().map(|h| h.name.as_str()).collect()
+    }
+
+    #[test]
+    fn cmd_alias_is_exact_and_points_to_the_system_executable() {
+        for q in ["cmd", " CMD.EXE ", "Cmd"] {
+            let hit = command_prompt(q).unwrap();
+            let path = Path::new(&hit.path);
+            assert!(path.is_absolute() && path.is_file());
+            assert_eq!(path.file_name().unwrap(), "cmd.exe");
+            assert_eq!(hit.kind, AppKind::App);
+        }
+        for q in ["cmd /c", "cmd.exe extra", "mycmd", "cmd.lnk", "cmd.exe.bak"] {
+            assert!(command_prompt(q).is_none());
+        }
     }
 
     #[test]

@@ -559,7 +559,9 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
             Command::PinStart { .. } | Command::UnpinStart(_) => Ok(()),
             Command::PickFramePicture(_) | Command::PickAppIcon(_) | Command::ResetAppIcon(_) | Command::FloatPicture(_) | Command::FloatNew | Command::SaveNote(..) | Command::SetSpan(..) => Ok(()),
         };
-        if let Err(e) = result {
+        if matches!(cmd, Command::RunAsAdmin(_)) {
+            widgets::act::report("run as administrator", result);
+        } else if let Err(e) = result {
             eprintln!("lucent-obsidian: {cmd:?} failed: {e}");
         }
         let _ = wake.send(());
@@ -4383,6 +4385,7 @@ fn key_in(event: &winit::event::KeyEvent, mods: ModifiersState) -> Option<KeyIn>
         WKey::Named(NamedKey::Home) if mods.shift_key() => Some(KeyIn::SelHome),
         WKey::Named(NamedKey::End) if mods.shift_key() => Some(KeyIn::SelEnd),
         WKey::Named(NamedKey::End) => Some(KeyIn::End),
+        WKey::Named(NamedKey::Enter) if ctrl && shift && !mods.alt_key() && !mods.super_key() => (!event.repeat).then_some(KeyIn::AdminEnter),
         WKey::Named(NamedKey::Enter) => Some(KeyIn::Enter),
         WKey::Named(NamedKey::Escape) => Some(KeyIn::Escape),
         WKey::Named(NamedKey::ArrowUp) => Some(KeyIn::Up),
