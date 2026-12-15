@@ -13,6 +13,26 @@ use crate::ui::menu;
 use crate::ui::paint::{Align, Painter};
 use crate::ui::theme::{Body, Theme, lighten, rgba, with_alpha};
 
+/// The Lucide icon (`ui::lucide::ICONS`) the 2.x web bar drew where the native bar draws a Segoe Fluent glyph.
+pub fn lucide_for(g: char) -> Option<&'static str> {
+    use glyph::*;
+    const MAP: &[(char, &str)] = &[
+        (WIFI, "wifi"), (ETHERNET, "ethernet-port"), (BLUETOOTH, "bluetooth"), (HOTSPOT, "radio-tower"), (MOON, "moon"),
+        (SUN, "sun"), (CLOUD, "cloud"), (BOLT, "zap"), (SUNRISE, "sunrise"), (GLOBE, "globe"), (KEYBOARD, "keyboard"),
+        (MIC, "mic"), (VOLUME[0], "volume"), (VOLUME[1], "volume-1"), (VOLUME[2], "volume-2"), (VOLUME[3], "volume-2"),
+        (MUTE, "volume-x"), (PLAY, "play-fill"), (PAUSE, "pause-fill"), (PREV, "skip-back-fill"), (NEXT, "skip-forward-fill"),
+        (MUSIC, "music"), (CALENDAR, "calendar"), (CPU, "cpu"), (RAM, "memory-stick"), (GPU, "gpu"), (TEMP, "thermometer"),
+        (GAME, "gamepad-2"), (CODE, "code"), (PASTE, "clipboard"), (NOTE, "sticky-note"), (DESKTOPS, "layout-grid"),
+        (DELETE, "trash-2"), (PIN, "pin"), (UNPIN, "pin-off"), (POWER, "power"), (ADD, "plus"), (CLOSE, "x"),
+        (REFRESH, "rotate-cw"), (SETTINGS, "settings"), (UP, "chevron-up"), (DOWN, "chevron-down"), (SEARCH, "search"),
+        (BATTERY, "battery-full"), (CHARGING, "battery-charging"), (DOC, "file"), (FOLDER, "folder"), (DRIVE, "hard-drive"),
+        (USB, "usb"), (HISTORY, "history"), (FLAG, "flag"), (CHECK, "check"), (LIST, "list"), (LAYERS, "layers"),
+        (PHOTO, "image"), (PULSE, "activity"), (INBOX, "inbox"), (OPEN, "external-link"), (TIMER, "timer"),
+        (LOCK, "lock"), (UNLOCK, "lock-open"),
+    ];
+    MAP.iter().find(|(c, _)| *c == g).map(|(_, n)| *n)
+}
+
 /// `--lb-green / amber / red / purple` (dark themes).
 pub const GREEN: Rgba = rgba(0x30, 0xD1, 0x58, 1.0);
 pub const AMBER: Rgba = rgba(0xFF, 0xB3, 0x40, 1.0);
@@ -78,6 +98,8 @@ pub mod glyph {
     pub const INBOX: char = '\u{E8D1}';
     pub const OPEN: char = '\u{E8A7}';
     pub const TIMER: char = '\u{E916}';
+    pub const LOCK: char = '\u{E72E}';
+    pub const UNLOCK: char = '\u{E785}';
     pub const DOWNLOAD: char = '\u{E896}';
     pub const FIRE: char = '\u{ECAD}';
     pub const BELL: char = '\u{EA8F}';
@@ -240,13 +262,26 @@ pub fn inside(r: [f32; 4], p: (f32, f32)) -> bool {
     p.0 >= r[0] && p.0 < r[0] + r[2] && p.1 >= r[1] && p.1 < r[1] + r[3]
 }
 
-/// Quads `flyout_card` draws (shadow, body, sheen).
-pub fn flyout_card(p: &mut Painter, t: &Theme, r: [f32; 4], a: f32) {
+/// The live glass behind the open cards.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CardGlass {
+    /// How much of it shows, 0 (a near-opaque card: no capture yet, or a solid theme) .. 1.
+    pub shown: f32,
+    /// Smoke over it, 0..1: more on a bright desktop, so the white type holds.
+    pub smoke: f32,
+}
+
+/// Quads `flyout_card` draws (shadow, body, sheen): `solid` is the body's opacity without glass. Over live glass the card
+/// is only a smoke: the renderer draws the glass itself, with its own shadow, rim and sheen.
+pub fn flyout_card(p: &mut Painter, t: &Theme, r: [f32; 4], a: f32, solid: f32, glass: CardGlass) {
     let [x, y, w, h] = r;
-    p.quad(Quad::new(x, y + 6.0, w, h, [0.0, 0.0, 0.0, t.shadow.max(0.12)]).radius(menu::RADIUS).soft(12.0).opacity(a));
-    let fill = [t.menu[0], t.menu[1], t.menu[2], t.menu[3].max(0.94)];
-    p.quad(Quad::new(x, y, w, h, fill).radius(menu::RADIUS).border(1.0, t.border).opacity(a));
-    if t.sheen[0] > 0.0 {
+    let flat = 1.0 - glass.shown;
+    p.quad(Quad::new(x, y + 6.0, w, h, [0.0, 0.0, 0.0, t.shadow.max(0.12) * flat]).radius(menu::RADIUS).soft(12.0).opacity(a));
+    let fill = [t.menu[0], t.menu[1], t.menu[2], solid * flat + glass.smoke * glass.shown];
+    let edge = [t.border[0], t.border[1], t.border[2], t.border[3] * (0.3 + 0.7 * flat)];
+    p.quad(Quad::new(x, y, w, h, fill).radius(menu::RADIUS).border(1.0, edge).opacity(a));
+    if t.sheen[0] * flat > 0.0 {
+        let a = a * flat;
         let white = |v: f32| [1.0, 1.0, 1.0, v];
         p.quad(Quad::new(x, y, w, h, [1.0; 4]).radius(menu::RADIUS).ramp(0.0, [0.0, t.sheen[2], 1.0], [white(t.sheen[0]), white(t.sheen[1]), white(0.0)]).opacity(a));
     }
@@ -564,19 +599,16 @@ impl<'a> Ui<'a> {
         true
     }
 
-    /// The same, cropped instead of stretched: the cover keeps its shape and overflows the rect (the notch).
-    pub fn picture_blurred_cropped(&mut self, key: &str, src: &str, r: [f32; 4], radius: f32, lod: f32) -> bool {
-        let Some((layer, b)) = self.cx.pictures.peek(key) else {
-            self.pictures.push((key.to_string(), src.to_string()));
-            return false;
-        };
-        self.pictures.push((key.to_string(), String::new()));
-        let (rect, uv) = fit_picture(r, b, true);
-        self.quad(Quad::new(rect[0], rect[1], rect[2], rect[3], [0.0; 4]).radius(radius).picture(layer, uv).blurred(lod));
-        true
-    }
-
     pub fn glyph(&mut self, g: char, size: f32, cx: f32, cy: f32, color: Rgba) {
+        // « Mode Legacy »: the 2.x web bar's Lucide icon in place of the Segoe Fluent glyph (the glyph until it is loaded).
+        if self.cx.settings.legacy_mode {
+            if let Some(name) = lucide_for(g) {
+                let s = size * 1.05;
+                if self.loaded_mask(&crate::ui::icons::lucide_key(name), [cx - s / 2.0, cy - s / 2.0, s, s], color) {
+                    return;
+                }
+            }
+        }
         let c = self.fade(color);
         self.p.glyph(self.m, g, size, cx, cy, c);
     }
@@ -671,9 +703,23 @@ impl<'a> Ui<'a> {
         self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on, Self::SILVER_TRACK)
     }
 
-    /// The Settings window's larger switch, 46 x 26 (`x` = its start).
+    /// The Settings window's larger switch, 46 x 26 (`x` = its start): the 2.x gel (recessed track, emerald fill, white sphere thumb).
     pub fn toggle_large(&mut self, x: f32, cy: f32, on: bool) -> bool {
-        self.lens_switch([x, cy - crate::widgets::ls(13.0), 46.0, 26.0], on, Self::SILVER_TRACK)
+        let r = [x, cy - crate::widgets::ls(13.0), 46.0, 26.0];
+        let p = self.switch_travel(r, on);
+        let rad = r[3] / 2.0;
+        let mix = |a: f32, b: f32| a + (b - a) * p;
+        let gel = |k: f32| [mix(0.0, 0.2 * k), mix(0.0, 0.68 * k), mix(0.0, 0.42 * k), mix(0.3, 1.0)];
+        self.quad(Quad::new(r[0], r[1], r[2], r[3], [0.0; 4]).radius(rad).ramp(0.0, [0.0, 0.5, 1.0], [gel(0.82), gel(1.0), gel(1.12)]).border(1.0, [1.0, 1.0, 1.0, mix(0.14, 0.22)]));
+        // Inner shadow along the top edge: the track sits in the card.
+        self.quad(Quad::new(r[0] + 2.0, r[1] + 1.0, r[2] - 4.0, 6.0, [0.0, 0.0, 0.0, 0.25]).radius(3.0).soft(2.0));
+        let f = if self.rtl() { 1.0 - p } else { p };
+        let k = r[3] - 4.0;
+        let kx = r[0] + 2.0 + (r[2] - 4.0 - k) * f;
+        self.quad(Quad::new(kx, r[1] + 3.5, k, k, [0.0, 0.0, 0.0, 0.35]).radius(k / 2.0).soft(3.0));
+        self.quad(Quad::new(kx, r[1] + 2.0, k, k, [0.0; 4]).radius(k / 2.0).ramp(0.0, [0.0, 0.5, 1.0], [[1.0; 4], [0.96, 0.96, 0.97, 1.0], [0.86, 0.87, 0.89, 1.0]]));
+        self.a11y_kind.set(Kind::Switch(on));
+        self.clicked([r[0] - 4.0, r[1] - 4.0, r[2] + 8.0, r[3] + 8.0])
     }
 
     /// The Start menu's switch, 36 x 20.
@@ -683,11 +729,8 @@ impl<'a> Ui<'a> {
         self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on, off)
     }
 
-    const SILVER_TRACK: [Rgba; 3] = [[0.93, 0.94, 0.96, 0.96], [0.84, 0.85, 0.88, 0.95], [0.76, 0.77, 0.81, 0.95]];
-
-    /// Every switch: a smoky glass pill and a clear glass lens, taller than the pill, that slides over it and lights
-    /// a glowing core when on (accent underglow beneath). The lens eases across in ~0.2 s.
-    fn lens_switch(&mut self, r: [f32; 4], on: bool, off: [Rgba; 3]) -> bool {
+    /// A switch's eased travel 0..1 (~0.2 s), keyed by its place.
+    fn switch_travel(&mut self, r: [f32; 4], on: bool) -> f32 {
         // Keyed by place: a scrolled switch gets a new key and simply starts at rest.
         let key = self.id_base ^ ((r[0].round() as i64 as u64) << 32) ^ (r[1].round() as i64 as u64) ^ 0x5717_c400;
         let target = if on { 1.0 } else { 0.0 };
@@ -706,6 +749,15 @@ impl<'a> Ui<'a> {
             self.input.anim.clear();
         }
         self.input.anim.insert(key, (p, now));
+        p
+    }
+
+    const SILVER_TRACK: [Rgba; 3] = [[0.93, 0.94, 0.96, 0.96], [0.84, 0.85, 0.88, 0.95], [0.76, 0.77, 0.81, 0.95]];
+
+    /// Every switch: a smoky glass pill and a clear glass lens, taller than the pill, that slides over it and lights
+    /// a glowing core when on (accent underglow beneath). The lens eases across in ~0.2 s.
+    fn lens_switch(&mut self, r: [f32; 4], on: bool, off: [Rgba; 3]) -> bool {
+        let p = self.switch_travel(r, on);
         let mix = |a: [f32; 4], b: [f32; 4]| [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p, a[2] + (b[2] - a[2]) * p, a[3] + (b[3] - a[3]) * p];
         let rad = r[3] / 2.0;
         // On = the accent colour (any hue picked in Settings), shaded from lit top to deep bottom.
@@ -976,8 +1028,38 @@ impl<'a> Ui<'a> {
             } else {
                 ui.text(text, size, 400, l, cy, text_c);
             }
-            let x = x_of(ui, l, caret.at).clamp(r[0], r[0] + r[2] - 1.5);
+            let x = caret_x(x_of(ui, l, caret.at), r[0], r[2]);
             ui.quad(Quad::new(x, cy - size * 0.6, 1.5, size * 1.2, accent));
         });
+    }
+}
+
+/// A caret kept inside its field. Not `clamp`: a card's first frame can be too narrow for its view, the field's width
+/// is then negative, and `clamp` panics on it.
+pub fn caret_x(x: f32, left: f32, width: f32) -> f32 {
+    x.min(left + width - 1.5).max(left)
+}
+
+#[cfg(test)]
+mod caret_bounds {
+    #[test]
+    fn a_field_with_no_room_keeps_its_caret_at_the_start() {
+        assert_eq!(super::caret_x(405.0, 405.0, -116.0), 405.0);
+        assert_eq!(super::caret_x(50.0, 10.0, 100.0), 50.0);
+        assert_eq!(super::caret_x(500.0, 10.0, 100.0), 108.5);
+        assert_eq!(super::caret_x(0.0, 10.0, 100.0), 10.0);
+    }
+}
+
+#[cfg(test)]
+mod legacy_icons {
+    #[test]
+    fn every_legacy_glyph_has_its_lucide_icon() {
+        for g in (0xE700u32..0xF900).filter_map(char::from_u32) {
+            if let Some(name) = super::lucide_for(g) {
+                assert!(crate::ui::lucide::ICONS.iter().any(|(n, _)| *n == name), "{name} is not in ui::lucide");
+                assert!(crate::ui::icons::lucide_mips(name).is_some(), "{name} does not rasterize");
+            }
+        }
     }
 }

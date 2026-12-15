@@ -196,20 +196,28 @@ impl Panel {
         }
     }
 
-    /// A new desktop frame behind the card: refract it.
+    /// A new desktop frame behind the card (or a new `view`): refract it.
     pub fn on_frame(&mut self) {
         let Some(label) = self.live.clone() else { return };
-        let card = self.card_screen();
+        // The glass maps `inner` onto the drawn shape (the notch's `view`, not its whole window-sized card), 1:1 with the
+        // screen: unclamped, so the notch's tuck above the screen edge stays off screen instead of shifting the image.
+        let (pos, scale, v) = (self.pos, self.scale, self.shape());
         let renderer = &mut self.renderer;
         let got = lucent_core::graphics::dxgi_capture::with_extra(&label, |f| {
             renderer.upload(f.width, f.height, &f.bgra);
-            let x = (card.left - f.origin[0]).clamp(0, f.width as i32) as u32;
-            let y = (card.top - f.origin[1]).clamp(0, f.height as i32) as u32;
-            let inner = [x, y, ((card.right - card.left).max(0) as u32).min(f.width - x), ((card.bottom - card.top).max(0) as u32).min(f.height - y)];
-            (inner, crate::pill_luminance(&f.bgra, f.width, inner))
+            let inner = shape_in_frame(pos, scale, v, f.origin);
+            // Luminance over the part of the shape the frame holds.
+            let x = (inner[0].max(0.0) as u32).min(f.width);
+            let y = (inner[1].max(0.0) as u32).min(f.height);
+            let on = [x, y, ((inner[0] + inner[2]).max(0.0) as u32).min(f.width).saturating_sub(x), ((inner[1] + inner[3]).max(0.0) as u32).min(f.height).saturating_sub(y)];
+            (inner, crate::pill_luminance(&f.bgra, f.width, on))
         });
         let Some((inner, lum)) = got else { return };
-        self.inner = inner.map(|v| v as f32);
+        // Live glass is excluded from screenshots: this line is the proof a card gets its capture.
+        if cfg!(debug_assertions) && !self.is_live() {
+            eprintln!("lucent-obsidian: {label} first frame");
+        }
+        self.inner = inner;
         self.lum = lum;
         self.dirty = true;
         self.window.request_redraw();
@@ -264,6 +272,8 @@ impl Panel {
             self.view = view;
             self.sync_region();
             self.dirty = true;
+            // The held frame, re-mapped onto the new shape (the notch grows without a new capture).
+            self.on_frame();
         }
     }
 
@@ -298,7 +308,11 @@ impl Panel {
     pub fn show(&mut self) {
         if !self.shown {
             self.shown = true;
-            overlay::show_at_level(self.hwnd, self.topmost);
+            if self.topmost {
+                overlay::show_float(self.hwnd);
+            } else {
+                overlay::show_at_level(self.hwnd, false);
+            }
             self.dirty = true;
             self.window.request_redraw();
         }
@@ -455,7 +469,7 @@ impl Panel {
             self.dirty = false;
             self.last_scene = scene;
             self.window.pre_present_notify();
-            self.renderer.render(&glass, &p.quads, &p.texts, (p.quads.len(), p.texts.len()));
+            self.renderer.render(&glass, &[], &p.quads, &p.texts, (p.quads.len(), p.texts.len()));
         }
         out
     }
@@ -468,7 +482,8 @@ impl Panel {
             // Thick frosted glass: the deepest blur, a dark veil, no refraction or rim lensing, gentle colour.
             lucent_render::Frost { refraction: 0.0, clarity: 0.0, rim: 0.3, vibrancy: 1.2, tint: 0.42, ..frost_preset(&t.id, 0.75) }
         } else {
-            frost_preset(&t.id, style.settings.glass_frost_level as f32)
+            let f = frost_preset(&t.id, style.settings.glass_frost_level as f32);
+            lucent_render::Frost { refraction: f.refraction * style.settings.glass_refraction as f32, ..f }
         };
         // Live: the iOS glass over what is behind, softened over bright backdrops like the dock.
         let lum = if live { (10.0 * crate::smoothstep(0.4, 0.8, self.lum)).round() / 10.0 } else { 0.0 };
@@ -505,10 +520,30 @@ impl Panel {
 impl Drop for Panel {
     fn drop(&mut self) {
         crate::overlay::keep_on_top(self.hwnd, false);
+        crate::overlay::mark_notch(self.hwnd, false);
         crate::overlay::keep_on_desktop(self.hwnd, false);
         // A floating card that closes ends its own capture thread.
         if let Some(l) = self.live.take() {
             lucent_core::graphics::dxgi_capture::clear_overlay(&l);
         }
+    }
+}
+
+/// Where the drawn shape (`v`, CSS px inside the card at `pos`, screen px) lies in a captured frame whose top-left pixel is
+/// at `origin` (screen px): `[x, y, w, h]` frame px, not clamped (a part off the frame is off screen).
+fn shape_in_frame(pos: (i32, i32), scale: f64, v: [f32; 4], origin: [i32; 2]) -> [f32; 4] {
+    let x = pos.0 as f64 + v[0] as f64 * scale - origin[0] as f64;
+    let y = pos.1 as f64 + v[1] as f64 * scale - origin[1] as f64;
+    [x as f32, y as f32, (v[2] as f64 * scale) as f32, (v[3] as f64 * scale) as f32]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_notch_pill_samples_only_what_is_behind_it() {
+        // A 900x230 notch card hung 25 px above a 1.25x screen, its 230x52 pill centred at the top; the frame was read
+        // from the screen top (clamped) with a 64 px margin on the sides.
+        let inner = super::shape_in_frame((750, -25), 1.25, [335.0, 0.0, 230.0, 52.0], [686, 0]);
+        assert_eq!(inner, [482.75, -25.0, 287.5, 65.0]);
     }
 }

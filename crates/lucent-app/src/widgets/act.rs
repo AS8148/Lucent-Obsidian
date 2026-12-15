@@ -196,6 +196,8 @@ pub enum Act {
     FloatCopy(String),
     /// The desktop widgets menu: show or remove this widget's desktop card (answered as `desk:toggle`).
     DeskWidget(String),
+    /// « Paramètres du widget »: (instance, key, value) saved in `widget_options`.
+    WidgetOption(String, &'static str, String),
     /// Image files dropped on the dock (outside the shelf): each one floats.
     FloatFiles(Vec<String>),
     /// Refetch every configured provider (accounts, places or handles changed).
@@ -653,6 +655,9 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
                 },
             })
         }
+        Act::WidgetOption(inst, key, v) => edit_settings(host, |s| {
+            s.widget_options.entry(inst).or_default().insert(key.into(), v);
+        }),
         Act::AddWidget(id) => emit("widget:add", Value::String(id.into())),
         Act::Rates => {
             let host = host.clone();

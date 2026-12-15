@@ -31,6 +31,21 @@ use crate::ui::drag;
 pub const PAD: f32 = 23.0;
 /// Leave space for hover labels, the magnified row and shadows without resizing.
 const COMPACT_ROOM: f32 = 70.0;
+/// The music's tallest crest, at « Intensité de la bulle » 200 % (CSS px): with the cursor's droplet and the glass's shadow it
+/// stays inside the room the window keeps beyond the bar (`PAD + COMPACT_ROOM`).
+pub const WAVE_MAX: f32 = 74.0;
+
+/// Height of the music's crests (CSS px): the slider scales it, the beat (0..2) drives it.
+fn wave_height(beat: f32, strength: f32) -> f32 {
+    WAVE_MAX * strength.clamp(0.0, 2.0) / 2.0 * (beat / 2.0).clamp(0.0, 1.0).powf(0.8)
+}
+
+/// A player turned down low moves the glass as much as a loud one: `top` = its loudest level of the last seconds.
+/// At most x5, so near silence stays still.
+fn beat_gain(top: f32) -> f32 {
+    (0.8 / top.max(0.01)).clamp(1.0, 5.0)
+}
+
 /// A preview card, its lift and shadow, or a widget drop.
 const POPUP_ROOM: f32 = 198.0;
 /// Keep the same swapchain across quick reopens of the Start menu.
@@ -329,6 +344,8 @@ pub struct Frame {
     pub texts: Vec<TextDraw>,
     /// The first quad and text of the menu / preview layer, drawn over everything before it.
     pub over: (usize, usize),
+    /// The open flyout and menu (window CSS px, opacity): live glass goes behind them.
+    pub cards: Vec<([f32; 4], f32)>,
     /// Something is still animating: draw again next refresh.
     pub moving: bool,
     /// Nothing moves, but draw again after this long (s): the preview card's hover delay, a widget's clock.
@@ -378,6 +395,8 @@ pub struct Dock {
     pub beat: f32,
     /// Slow average of the music level: a beat is the level jumping above it.
     beat_avg: f32,
+    /// Its loudest level lately (`beat_gain`).
+    beat_top: f32,
     /// Where the music's bulges are along the bar (radians).
     beat_phase: f32,
     label: f32,
@@ -531,6 +550,7 @@ impl Dock {
             droplet: Droplet::new(size.height),
             beat: 0.0,
             beat_avg: 0.0,
+            beat_top: 0.0,
             beat_phase: 0.0,
             settings,
             lang,
@@ -1442,6 +1462,8 @@ impl Dock {
         // Perceptual curve. The level alone only breathes: the bulge jumps on each kick (the level rising above its
         // own ~0.5 s average) on top of a body that follows the loudness, and can swell past the cursor droplet.
         let v = lucent_core::win32::meter::level(&source).sqrt();
+        self.beat_top = v.max(self.beat_top * (-dt / 8.0).exp());
+        let v = v * beat_gain(self.beat_top);
         self.beat_avg += (v - self.beat_avg) * (1.0 - (-dt * 4.0).exp());
         let kick = (v - self.beat_avg).max(0.0);
         let target = if on { (1.1 * v + 10.0 * kick).min(2.0) } else { 0.0 };
@@ -1454,8 +1476,7 @@ impl Dock {
 
     /// The glass droplet under the cursor, and the music's bulges all along the capsule.
     fn hover(&self) -> Hover {
-        // The slider's 100 % is a 5x swell (200 % = 1000 %): its old range read too faint.
-        Hover { wave: self.beat * self.settings.music_bulge.clamp(0.0, 2.0) as f32 * 5.0, phase: self.beat_phase, ..self.droplet.hover() }
+        Hover { wave: wave_height(self.beat, self.settings.music_bulge as f32), phase: self.beat_phase, ..self.droplet.hover() }
     }
 
     /// Â« Mode Clear Â»: the bar's own capsule is gone (main.rs draws it at opacity 0); the Start button, the open-apps
@@ -1832,7 +1853,10 @@ impl Dock {
             }
         }
         let wake = [wake, wave_wake].into_iter().flatten().reduce(f32::min);
-        Frame { pill: self.screen_pill(), hover: if self.side() { Hover::default() } else { self.hover() }, quads, texts, over, moving, wake: if moving { None } else { wake }, acts, focus, load_icons, load_pictures }
+        // A menu over a flyout is opaque (`paint_menu`): no glass of its own.
+        let menu = self.menu.as_ref().filter(|_| self.widgets.flyout.is_none()).map(|m| (m.rect, 1.0));
+        let cards = self.widgets.card.into_iter().chain(menu).filter_map(|(r, a)| Some((self.to_window(r)?, a * fade))).collect();
+        Frame { cards, pill: self.screen_pill(), hover: if self.side() { Hover::default() } else { self.hover() }, quads, texts, over, moving, wake: if moving { None } else { wake }, acts, focus, load_icons, load_pictures }
     }
 
     fn pressed(&self, key: &Key) -> bool {
@@ -1851,7 +1875,9 @@ impl Dock {
         let most = if round { r[2].min(r[3]) / 2.0 } else { start_radius(r[2], r[3]) };
         let radius = if round { most } else { (widgets::card_radius(self.radius() + self.start_room(node.w) / 2.0, &self.size) * k).min(most) };
         // The glass tile's rim is a picture: its corners follow in steps, one picture each.
-        let glass = is_glass(t) && self.media.is_none();
+        // « Mode Legacy »: the 2.x button (card, thin border, vector capsule), not the glass stone.
+        let legacy = self.settings.legacy_mode;
+        let glass = is_glass(t) && self.media.is_none() && !legacy;
         let (rim, rim_radius) = rim_step(most / r[2].min(r[3]).max(1.0));
         let radius = if glass { rim_radius * r[2].min(r[3]) } else { radius };
         let hover = hovered == Some(&Key::Start);
@@ -1907,7 +1933,7 @@ impl Dock {
             }
             return;
         }
-        if let Some(key) = start_capsule(t) {
+        if let Some(key) = start_capsule(t).filter(|_| !legacy || t.icon_theme) {
             if let Some(layer) = self.icons.peek(&key) {
                 // The capsule at the tile's own size, centred: a wider button only stretches its tile.
                 let side = r[3];
@@ -2118,17 +2144,10 @@ impl Dock {
     fn paint_menu(&self, p: &mut Painter, m: &mut dyn Measure) {
         let Some(menu) = &self.menu else { return };
         let t = &self.theme;
-        let [x, y, w, h] = menu.rect;
         let rtl = self.rtl();
-        p.quad(Quad::new(x, y + 6.0, w, h, [0.0, 0.0, 0.0, t.shadow.max(0.12)]).radius(menu::RADIUS).soft(12.0));
-        // shortcut: menus are a near-opaque panel, not refracted glass (the capture only covers the capsule); Step 2b
-        // can widen the capture while a menu is open and run the composite over its rect.
         // Over an open flyout: opaque, or its white texts show through faintly.
-        let fill = [t.menu[0], t.menu[1], t.menu[2], if self.widgets.flyout.is_some() { 1.0 } else { t.menu[3].max(0.94) }];
-        p.quad(Quad::new(x, y, w, h, fill).radius(menu::RADIUS).border(1.0, t.border));
-        if t.sheen[0] > 0.0 {
-            p.quad(Quad::new(x, y, w, h, [1.0; 4]).radius(menu::RADIUS).ramp(0.0, [0.0, t.sheen[2], 1.0], [[1.0, 1.0, 1.0, t.sheen[0]], [1.0, 1.0, 1.0, t.sheen[1]], [1.0, 1.0, 1.0, 0.0]]));
-        }
+        let (solid, glass) = if self.widgets.flyout.is_some() { (1.0, Default::default()) } else { (t.menu[3].max(0.94), self.widgets.glass) };
+        widgets::ui::flyout_card(p, t, menu.rect, 1.0, solid, glass);
         for s in &menu.seps {
             p.quad(Quad::new(s[0], s[1], s[2], s[3], t.track));
         }
@@ -2801,7 +2820,7 @@ impl Dock {
             (None, Some(Key::Widget(k))) => {
                 let name = self.widgets.items.get(*k).map_or("", |it| crate::picker::widget_name(self.lang, &it.widget));
                 let frame = self.widgets.items.get(*k).filter(|it| it.widget == "media-frame").map(|it| widgets::frame_file(&self.widgets.data, &it.instance).is_some());
-                (Target::Widget(*k), menu::widget_entries(self.lang, menu::intern(i18n::ui_fill(self.lang, "menu.removeWidget", &[("name", name)])), frame, self.settings.lock_widgets))
+                (Target::Widget(*k), menu::widget_entries(self.lang, menu::intern(i18n::ui_fill(self.lang, "menu.removeWidget", &[("name", name)])), frame, self.settings.lock_widgets, self.widgets.items.get(*k).is_some_and(|it| widgets::has_options(&it.widget))))
             }
             (None, Some(Key::Start)) => {
                 let mut e = menu::start_entries(self.lang, self.settings.start_button_image_path.is_some() || self.settings.start_button_windows_logo);
@@ -2961,6 +2980,10 @@ impl Dock {
             let inst = self.widgets.items.get(*k).map(|it| it.instance.clone());
             match action {
                 Action::RemoveWidget => return self.remove_widget(*k),
+                Action::WidgetOptions => {
+                    self.widgets.open_options(*k);
+                    return None;
+                }
                 Action::FramePicture => return inst.map(Command::PickFramePicture),
                 Action::FloatPicture => return inst.and_then(|i| widgets::frame_file(&self.widgets.data, &i)).map(Command::FloatPicture),
                 _ => {}
@@ -3194,6 +3217,18 @@ mod tests {
     }
 
     #[test]
+    fn the_music_wave_follows_its_slider_and_stays_in_the_window() {
+        // A loud beat: four times the crest from 50 % to 200 %, where every setting used to level off at 18 px.
+        assert!((wave_height(2.0, 2.0) / wave_height(2.0, 0.5) - 4.0).abs() < 1e-3);
+        assert!(wave_height(2.0, 2.0) > 4.0 * 18.0 && wave_height(0.5, 2.0) > 18.0);
+        assert!(wave_height(0.2, 1.0) < wave_height(0.6, 1.0) && wave_height(0.0, 2.0) == 0.0);
+        // A player at 15 % volume (0.39 after the square root) swells the glass like a loud one; a loud one is untouched.
+        assert!((0.39 * beat_gain(0.39) - 0.8).abs() < 1e-3 && beat_gain(0.95) == 1.0 && beat_gain(0.0) == 5.0);
+        // Tallest crest, the droplet on it (its 13.71 - 5.21 px peak) and the soft shadow: nothing cut at the window top.
+        assert!(WAVE_MAX + 8.5 + 8.0 <= PAD + COMPACT_ROOM);
+    }
+
+    #[test]
     fn modified_app_clicks_launch_the_original_shortcut_once() {
         let mut d = dock(Lang::En);
         let p = centre(&d, "b");
@@ -3328,7 +3363,7 @@ mod tests {
                 d.pointer_move((at.0 + to.0, at.1 + to.1));
                 assert_eq!(d.wdrag.is_some() || d.pull.is_some(), !locked, "{to:?}");
             }
-            let menu = menu::widget_entries(Lang::En, "Remove Clock", None, locked);
+            let menu = menu::widget_entries(Lang::En, "Remove Clock", None, locked, false);
             assert_eq!(menu.iter().any(|e| e.action == Action::RemoveWidget), !locked);
         }
     }
@@ -3403,7 +3438,7 @@ mod tests {
         let mut d = dock(Lang::En);
         let h = d.window_height();
         d.widgets.flyout = Some(widgets::Flyout {
-            index: 0, rect: [0.0; 4], alpha: 0.0, closing: false, fits: false, need: 540.0, slide: None,
+            index: 0, rect: [0.0; 4], alpha: 0.0, closing: false, fits: false, need: 540.0, slide: None, options: false,
         });
         for _ in 0..3 {
             d.reserve_popup_space();

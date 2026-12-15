@@ -194,6 +194,14 @@ fn with_icon<T>(exe_lower: &str, f: impl FnOnce(&Live) -> T) -> Option<T> {
     live.iter().filter(|l| l.exe == exe_lower && !l.hidden).max_by_key(|l| l.changed).map(f)
 }
 
+/// Executables (lower case) that show a tray icon now, as the apps told the host.
+pub fn shown_exes() -> Vec<String> {
+    let mut out: Vec<String> = LIVE.lock().iter().filter(|l| !l.hidden).map(|l| l.exe.clone()).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// PNG data URL of the app's current tray icon.
 pub fn icon_of(exe_lower: &str) -> Option<String> {
     with_icon(exe_lower, |l| l.png.clone()).flatten()

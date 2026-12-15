@@ -351,7 +351,7 @@ impl DockWidget for Search {
             }
             ui.text(&text_at, font, 400, left, cy, text_c);
             if ui.open {
-                let cx0 = x_of(ui, at).clamp(r[0] + x, r[0] + x + w - 1.5);
+                let cx0 = super::ui::caret_x(x_of(ui, at), r[0] + x, w);
                 ui.quad(lucent_render::Quad::new(cx0, cy - font * 0.6, 1.5, font * 1.2, accent));
             }
         });

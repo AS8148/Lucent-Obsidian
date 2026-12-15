@@ -490,13 +490,28 @@ fn remember_name(exe: &str, name: &str) {
 fn live_entries() -> Vec<Entry> {
     let running: HashSet<String> = running().into_iter().map(|(_, p)| p).collect();
     let mut seen = HashSet::new();
-    read_entries()
+    let mut out: Vec<Entry> = read_entries()
         .into_iter()
         .filter(|e| {
             let lower = e.exe.to_ascii_lowercase();
             running.contains(&lower) && !is_shell_owned(&lower) && seen.insert(lower)
         })
-        .collect()
+        .collect();
+    // Icons the apps sent the tray host that Windows has not listed (yet): Windows writes NotifyIconSettings late, or
+    // under the folder of an older version (Discord's app-x.y.z), and Windows 10 only at sign-out. They were missing.
+    out.extend(unlisted(&seen, tray_host::shown_exes(), &running).into_iter().map(|exe| Entry {
+        id: format!("live:{exe}"),
+        exe,
+        tooltip: String::new(),
+        promoted: false,
+        snapshot: None,
+    }));
+    out
+}
+
+/// The live tray apps still running that the registry list left out.
+fn unlisted(listed: &HashSet<String>, live: Vec<String>, running: &HashSet<String>) -> Vec<String> {
+    live.into_iter().filter(|exe| !listed.contains(exe) && running.contains(exe) && !is_shell_owned(exe)).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1005,6 +1020,15 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_icons_fill_in_what_the_registry_misses() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<String>>();
+        let listed = set(&[r"c:\a\steam.exe"]);
+        let running = set(&[r"c:\a\steam.exe", r"c:\d\app-2\discord.exe", r"c:\windows\explorer.exe"]);
+        let live = vec![r"c:\a\steam.exe".into(), r"c:\d\app-2\discord.exe".into(), r"c:\windows\explorer.exe".into(), r"c:\gone\quit.exe".into()];
+        assert_eq!(unlisted(&listed, live, &running), vec![r"c:\d\app-2\discord.exe".to_string()]);
+    }
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 

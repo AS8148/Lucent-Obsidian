@@ -267,6 +267,9 @@ pub struct Settings {
     /// Quick Toggles: the switches the tile shows, in order (`wifi`, `bluetooth`, `hotspot`, `focus`, `mic`, `saver`,
     /// `dark`).
     pub quick_toggles: Vec<String>,
+    /// « Paramètres du widget »: per widget instance, its own choices (instance -> key -> value). A missing key
+    /// means the widget follows the global setting.
+    pub widget_options: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     /// « Mode jeu »: a game in front (Steam, Epic, Riot, Xbox… folders), even in a window, hides the dock on its
     /// screen like a fullscreen app. On by default.
     pub game_mode: bool,
@@ -417,6 +420,7 @@ impl Default for Settings {
             app_icons: std::collections::BTreeMap::new(),
             game_mode: true,
             quick_toggles: ["wifi", "bluetooth", "hotspot", "focus"].map(String::from).to_vec(),
+            widget_options: std::collections::BTreeMap::new(),
             volume_step: 2.0,
             music_bulge: 1.0,
             music_ambiance: false,

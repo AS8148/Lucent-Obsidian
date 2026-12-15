@@ -36,24 +36,24 @@
 //!   from capture like the main dock, served as `glass://capture?dock=<label>`. Same idle gating, at most 30 fps (15 in eco mode); it polls
 //!   every 250 ms instead of parking while its dock is hidden. Off: threads end, exclusions are dropped.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use crate::events::Sink;
 use windows::Win32::Foundation::{HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice,
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTPUT_DESC,
+    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTPUT_DESC,
     IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::Win32::Foundation::POINT;
@@ -418,10 +418,12 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
         };
         let started = Instant::now();
         let force = slot.force.load(Ordering::SeqCst);
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut resource: Option<IDXGIResource> = None;
-        match unsafe { cap.duplication.AcquireNextFrame(if force { 100 } else { ACQUIRE_TIMEOUT_MS }, &mut info, &mut resource) } {
-            Ok(()) => failures = 0,
+        let screen = cap.screen.clone();
+        let frame = match screen.next(&mut cap.seen, if force { 100 } else { ACQUIRE_TIMEOUT_MS }) {
+            Ok(f) => {
+                failures = 0;
+                f
+            }
             Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                 if force {
                     // Static desktop: the frame held is still current, republished if the pill fits in it (see
@@ -431,7 +433,7 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
                             slot.force.store(false, Ordering::SeqCst);
                             notify(&label, "glass:frame", seq);
                         }
-                        None => capture = None,
+                        None => screen.refresh(),
                     }
                 }
                 continue;
@@ -442,12 +444,11 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
                 std::thread::sleep(backoff(failures));
                 continue;
             }
-        }
-        let presented = info.AccumulatedFrames > 0 && info.LastPresentTime != 0;
-        if let Some(texture) = resource.as_ref().and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
+        };
+        if let Some(texture) = &frame.texture {
             let watch = cap.dock_read.map_or(local, |read| union(&read, &local));
-            if force || (presented && (cap.read_at.elapsed() >= STALE_READ || cap.region_changed(&info, &watch))) {
-                if let Ok(seq) = cap.read_region(&texture, &local, inner_rect(&local, &pill), 0, &slot.frame) {
+            if force || frame.changed(&watch) || (frame.presented() && cap.read_at.elapsed() >= STALE_READ) {
+                if let Ok(seq) = cap.read_region(texture, &local, inner_rect(&local, &pill), 0, &slot.frame) {
                     cap.dock_read = Some(local);
                     cap.read_at = Instant::now();
                     if force {
@@ -460,10 +461,7 @@ fn extra_loop(label: String, slot: Arc<ExtraSlot>) {
                 }
             }
         }
-        drop(resource);
-        unsafe {
-            let _ = cap.duplication.ReleaseFrame();
-        }
+        drop(frame);
         // Extra docks follow the desktop at 30 fps like the main one (frames identical to the last are still dropped,
         // so a still wallpaper costs nothing); eco mode keeps them at 15 (an animated wallpaper re-reads, sends and
         // re-blurs a frame every tick: ~40 % of one core at 30 fps in a debug build).
@@ -584,14 +582,202 @@ pub fn set_enabled(dock_hwnd: Option<isize>, enabled: bool) {
     wake();
 }
 
-struct Capture {
+/// One monitor's duplication. Windows refuses a second one of the same output in one process (E_INVALIDARG), so the bar,
+/// the notch and every floating card on a monitor share it: each used to open its own, and all but the first stayed solid.
+struct Screen {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    duplication: IDXGIOutputDuplication,
+    output: IDXGIOutput1,
+    desktop: RECT,
+    /// Captures reading this monitor.
+    users: AtomicUsize,
+    state: Mutex<ScreenState>,
+}
+
+struct ScreenState {
+    /// None: made again by the next `next`, whose first frame is the whole current image.
+    duplication: Option<IDXGIOutputDuplication>,
+    fresh: bool,
+    /// Lost (mode change, secure desktop): every capture drops it and finds its output again.
+    dead: bool,
+    /// Frames acquired so far, what each of the last ones changed (None = everything), and the last whole image. The last
+    /// two are kept only while several captures share the monitor: one of them acquires a frame, the others read the copy.
+    seq: u64,
+    log: VecDeque<(u64, Option<Vec<RECT>>)>,
+    latest: Option<ID3D11Texture2D>,
+    metadata: Vec<u8>,
+}
+
+// COM pointers of a free-threaded device; the duplication and the immediate context are only used under `state`.
+unsafe impl Send for Screen {}
+unsafe impl Sync for Screen {}
+
+static SCREENS: Lazy<Mutex<Vec<Weak<Screen>>>> = Lazy::new(|| Mutex::new(Vec::new()));
+
+/// How many frames back a capture can ask what changed; older than that, everything did.
+const CHANGE_LOG: usize = 16;
+
+/// A desktop image, held (with the monitor's lock) until dropped.
+struct Frame<'a> {
+    state: MutexGuard<'a, ScreenState>,
+    texture: Option<ID3D11Texture2D>,
+    /// Acquired by this call (to release), not another capture's copy.
+    held: bool,
+    /// What changed since this capture's previous frame; None = everything.
+    changes: Option<Vec<RECT>>,
+}
+
+impl Frame<'_> {
+    fn presented(&self) -> bool {
+        self.changes.as_ref().is_none_or(|c| !c.is_empty())
+    }
+
+    fn changed(&self, local: &RECT) -> bool {
+        self.changes.as_ref().is_none_or(|c| c.iter().any(|r| intersects(r, local)))
+    }
+}
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        self.texture = None;
+        if self.held {
+            if let Some(d) = &self.state.duplication {
+                let _ = unsafe { d.ReleaseFrame() };
+            }
+        }
+    }
+}
+
+/// What changed after frame `seen`: the rects of every later frame, None when one changed everything or is forgotten.
+fn changes_since(log: &VecDeque<(u64, Option<Vec<RECT>>)>, seen: u64) -> Option<Vec<RECT>> {
+    if log.front().is_none_or(|f| f.0 > seen + 1) {
+        return None;
+    }
+    log.iter().filter(|f| f.0 > seen).map(|f| f.1.clone()).collect::<Option<Vec<_>>>().map(|v| v.concat())
+}
+
+impl Screen {
+    /// The next image newer than frame `seen`: another capture's copy at once, else the duplication's next one.
+    fn next(&self, seen: &mut u64, timeout: u32) -> windows::core::Result<Frame<'_>> {
+        let mut st = self.state.lock();
+        if st.dead {
+            return Err(DXGI_ERROR_ACCESS_LOST.into());
+        }
+        if st.seq > *seen {
+            if let Some(texture) = st.latest.clone() {
+                let changes = changes_since(&st.log, *seen);
+                *seen = st.seq;
+                return Ok(Frame { state: st, texture: Some(texture), held: false, changes });
+            }
+        }
+        let lose = |st: &mut ScreenState, err| {
+            (st.dead, st.duplication, st.latest) = (true, None, None);
+            Err(err)
+        };
+        if st.duplication.is_none() {
+            match unsafe { self.output.DuplicateOutput(&self.device) } {
+                Ok(d) => (st.duplication, st.fresh) = (Some(d), true),
+                Err(err) => return lose(&mut st, err),
+            }
+        }
+        let duplication = st.duplication.clone().expect("duplication");
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource: Option<IDXGIResource> = None;
+        let asked = Instant::now();
+        loop {
+            if let Err(err) = unsafe { duplication.AcquireNextFrame(timeout, &mut info, &mut resource) } {
+                return if err.code() == DXGI_ERROR_WAIT_TIMEOUT { Err(err) } else { lose(&mut st, err) };
+            }
+            // A new duplication can open on a frame nothing was presented in: an all black image, not the desktop.
+            if !st.fresh || info.LastPresentTime != 0 {
+                break;
+            }
+            resource = None;
+            let _ = unsafe { duplication.ReleaseFrame() };
+            if asked.elapsed() >= Duration::from_millis(timeout as u64) {
+                return Err(DXGI_ERROR_WAIT_TIMEOUT.into());
+            }
+        }
+        let texture = resource.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
+        let presented = info.AccumulatedFrames > 0 && info.LastPresentTime != 0;
+        let changes = if std::mem::take(&mut st.fresh) {
+            None
+        } else if presented {
+            changed_rects(&duplication, info.TotalMetadataBufferSize as usize, &mut st.metadata)
+        } else {
+            Some(Vec::new())
+        };
+        st.seq += 1;
+        *seen = st.seq;
+        if self.users.load(Ordering::SeqCst) > 1 {
+            let entry = (st.seq, changes.clone());
+            st.log.push_back(entry);
+            if st.log.len() > CHANGE_LOG {
+                st.log.pop_front();
+            }
+            // A pointer move alone changes no pixel: the copy stays good.
+            if st.latest.is_none() || changes.as_ref().is_none_or(|c| !c.is_empty()) {
+                st.latest = texture.as_ref().and_then(|t| self.copy(t, st.latest.take()));
+            }
+        } else {
+            st.latest = None;
+            st.log.clear();
+        }
+        Ok(Frame { state: st, texture, held: true, changes })
+    }
+
+    /// The whole image, kept in `into` (reused) for the other captures of this monitor.
+    fn copy(&self, from: &ID3D11Texture2D, into: Option<ID3D11Texture2D>) -> Option<ID3D11Texture2D> {
+        let tex = into.or_else(|| {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { from.GetDesc(&mut desc) };
+            let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, CPUAccessFlags: 0, MiscFlags: 0, ..desc };
+            let mut tex = None;
+            unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.ok()?;
+            tex
+        })?;
+        unsafe { self.context.CopyResource(&tex, from) };
+        Some(tex)
+    }
+
+    /// The next frame is the whole current image, even on a desktop where nothing moves.
+    fn refresh(&self) {
+        let mut st = self.state.lock();
+        // One still waiting for its first image would only start waiting again.
+        if !st.fresh {
+            (st.duplication, st.latest) = (None, None);
+        }
+    }
+}
+
+/// The dirty and move rects of the acquired frame; None (everything) when they cannot be read.
+fn changed_rects(duplication: &IDXGIOutputDuplication, size: usize, metadata: &mut Vec<u8>) -> Option<Vec<RECT>> {
+    if size == 0 {
+        return Some(Vec::new());
+    }
+    if metadata.len() < size {
+        metadata.resize(size, 0);
+    }
+    let mut out = Vec::new();
+    let mut required = 0u32;
+    unsafe {
+        if duplication.GetFrameMoveRects(size as u32, metadata.as_mut_ptr() as *mut DXGI_OUTDUPL_MOVE_RECT, &mut required).is_ok() {
+            let count = required as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>();
+            out.extend(std::slice::from_raw_parts(metadata.as_ptr() as *const DXGI_OUTDUPL_MOVE_RECT, count).iter().map(|m| m.DestinationRect));
+        }
+        duplication.GetFrameDirtyRects(size as u32, metadata.as_mut_ptr() as *mut RECT, &mut required).ok()?;
+        out.extend_from_slice(std::slice::from_raw_parts(metadata.as_ptr() as *const RECT, required as usize / std::mem::size_of::<RECT>()));
+    }
+    Some(out)
+}
+
+struct Capture {
+    screen: Arc<Screen>,
+    /// The last frame of `screen` this capture read.
+    seen: u64,
     desktop: RECT,
     /// One reused staging texture per region (0 = dock, 1 = Settings window).
     staging: [Option<(ID3D11Texture2D, u32, u32)>; 2],
-    metadata: Vec<u8>,
     /// Settings frame being built; swapped with the published buffer (no per-frame allocation).
     scratch: Vec<u8>,
     /// Output-local region the dock frame was last read from (`None` once it may be stale): see `republish`.
@@ -660,9 +846,37 @@ fn overlap(a: &RECT, b: &RECT) -> i64 {
     w * h
 }
 
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.screen.users.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Capture {
     fn create(target: &RECT) -> Result<Capture, String> {
         let (adapter, output, desc) = find_output(target).ok_or("no DXGI output under the dock")?;
+        let desktop = desc.DesktopCoordinates;
+        let mut screens = SCREENS.lock();
+        screens.retain(|s| s.strong_count() > 0);
+        let shared = screens.iter().filter_map(Weak::upgrade).find(|s| s.desktop == desktop && !s.state.lock().dead);
+        let screen = match shared {
+            Some(s) => s,
+            None => {
+                let s = Arc::new(Screen::new(adapter, output, &desc)?);
+                screens.push(Arc::downgrade(&s));
+                s
+            }
+        };
+        // Counted before the refresh: every later frame is copied for this capture too.
+        screen.users.fetch_add(1, Ordering::SeqCst);
+        screen.refresh();
+        let seen = screen.state.lock().seq;
+        Ok(Capture { screen, seen, desktop, staging: [None, None], scratch: Vec::new(), dock_read: None, read_at: Instant::now() })
+    }
+}
+
+impl Screen {
+    fn new(adapter: IDXGIAdapter1, output: IDXGIOutput1, desc: &DXGI_OUTPUT_DESC) -> Result<Screen, String> {
         if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
             return Err("rotated displays are not supported by liquid glass".into());
         }
@@ -684,10 +898,13 @@ impl Capture {
             let device = device.ok_or("no D3D11 device")?;
             let context = context.ok_or("no D3D11 context")?;
             let duplication = output.DuplicateOutput(&device).map_err(|e| format!("DuplicateOutput: {e}"))?;
-            Ok(Capture { device, context, duplication, desktop: desc.DesktopCoordinates, staging: [None, None], metadata: Vec::new(), scratch: Vec::new(), dock_read: None, read_at: Instant::now() })
+            let state = ScreenState { duplication: Some(duplication), fresh: true, dead: false, seq: 0, log: VecDeque::new(), latest: None, metadata: Vec::new() };
+            Ok(Screen { device, context, output, desktop: desc.DesktopCoordinates, users: AtomicUsize::new(0), state: Mutex::new(state) })
         }
     }
+}
 
+impl Capture {
     /// Dock rect clamped to this output, in output-relative coordinates.
     fn local_rect(&self, screen: &RECT) -> Option<RECT> {
         let left = screen.left.max(self.desktop.left) - self.desktop.left;
@@ -695,43 +912,6 @@ impl Capture {
         let right = screen.right.min(self.desktop.right) - self.desktop.left;
         let bottom = screen.bottom.min(self.desktop.bottom) - self.desktop.top;
         if right - left < 4 || bottom - top < 4 { None } else { Some(RECT { left, top, right, bottom }) }
-    }
-
-    /// True if any dirty or move rect of the current frame touches `local`.
-    fn region_changed(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO, local: &RECT) -> bool {
-        let size = info.TotalMetadataBufferSize as usize;
-        if size == 0 {
-            return false;
-        }
-        if self.metadata.len() < size {
-            self.metadata.resize(size, 0);
-        }
-        unsafe {
-            let mut required = 0u32;
-            if self
-                .duplication
-                .GetFrameMoveRects(size as u32, self.metadata.as_mut_ptr() as *mut DXGI_OUTDUPL_MOVE_RECT, &mut required)
-                .is_ok()
-            {
-                let count = required as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>();
-                let moves = std::slice::from_raw_parts(self.metadata.as_ptr() as *const DXGI_OUTDUPL_MOVE_RECT, count);
-                if moves.iter().any(|m| intersects(&m.DestinationRect, local)) {
-                    return true;
-                }
-            }
-            let mut required = 0u32;
-            if self
-                .duplication
-                .GetFrameDirtyRects(size as u32, self.metadata.as_mut_ptr() as *mut RECT, &mut required)
-                .is_ok()
-            {
-                let count = required as usize / std::mem::size_of::<RECT>();
-                let dirty = std::slice::from_raw_parts(self.metadata.as_ptr() as *const RECT, count);
-                return dirty.iter().any(|d| intersects(d, local));
-            }
-        }
-        // Metadata unreadable: be safe and refresh.
-        true
     }
 
     fn staging_for(&mut self, slot: usize, w: u32, h: u32) -> Result<ID3D11Texture2D, String> {
@@ -753,7 +933,7 @@ impl Capture {
             MiscFlags: 0,
         };
         let mut tex: Option<ID3D11Texture2D> = None;
-        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(|e| format!("CreateTexture2D: {e}"))?;
+        unsafe { self.screen.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(|e| format!("CreateTexture2D: {e}"))?;
         let tex = tex.ok_or("no staging texture")?;
         self.staging[slot] = Some((tex.clone(), w, h));
         Ok(tex)
@@ -779,16 +959,16 @@ impl Capture {
             back: 1,
         };
         unsafe {
-            self.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, frame_tex, 0, Some(&region));
+            self.screen.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, frame_tex, 0, Some(&region));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("Map: {e}"))?;
+            self.screen.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("Map: {e}"))?;
             let row_bytes = w as usize * 4;
             let mut frame = target.lock();
             let src = mapped.pData as *const u8;
             let row = |y: usize| std::slice::from_raw_parts(src.add(y * mapped.RowPitch as usize), row_bytes);
             let same_size = frame.seq != 0 && frame.inner == inner && frame.width == w && frame.height == h && frame.bgra.len() == row_bytes * h as usize;
             if same_size && frame.bgra.chunks_exact(row_bytes).enumerate().all(|(y, old)| old == row(y)) {
-                self.context.Unmap(&staging, 0);
+                self.screen.context.Unmap(&staging, 0);
                 return Ok(None);
             }
             // No-op (no allocation) unless the dock rect changed size.
@@ -796,7 +976,7 @@ impl Capture {
             for (y, out) in frame.bgra.chunks_exact_mut(row_bytes).enumerate() {
                 out.copy_from_slice(row(y));
             }
-            self.context.Unmap(&staging, 0);
+            self.screen.context.Unmap(&staging, 0);
             frame.width = w;
             frame.height = h;
             frame.inner = inner;
@@ -819,13 +999,13 @@ impl Capture {
             return Ok(None);
         }
         unsafe {
-            self.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, frame_tex, 0, Some(&region));
+            self.screen.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, frame_tex, 0, Some(&region));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("Map: {e}"))?;
+            self.screen.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("Map: {e}"))?;
             let pitch = mapped.RowPitch as usize;
             let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * (h as usize - 1) + w as usize * 4);
             downsample_bgra_to_rgba(src, pitch, w2, h2, &mut self.scratch);
-            self.context.Unmap(&staging, 0);
+            self.screen.context.Unmap(&staging, 0);
         }
         if let Some((px, py)) = pointer {
             let (x0, y0, x1, y1) = POINTER_BOX;
@@ -973,8 +1153,6 @@ pub fn start(sink: Sink) {
                 }
 
                 let started = Instant::now();
-                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-                let mut resource: Option<IDXGIResource> = None;
                 // A forced refresh (new rect, resume) cannot wait for the desktop to change: a static
                 // desktop never presents again, so the duplication is re-created below; its first
                 // AcquireNextFrame always returns the complete current image.
@@ -991,8 +1169,12 @@ pub fn start(sink: Sink) {
                 }
                 let forced = dock_force || panel_force;
                 let timeout = if forced { 100 } else { ACQUIRE_TIMEOUT_MS };
-                match unsafe { cap.duplication.AcquireNextFrame(timeout, &mut info, &mut resource) } {
-                    Ok(()) => failures = 0,
+                let screen = cap.screen.clone();
+                let frame = match screen.next(&mut cap.seen, timeout) {
+                    Ok(f) => {
+                        failures = 0;
+                        f
+                    }
                     Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                         // Static desktop: the frame held is still current, republished if the new pill fits in it.
                         // (Snapshot mode needs its real capture: the exclusion flips around it.)
@@ -1004,8 +1186,7 @@ pub fn start(sink: Sink) {
                             }
                         }
                         if forced {
-                            capture = None;
-                            std::thread::sleep(Duration::from_millis(50));
+                            screen.refresh();
                         }
                         continue;
                     }
@@ -1024,14 +1205,12 @@ pub fn start(sink: Sink) {
                         std::thread::sleep(wait);
                         continue;
                     }
-                }
+                };
 
-                let presented = info.AccumulatedFrames > 0 && info.LastPresentTime != 0;
-                let texture = resource.as_ref().and_then(|r| r.cast::<ID3D11Texture2D>().ok());
-                if let (Some(texture), Some((local, pill))) = (texture.as_ref(), dock_region) {
+                if let (Some(texture), Some((local, pill))) = (frame.texture.as_ref(), dock_region) {
                     // After a republish the frame still holds the older region: a change in either refreshes it.
                     let watch = cap.dock_read.map_or(local, |read| union(&read, &local));
-                    if dock_force || (presented && (cap.read_at.elapsed() >= STALE_READ || cap.region_changed(&info, &watch))) {
+                    if dock_force || frame.changed(&watch) || (frame.presented() && cap.read_at.elapsed() >= STALE_READ) {
                         match cap.read_region(texture, &local, inner_rect(&local, &pill), 0, &LATEST) {
                             Ok(seq) => {
                                 cap.dock_read = Some(local);
@@ -1054,8 +1233,8 @@ pub fn start(sink: Sink) {
                         }
                     }
                 }
-                if let (Some(texture), Some((local, rect))) = (texture.as_ref(), panel_region) {
-                    if presented && cap.region_changed(&info, &local) {
+                if let (Some(texture), Some((local, rect))) = (frame.texture.as_ref(), panel_region) {
+                    if frame.changed(&local) {
                         PANEL_PENDING.store(true, Ordering::SeqCst);
                     }
                     // Never refresh while the pointer is over Settings (a software cursor would be in the
@@ -1088,11 +1267,7 @@ pub fn start(sink: Sink) {
                         }
                     }
                 }
-                drop(texture);
-                drop(resource);
-                unsafe {
-                    let _ = cap.duplication.ReleaseFrame();
-                }
+                drop(frame);
                 // Cap the loop at MAX_FPS whether or not a region changed: changes elsewhere on screen
                 // (video, scrolling) would otherwise wake this thread at the refresh rate. DXGI
                 // accumulates dirty rects across the frames skipped meanwhile.
@@ -1118,6 +1293,40 @@ mod tests {
         // Snapshot taken, or another theme.
         assert_eq!(wanted_affinity(true, false, true), WDA_NONE);
         assert_eq!(wanted_affinity(false, false, false), WDA_NONE);
+    }
+
+    #[test]
+    fn a_shared_monitor_tells_each_capture_what_it_missed() {
+        let r = |x: i32| RECT { left: x, top: 0, right: x + 10, bottom: 10 };
+        let log = VecDeque::from([(5, Some(vec![r(0)])), (6, Some(vec![])), (7, Some(vec![r(50), r(80)]))]);
+        assert_eq!(changes_since(&log, 4), Some(vec![r(0), r(50), r(80)]));
+        assert_eq!(changes_since(&log, 6), Some(vec![r(50), r(80)]));
+        // Forgotten frames, or one that changed everything: read it all again.
+        assert_eq!(changes_since(&log, 3), None);
+        assert_eq!(changes_since(&VecDeque::from([(5, Some(vec![r(0)])), (6, None)]), 4), None);
+    }
+
+    /// Live: needs a desktop (`cargo test -p lucent-core live_two_captures -- --ignored`).
+    #[test]
+    #[ignore]
+    fn live_two_captures_share_one_monitor() {
+        let rect = RECT { left: 100, top: 100, right: 300, bottom: 200 };
+        let read = |cap: &mut Capture| {
+            let screen = cap.screen.clone();
+            let frame = screen.next(&mut cap.seen, 500).expect("frame");
+            let out = Mutex::new(FrameBuffer::empty());
+            let local = cap.local_rect(&rect).expect("on screen");
+            cap.read_region(frame.texture.as_ref().expect("texture"), &local, [0, 0, 200, 100], 0, &out).expect("read");
+            out.into_inner().bgra
+        };
+        let mut a = Capture::create(&rect).expect("first");
+        assert_eq!(read(&mut a).len(), 200 * 100 * 4);
+        let mut b = Capture::create(&rect).expect("second on the same monitor");
+        let (pb, pa) = (read(&mut b), read(&mut a));
+        assert_eq!(pa, pb);
+        drop(a);
+        b.screen.refresh();
+        assert_eq!(read(&mut b).len(), 200 * 100 * 4);
     }
 
     #[test]

@@ -559,7 +559,7 @@ impl DockWidget for Notes {
                 }
                 ui.label(l, size, 400, inner[0], inner[2], cy, Align::Start, text_c);
                 if i == cl {
-                    let x = x_at(ui, l, at - s).clamp(inner[0], inner[0] + inner[2] - 1.5);
+                    let x = super::ui::caret_x(x_at(ui, l, at - s), inner[0], inner[2]);
                     ui.quad(Quad::new(x, cy - crate::widgets::ls(7.5), 1.5, 15.0, accent));
                 }
             }

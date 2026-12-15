@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use lucent_core::win32::dock::{
-    AUTO_HIDE_IDLE_POLL, AUTO_HIDE_MARGIN, AUTO_HIDE_POLL, AutoHide, AutoHideEffect, AutoHideSample, DockEdge, EdgeDwell, ForegroundInfo, SHELL_CLASSES, StaleHold, at_reveal_edge,
+    AUTO_HIDE_IDLE_POLL, AUTO_HIDE_MARGIN, AUTO_HIDE_POLL, AutoHide, AutoHideEffect, AutoHideSample, DockEdge, EdgeDwell, FULLSCREEN_DWELL, ForegroundInfo, FullscreenHold, MAXIMIZED_DWELL, SHELL_CLASSES, StaleHold, at_reveal_edge,
     d3d_fullscreen, foreground_info, in_edge_gap, near_any, should_hide_for,
 };
 use parking_lot::Mutex;
@@ -44,6 +44,8 @@ pub enum Event {
     Maximized(usize, bool),
     /// « Mode jeu »: a game is in front (every dock steps back, Lucent goes quiet) or not any more.
     Game(bool),
+    /// A fullscreen app that is no game (a video) is in front on dock `index`'s screen: the dynamic notch steps back.
+    Video(usize, bool),
 }
 
 /// What the watcher knows of one dock (screen physical px), kept current by the event loop.
@@ -62,6 +64,8 @@ pub struct Dock {
     pub hwnd: isize,
     /// Its own edge when it differs per screen; `None` = the shared one.
     pub edge: Option<DockEdge>,
+    /// Hidden behind a fullscreen app right now: the watcher starts from it (a dock rebuilt mid-game stays hidden).
+    pub full: bool,
 }
 
 impl Dock {
@@ -143,14 +147,25 @@ pub fn start<E: From<Event> + Send + 'static + std::fmt::Debug>(proxy: EventLoop
 struct PerDock {
     hwnd: isize,
     full: Option<bool>,
+    /// A fullscreen video (no game) is in front on this screen.
+    video: bool,
     /// The window that covers this screen (`keep_others`), 0 when none.
     cover: isize,
     maximized: bool,
+    /// Keeps the dock behind a fullscreen app through foreground flickers, and the window that hid it.
+    hold: FullscreenHold,
+    hold_hwnd: isize,
     auto: AutoHide,
     /// Shown over a fullscreen app by the edge (`fullscreen_reveal`).
     peek: bool,
     dwell: EdgeDwell,
     stale: StaleHold,
+}
+
+/// A fullscreen app (or a game covering it) is in front on `monitor` now.
+pub fn fullscreen_in_front(monitor: RECT) -> bool {
+    let fg = foreground_info(unsafe { GetForegroundWindow() });
+    should_hide_for(fg.as_ref(), monitor, fg.is_some() && d3d_fullscreen())
 }
 
 impl PerDock {
@@ -163,12 +178,13 @@ fn reconcile_docks(per: &mut Vec<PerDock>, docks: &[Dock]) {
     let mut previous = std::mem::take(per);
     *per = docks.iter().map(|dock| {
         let old = previous.iter().position(|p| p.hwnd == dock.hwnd);
-        old.map_or_else(|| PerDock { hwnd: dock.hwnd, ..PerDock::default() }, |i| previous.swap_remove(i))
+        old.map_or_else(|| PerDock { hwnd: dock.hwnd, hold: FullscreenHold::new(dock.full), ..PerDock::default() }, |i| previous.swap_remove(i))
     }).collect();
 }
 
 /// « Seulement sur le bureau » (Lucent 2.1.5 `desktop_in_front`): the desktop, a shell surface (Start, Alt+Tab, the
 /// tray) or Lucent itself is in front.
+
 pub fn desktop_in_front(fg: Option<&ForegroundInfo>) -> bool {
     fg.is_none_or(|fg| fg.own_process || SHELL_CLASSES.contains(&fg.class.as_str()))
 }
@@ -236,13 +252,40 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             let edge = d.edge.unwrap_or(edge);
             let maximized = maximized_on(fg.as_ref(), d.monitor);
             let fullscreen = should_hide_for(fg.as_ref(), d.monitor, d3d);
+            let video = fullscreen && fg.as_ref().is_some_and(|f| !f.game && !f.own_process);
+            if video != st.video {
+                st.video = video;
+                if !send(Event::Video(i, video)) {
+                    return;
+                }
+            }
+            // Only a maximized window hides it (no fullscreen app, no game): a long rest at the edge shows it.
+            let only_max = hide_max && maximized && !(hide_full && fullscreen) && !gaming;
             let mut full = (hide_full && fullscreen) || (hide_max && maximized);
             full |= gaming && (!keep_others || fg.as_ref().is_some_and(|f| f.monitor == d.monitor));
+            // No foreground or a Lucent window in front is no switch away from the game: the dock stays behind it while
+            // it still covers the screen, and another app must stay in front a moment (games flicker focus as they load).
+            let real = fg.as_ref().is_some_and(|f| !f.own_process);
+            if full && real {
+                st.hold_hwnd = front.0 as isize;
+            }
+            let (rule, switched) = (full, real || st.hold_hwnd == 0 || !still_covers(st.hold_hwnd, d.monitor));
+            full = st.hold.step(rule, switched, now);
+            if !full {
+                st.hold_hwnd = 0;
+            }
+            // Settling after a switch: polled fast so the dock comes back on time.
+            fast |= full && !rule && switched;
+            // Covered by a game on this screen while focus is on another one (`keep_others`).
+            let mut covered_elsewhere = false;
             if keep_others && docks.len() > 1 {
                 if full {
-                    st.cover = front.0 as isize;
+                    if real {
+                        st.cover = front.0 as isize;
+                    }
                 } else if st.cover != 0 && elsewhere(fg.as_ref(), d.monitor) && still_covers(st.cover, d.monitor) {
                     full = true;
+                    covered_elsewhere = true;
                 } else {
                     st.cover = 0;
                 }
@@ -253,15 +296,17 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
             // leaves it, then it hides again. Always in « Mode jeu »: with the Windows taskbar hidden too, a game in a
             // window otherwise left no taskbar at all (reported: « gamemode hides my taskbar and i cant get it back »). Not
             // over a fullscreen game: aiming low brought the bar up mid-game (#73).
-            // No edge reveal over games any more (2026-12-13: nobody used it, and it brought the bar up mid-game).
-            if full && reveal {
+            // No edge reveal over games any more (2026-12-13: nobody used it, and it brought the bar up mid-game): only a
+            // screen whose game is not in front (focus on another screen) gets its bar back at the edge.
+            if full && ((reveal && covered_elsewhere) || only_max) {
                 if let Some(c) = cursor {
                     let margin = (AUTO_HIDE_MARGIN * d.scale).round() as i32;
                     let at_edge = d.touches_reveal_edge(c, edge);
                     if st.peek {
                         st.peek = at_edge || near_any(c, &d.rects, margin) || in_edge_gap(c, &d.rects, d.monitor, edge);
                     } else {
-                        st.peek = st.dwell.step(at_edge, buttons_down(), c, now);
+                        let wait = if only_max { MAXIMIZED_DWELL } else { FULLSCREEN_DWELL };
+                        st.peek = st.dwell.step_for(at_edge, buttons_down(), c, now, wait);
                     }
                     fast |= at_edge || st.peek;
                 }

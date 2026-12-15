@@ -65,12 +65,12 @@ pub(crate) fn open_source(ui: &mut Ui, b: [f32; 4], m: &Value, color: lucent_ren
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
 /// Position now: the player's last report advanced by the time spent playing since (`livePosition`).
-fn live_position(m: &Value, now: i64) -> i64 {
+pub(crate) fn live_position(m: &Value, now: i64) -> i64 {
     let dur = num(m, "durationMs").unwrap_or(0.0) as i64;
     let at = num(m, "positionAt").unwrap_or(0.0) as i64;
     let playing = text(m, "status") == "Playing";
@@ -215,7 +215,14 @@ impl Media {
             }
             x += small_b + gap;
         }
-        if ui.icon_button([x, cy - play_b / 2.0, play_b, play_b], if playing { glyph::PAUSE } else { glyph::PLAY }, 14.0, ui.media_ink(ink), None) {
+        // « Mode Legacy »: the 2.x play button, white on an accent disc.
+        let legacy = ui.cx.settings.legacy_mode;
+        if legacy {
+            let accent = ui.t().accent;
+            ui.quad(Quad::new(x, cy - play_b / 2.0, play_b, play_b, accent).radius(play_b / 2.0));
+        }
+        let play_ink = if legacy { [1.0; 4] } else { ui.media_ink(ink) };
+        if ui.icon_button([x, cy - play_b / 2.0, play_b, play_b], if playing { glyph::PAUSE } else { glyph::PLAY }, if legacy { 13.0 } else { 14.0 }, play_ink, None) {
             ui.act(Act::Media(MediaCommand::TogglePlayPause));
             hit = true;
         }
@@ -409,6 +416,19 @@ impl DockWidget for Media {
                     let lx = if cx.rtl { x0 + w - full_w } else { x0 };
                     ui.karaoke(&l, small, 700, lx, cy + crate::widgets::ls(8.0) - lift, ink, t)
                 }
+            }
+            None if cx.settings.legacy_mode && full && flag(m, "isLiner") => {
+                // « Mode Legacy »: the 2.x « LINER » pill after the artist (accent at 30 %, its rim at 55 %).
+                let y = cy + crate::widgets::ls(8.0) - lift;
+                let ps = (small - 2.0).max(7.0);
+                let pw = ui.measure("LINER", ps, 600) + 6.0;
+                let aw = ui.measure(&second, small, 400).min((w - pw - 4.0).max(0.0));
+                ui.label(&second, small, 400, ui.at(r, x, aw), aw, y, Align::Start, ink2);
+                let px = ui.at(r, x + aw + 4.0, pw);
+                let ph = ps * 1.55;
+                let accent = cx.theme.accent;
+                ui.quad(Quad::new(px, y - ph / 2.0, pw, ph, with_alpha(accent, 0.3)).radius(ph / 2.0).border(1.0, with_alpha(accent, 0.55)));
+                ui.label_ltr("LINER", ps, 600, px, pw, y, Align::Center, ink)
             }
             None => ui.label(&second, small, 400, ui.at(r, x, w), w, cy + crate::widgets::ls(8.0) - lift, Align::Start, ink2),
         };

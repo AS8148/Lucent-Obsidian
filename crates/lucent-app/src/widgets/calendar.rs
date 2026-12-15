@@ -111,6 +111,46 @@ fn next_quarter(now: DateTime<Local>) -> u32 {
     (now.hour() * 60 + (now.minute() + 1).div_ceil(15) * 15) % 1440
 }
 
+/// A typed time ("17:30", "5:30 PM", "5pm", "17h30", "1730", "9") as minutes after midnight. `am` / `pm`: the marks
+/// the language writes, letters only and lower case (empty in a 24 h format).
+fn parse_time(s: &str, am: &str, pm: &str) -> Option<u32> {
+    let digit = |c: char| match c as u32 {
+        n @ 0x30..=0x39 => Some(n - 0x30),
+        n @ 0x660..=0x669 => Some(n - 0x660),
+        n @ 0x6f0..=0x6f9 => Some(n - 0x6f0),
+        _ => None,
+    };
+    let (mut groups, mut inside): (Vec<(u32, u32)>, bool) = (Vec::new(), false);
+    for c in s.chars() {
+        match (digit(c), groups.last_mut().filter(|_| inside)) {
+            (Some(d), Some(g)) if g.1 < 4 => *g = (g.0 * 10 + d, g.1 + 1),
+            (Some(_), Some(_)) => return None,
+            (Some(d), None) => groups.push((d, 1)),
+            _ => {}
+        }
+        inside = digit(c).is_some();
+    }
+    let (h, m) = match groups[..] {
+        [(h, 1 | 2)] => (h, 0),
+        [(v, _)] => (v / 100, v % 100),
+        [(h, 1 | 2), (m, 2)] => (h, m),
+        _ => return None,
+    };
+    let word = letters(s);
+    let h = if word.starts_with('p') || (!pm.is_empty() && word == pm) {
+        if h == 0 { return None } else if h < 12 { h + 12 } else { h }
+    } else if word.starts_with('a') || (!am.is_empty() && word == am) {
+        if h == 0 || h > 12 { return None } else { h % 12 }
+    } else {
+        h
+    };
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+fn letters(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphabetic()).collect::<String>().to_lowercase()
+}
+
 #[derive(Default)]
 struct Calendar {
     /// First day of the shown month and the selected day (today when the flyout opens).
@@ -120,6 +160,9 @@ struct Calendar {
     filter_open: bool,
     /// Quick-add time, minutes after midnight.
     minutes: Option<u32>,
+    /// The time as it is being typed (`None` = not edited), with its caret.
+    typed: Option<String>,
+    time_caret: Caret,
     draft: String,
     caret: Caret,
     /// A quick add on its way: its title and when it was sent (ms).
@@ -133,7 +176,29 @@ impl Calendar {
         self.month = day.with_day(1);
     }
 
+    fn time_text(cx: &Cx, minutes: u32) -> String {
+        format::time(cx.lang, &cx.settings.time_format, &cx.now.date_naive().and_hms_opt(minutes / 60, minutes % 60, 0).unwrap_or_default())
+    }
+
+    fn typed_time(&self, cx: &Cx) -> Option<u32> {
+        parse_time(self.typed.as_deref()?, &letters(&Self::time_text(cx, 0)), &letters(&Self::time_text(cx, 720)))
+    }
+
+    /// Takes the typed time; false while it is no time (the field stays open).
+    fn take_time(&mut self, cx: &Cx) -> bool {
+        if self.typed.is_none() {
+            return true;
+        }
+        let Some(m) = self.typed_time(cx) else { return false };
+        self.minutes = Some(m);
+        self.typed = None;
+        true
+    }
+
     fn submit(&mut self, ui: &mut Ui, day: NaiveDate) {
+        if !self.take_time(ui.cx) {
+            return;
+        }
         let title = self.draft.trim().to_string();
         if title.is_empty() || self.pending.is_some() {
             return;
@@ -206,6 +271,52 @@ impl DockWidget for Calendar {
         }
     }
 
+    /// The notch's large agenda (open notch only): today, then the next events with their time and calendar colour.
+    fn expanded(&mut self, ui: &mut Ui, r: [f32; 4]) -> bool {
+        let cx = ui.cx;
+        let (text_c, muted) = (cx.theme.text, cx.theme.muted);
+        let (font, small) = (cx.size.font, cx.size.small);
+        let pad = 14.0;
+        let today = cx.now.date_naive();
+        let head_y = r[1] + 20.0;
+        let wd = format::weekday_short(cx.lang, today.weekday().num_days_from_monday()).to_uppercase();
+        let wd_w = ui.label(&wd, small, 700, ui.at(r, pad, 60.0), 60.0, head_y, Align::Start, RED);
+        let dw = r[2] - 2.0 * pad - wd_w - 6.0;
+        ui.label(&format::month_day(cx.lang, today), font, 700, ui.at(r, pad + wd_w + 6.0, dw), dw, head_y, Align::Start, text_c);
+        let w = r[2] - 2.0 * pad;
+        let v = provider::view(cx, "calendar");
+        let Some(data) = v.data else {
+            let sub = match v.status {
+                "loading" => cx.t("common.loading"),
+                "error" => v.error.unwrap_or(cx.t("common.error")),
+                _ => cx.t("calendar.addFeed"),
+            };
+            ui.label(sub, small, 400, ui.at(r, pad, w), w, r[1] + 48.0, Align::Start, muted);
+            return true;
+        };
+        let all = events(data);
+        let upcoming: Vec<&Event> = all.iter().filter(|e| e.end > cx.now).take(4).collect();
+        if upcoming.is_empty() {
+            ui.label(cx.t("calendar.noMore"), font, 600, ui.at(r, pad, w), w, r[1] + 48.0, Align::Start, text_c);
+            ui.label(cx.t("calendar.free"), small, 400, ui.at(r, pad, w), w, r[1] + 66.0, Align::Start, muted);
+            return true;
+        }
+        // One row per event: colour bar, start time, title.
+        let tw = 112.0;
+        let tx = pad + 10.0 + tw + 6.0;
+        let title_w = (r[2] - tx - pad).max(0.0);
+        let mut y = r[1] + 48.0;
+        for e in upcoming {
+            ui.quad(Quad::new(ui.at(r, pad, 3.0), y - 9.0, 3.0, 18.0, calendar_color(e.calendar)).radius(1.5));
+            let when = format::start_time(cx.lang, &cx.settings.time_format, e.start.naive_local(), e.all_day, today);
+            ui.label(&when, small, 500, ui.at(r, pad + 10.0, tw), tw, y, Align::Start, muted);
+            let title = if v.sample() { cx.t("toast.test.sampleMeeting") } else { e.title };
+            ui.label(title, font, 600, ui.at(r, tx, title_w), title_w, y, Align::Start, text_c);
+            y += 28.0;
+        }
+        true
+    }
+
     fn needs(&self, _open: bool) -> Vec<Need> {
         vec![Need::Providers]
     }
@@ -222,6 +333,7 @@ impl DockWidget for Calendar {
         self.month = None;
         self.selected = None;
         self.minutes = None;
+        self.typed = None;
         self.filter_open = false;
         self.error = None;
     }
@@ -236,7 +348,7 @@ impl DockWidget for Calendar {
         if self.selected.is_none() {
             self.select(today);
         }
-        let minutes = *self.minutes.get_or_insert_with(|| next_quarter(cx.now));
+        self.minutes.get_or_insert_with(|| next_quarter(cx.now));
         if let Some((title, sent)) = &self.pending {
             let answer = cx.data.get("calendar:added");
             if num(answer, "at").is_some_and(|a| a as i64 >= *sent) {
@@ -253,6 +365,21 @@ impl DockWidget for Calendar {
         let selected = self.selected.unwrap_or(today);
         let back = if cx.rtl { 1 } else { -1 };
         for k in ui.keys() {
+            // The time field has the keys while it is open.
+            if let Some(typed) = &mut self.typed {
+                match k {
+                    KeyIn::Enter => self.submit(ui, selected),
+                    KeyIn::Escape => self.typed = None,
+                    KeyIn::Tab | KeyIn::BackTab => {
+                        self.take_time(cx);
+                    }
+                    KeyIn::Text(t) if typed.chars().count() + t.chars().count() > 12 => {}
+                    k => {
+                        self.time_caret.key(typed, &k);
+                    }
+                }
+                continue;
+            }
             match k {
                 KeyIn::Text(t) if self.draft.chars().count() + t.chars().count() > 200 => {}
                 KeyIn::Enter => self.submit(ui, selected),
@@ -525,25 +652,41 @@ impl DockWidget for Calendar {
         let bar = [right[0], y, rw, 36.0];
         ui.quad(Quad::new(bar[0], bar[1], rw, 36.0, t.card).radius(18.0));
         let qcy = y + 18.0;
-        // shortcut: the time pill steps by 15 min (click forward, wheel both ways) instead of a typed time field;
-        // swap for a real time editor if minutes other than quarters are needed.
-        let time = format::time(cx.lang, &cx.settings.time_format, &selected.and_hms_opt(minutes / 60, minutes % 60, 0).unwrap_or_default());
-        let tw = ui.measure(&time, 11.5, 600) + 18.0;
+        // The time pill: a click types it, the wheel steps it by 15 min.
+        let minutes = self.minutes.unwrap_or(0);
+        let time = Self::time_text(cx, minutes);
+        let tw = ui.measure(self.typed.as_deref().unwrap_or(""), 11.5, 600).max(ui.measure(&time, 11.5, 600)) + 18.0;
         let pill = [ui.at(bar, 4.0, tw), y + 4.0, tw, 28.0];
-        let fill = if ui.hovered(pill) { t.track } else { t.card_hover };
-        ui.quad(Quad::new(pill[0], pill[1], tw, 28.0, fill).radius(14.0));
-        ui.label_ltr(&time, 11.5, 600, pill[0], tw, qcy, Align::Center, text_c);
-        let wheel = ui.wheel(pill);
-        if ui.clicked(pill) || wheel != 0.0 {
-            let step = if wheel < 0.0 { 1440 - 15 } else { 15 };
-            self.minutes = Some((minutes + step) % 1440);
+        let fill = if self.typed.is_some() || ui.hovered(pill) { t.track } else { t.card_hover };
+        let wrong = self.typed.is_some() && self.typed_time(cx).is_none();
+        let rim = if wrong { RED } else if self.typed.is_some() { accent } else { [0.0; 4] };
+        ui.quad(Quad::new(pill[0], pill[1], tw, 28.0, fill).radius(14.0).border(1.0, rim));
+        if let Some(typed) = &self.typed {
+            ui.edit_line([pill[0] + 9.0, pill[1], tw - 18.0, 28.0], typed, "", Some(&mut self.time_caret), 11.5);
+        } else {
+            ui.label_ltr(&time, 11.5, 600, pill[0], tw, qcy, Align::Center, text_c);
+            let wheel = ui.wheel(pill);
+            if wheel != 0.0 {
+                self.minutes = Some((minutes + if wheel < 0.0 { 1440 - 15 } else { 15 }) % 1440);
+            }
+            if ui.clicked(pill) {
+                let mut typed = time;
+                self.time_caret = Caret::default();
+                self.time_caret.key(&mut typed, &KeyIn::SelectAll);
+                self.typed = Some(typed);
+            }
         }
         let can_add = !self.draft.trim().is_empty() && self.pending.is_none();
         let add = [ui.at(bar, rw - 32.0, 28.0), y + 4.0, 28.0, 28.0];
         let fx = 4.0 + tw + 8.0;
         let fw = rw - fx - 40.0;
         let placeholder = if selected == today { cx.t("calendar.newEventToday").to_string() } else { cx.tf("calendar.newEventOn", &[("date", &format::month_day(cx.lang, selected))]) };
-        ui.edit_line([ui.at(bar, fx, fw), qcy - 14.0, fw, 28.0], &self.draft, &placeholder, Some(&mut self.caret), 12.5);
+        let title = [ui.at(bar, fx, fw), qcy - 14.0, fw, 28.0];
+        // Back to the title with a click; a time that is none goes back to what it was.
+        if self.typed.is_some() && ui.clicked(title) && !self.take_time(cx) {
+            self.typed = None;
+        }
+        ui.edit_line(title, &self.draft, &placeholder, self.typed.is_none().then_some(&mut self.caret), 12.5);
         ui.quad(Quad::new(add[0], add[1], 28.0, 28.0, with_alpha(accent, if can_add { 1.0 } else { 0.5 })).radius(14.0));
         ui.glyph(glyph::ADD, 13.0, add[0] + 14.0, qcy, [1.0; 4]);
         if ui.clicked(add) && can_add {
@@ -582,6 +725,20 @@ mod tests {
         assert_eq!(next_quarter(at(9, 14)), 9 * 60 + 15);
         assert_eq!(next_quarter(at(9, 59)), 10 * 60);
         assert_eq!(next_quarter(at(23, 50)), 0);
+    }
+
+    #[test]
+    fn a_typed_time_is_read_as_people_write_it() {
+        let t = |s| parse_time(s, "am", "pm");
+        for (s, h, m) in [("17:30", 17, 30), ("5:30 PM", 17, 30), ("5:07pm", 17, 7), ("5 p.m.", 17, 0), ("17h30", 17, 30), ("1730", 17, 30), ("930", 9, 30), ("9", 9, 0), ("12 am", 0, 0), ("12:15 PM", 12, 15), ("00:05", 0, 5)] {
+            assert_eq!(t(s), Some(h * 60 + m), "{s}");
+        }
+        for s in ["", "pm", "24:00", "9:60", "9:5", "13 am", "0 pm", "1:2:3", "123456"] {
+            assert_eq!(t(s), None, "{s}");
+        }
+        // Arabic digits and marks, as Windows writes them.
+        assert_eq!(parse_time("٥:٣٠ م", "ص", "م"), Some(17 * 60 + 30));
+        assert_eq!(parse_time("12:10 ص", "ص", "م"), Some(10));
     }
 
     #[test]

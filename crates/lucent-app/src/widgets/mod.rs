@@ -307,6 +307,36 @@ impl Cx<'_> {
     pub fn tf(&self, key: &'static str, args: &[(&str, &str)]) -> String {
         lucent_core::i18n::ui_fill(self.lang, key, args)
     }
+
+    /// This instance's own choice for `key` (« Paramètres du widget »), None = the global setting.
+    pub fn opt(&self, key: &str) -> Option<&str> {
+        opt(self.settings, self.instance, key)
+    }
+}
+
+/// Instance `instance`'s own choice for `key`, if it made one.
+pub fn opt<'a>(s: &'a Settings, instance: &str, key: &str) -> Option<&'a str> {
+    s.widget_options.get(instance)?.get(key).map(String::as_str)
+}
+
+/// Widgets with a « Paramètres du widget » panel (`DockWidget::options`).
+pub fn has_options(widget: &str) -> bool {
+    matches!(widget, "quick-toggles" | "cpu" | "ram" | "gpu" | "cpu-temp" | "storage")
+}
+
+/// Width of the options panel.
+const OPTIONS_W: f32 = 300.0;
+
+/// One option of the panel: its title, then a segmented choice of `(value, label)`; a pick is saved at once.
+/// Returns the height used.
+pub fn option_choice(ui: &mut Ui, r: [f32; 4], y: f32, key: &'static str, title: &str, choices: &[(&str, &str)], current: &str) -> f32 {
+    let cx = ui.cx;
+    ui.label(title, 12.0, 600, r[0], r[2], y + 8.0, crate::ui::paint::Align::Start, cx.theme.muted);
+    let items: Vec<(String, Option<lucent_render::Rgba>, bool)> = choices.iter().map(|(v, l)| (l.to_string(), None, *v == current)).collect();
+    if let Some(k) = crate::settings::pills_in(ui, [r[0], y + 22.0, r[2], 28.0], &items, false, true) {
+        ui.act(Act::WidgetOption(cx.instance.to_string(), key, choices[k].0.to_string()));
+    }
+    56.0
 }
 
 /// One widget kind on the dock.
@@ -343,6 +373,10 @@ pub trait DockWidget {
     /// A right click there is the widget's own (no dock menu).
     fn takes_right_click(&self, _p: (f32, f32)) -> bool {
         false
+    }
+    /// « Paramètres du widget »: paint its own options in `r` (`has_options` lists who has some); height used.
+    fn options(&mut self, _ui: &mut Ui, _r: [f32; 4]) -> f32 {
+        0.0
     }
     /// Its open flyout takes the keyboard (search).
     fn wants_focus(&self) -> bool {
@@ -410,6 +444,8 @@ pub struct Flyout {
     pub need: f32,
     /// Opened from a neighbour's open flyout: the card glides from that card (rect) to its own place, t 0..1.
     pub slide: Option<([f32; 4], f32)>,
+    /// Shows the widget's options (« Paramètres du widget ») instead of its flyout.
+    pub options: bool,
 }
 
 /// The widgets of one dock.
@@ -432,6 +468,9 @@ pub struct Widgets {
     pub side: bool,
     /// Acts of a flyout opened outside a frame (the Start menu from the Win key), sent with the next frame.
     pending: Vec<Act>,
+    /// The live glass behind the open card (set by main.rs), and that card as drawn last frame (rect, opacity).
+    pub glass: ui::CardGlass,
+    pub card: Option<([f32; 4], f32)>,
 }
 
 /// The Start menu: the last instance of every dock, never on the strip; its anchor is the Start button.
@@ -442,7 +481,7 @@ impl Widgets {
         let (mut items, mut inst): (Vec<Item>, Vec<Box<dyn DockWidget>>) = items.into_iter().filter(|i| i.widget != "apps").filter_map(|i| make(&i.widget).map(|w| (i, w))).unzip();
         items.push(Item { instance: MENU.into(), widget: MENU.into(), span: Span::Auto });
         inst.push(start::make());
-        Widgets { tile_clip: None, widths: vec![0.0; items.len()], tiles: vec![[0.0; 4]; items.len()], items, inst, data: Data::default(), input: Input::default(), flyout: None, want_icons: Vec::new(), want_pictures: Vec::new(), side: false, pending: Vec::new() }
+        Widgets { tile_clip: None, widths: vec![0.0; items.len()], tiles: vec![[0.0; 4]; items.len()], items, inst, data: Data::default(), input: Input::default(), flyout: None, want_icons: Vec::new(), want_pictures: Vec::new(), side: false, glass: ui::CardGlass::default(), card: None, pending: Vec::new() }
     }
 
     /// A new layout from the picker: instances that stay are kept (a running Pomodoro keeps running), the others
@@ -544,9 +583,18 @@ impl Widgets {
             // From a shown neighbour: no fade, the card slides over from where that one is.
             let slide = self.flyout.as_ref().filter(|f| !f.closing && f.alpha > 0.5 && f.rect[3] > 0.0).map(|f| (f.rect, 0.0));
             let (alpha, fits) = if slide.is_some() { (1.0, true) } else { (0.0, false) };
-            self.flyout = Some(Flyout { index: i, rect: [0.0; 4], alpha, closing: false, fits, need: 0.0, slide });
+            self.flyout = Some(Flyout { index: i, rect: [0.0; 4], alpha, closing: false, fits, need: 0.0, slide, options: false });
             self.input.scroll.clear();
         }
+    }
+
+    /// « Paramètres du widget »: the flyout of widget `i` opens on its options.
+    pub fn open_options(&mut self, i: usize) {
+        if i >= self.menu_index() {
+            return;
+        }
+        self.flyout = Some(Flyout { index: i, rect: [0.0; 4], alpha: 0.0, closing: false, fits: false, need: 0.0, slide: None, options: true });
+        self.input.scroll.clear();
     }
 
     /// Open the flyout of the first `widget` instance (debug screenshots).
@@ -620,6 +668,7 @@ impl Widgets {
     }
 
     fn paint_flyout(&mut self, out: &mut Frame, cx: &CxParts, m: &mut dyn Measure, window: (f32, f32), dt: f32) {
+        self.card = None;
         let Some(f) = &mut self.flyout else { return };
         let i = f.index;
         let rate = if f.closing { FLYOUT_OUT } else { FLYOUT_IN };
@@ -643,9 +692,9 @@ impl Widgets {
             f.slide = None;
         }
         let slide = f.slide;
-        let (old, alpha, closing) = (f.rect, f.alpha, f.closing);
+        let (old, alpha, closing, options) = (f.rect, f.alpha, f.closing, f.options);
         let c = cx.cx(&self.data, &self.items[i].instance);
-        let Some(w) = self.inst[i].flyout_width(&c) else {
+        let Some(w) = (if options { Some(OPTIONS_W) } else { self.inst[i].flyout_width(&c) }) else {
             self.flyout = None;
             return;
         };
@@ -678,7 +727,7 @@ impl Widgets {
                 ui.id_base = i as u64 * 1_000_003 + 500_000;
                 ui.enabled = input_ok;
                 ui.open = true;
-                let h = inst.flyout(&mut ui, content);
+                let h = if options { inst.options(&mut ui, content) } else { inst.flyout(&mut ui, content) };
                 want.append(&mut ui.icons);
                 want_pics.append(&mut ui.pictures);
                 (h, ui.moving, ui.close_flyout, ui.wake)
@@ -733,7 +782,8 @@ impl Widgets {
         }
         // The flyout is drawn over the tiles: it never overlaps them (it opens above the capsule), so the text-after-
         // quads order of the renderer cannot put a tile's label over it.
-        ui::flyout_card(out.painter, cx.theme, card, alpha);
+        ui::flyout_card(out.painter, cx.theme, card, alpha, cx.theme.menu[3].max(0.94), self.glass);
+        self.card = Some((card, alpha));
         out.painter.quads.append(&mut sub.quads);
         out.painter.texts.append(&mut sub.texts);
         if let Some(f) = &mut self.flyout {

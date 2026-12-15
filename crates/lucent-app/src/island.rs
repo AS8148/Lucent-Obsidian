@@ -6,7 +6,7 @@
 //! « Afficher les paroles » on: the card grows a line under the player with the current line of the track's synced
 //! lyrics (`Act::Lyrics`, LRCLIB), following the play position.
 //!
-//! Driven by `media:state` (media_smtc). Shown while a session has a track, over every app (fullscreen apps and games too). Drawn
+//! Driven by `media:state` (media_smtc). Shown while a session has a track, over every app but a game or fullscreen app in front (it goes behind those: `overlay::start_float_keeper`). Drawn
 //! on change, at each new lyrics line, and at 240 fps only while a long line slides.
 
 use std::hash::{Hash, Hasher};
@@ -216,7 +216,9 @@ impl Island {
     pub fn window_event(&mut self, event: &WindowEvent) -> bool {
         if let WindowEvent::Moved(p) = event {
             self.panel.moved((p.x, p.y));
-            if self.dragged {
+            // Only a move by hand is saved (and checked against the dock): a resize on a new track or the large player
+            // also moves the window, and once sent the island back to the dock under it.
+            if self.dragged && self.hold.is_some() {
                 self.save_at = Some(Instant::now() + std::time::Duration::from_millis(80));
             }
             return false;

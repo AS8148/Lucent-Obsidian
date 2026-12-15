@@ -40,8 +40,6 @@ const SIDE: f32 = 232.0;
 const INSET: f32 = 16.0;
 const CARD_R: f32 = 16.0;
 const PILL_H: f32 = 28.0;
-/// A slider's dial: arc, value, − / +.
-const DIAL_H: f32 = 170.0;
 const FIELD_H: f32 = 32.0;
 /// `Ui::scroll` ids: the pane, the search results.
 const PANE: u64 = 10;
@@ -1726,21 +1724,50 @@ fn pills_h(lines: usize) -> f32 {
     lines as f32 * PILL_H + lines.saturating_sub(1) as f32 * 6.0
 }
 
+/// The 2.x look's white veils and hairlines at alpha `a`: dark on a light theme, where white would not show.
+fn veil(t: &theme::Theme, a: f32) -> Rgba {
+    let ink = if t.text[0] > 0.5 { 1.0 } else { 0.0 };
+    [ink, ink, ink, a]
+}
+
+/// A recessed area (sidebar, segmented track): black at alpha `a`, a third of it on a light theme.
+fn sink(t: &theme::Theme, a: f32) -> Rgba {
+    [0.0, 0.0, 0.0, if t.text[0] > 0.5 { a } else { a / 3.0 }]
+}
+
 /// Pills `(label, swatch, on)` in `area`, wrapped onto lines; `end`: a single line packed toward the reading end.
 /// The one clicked.
 fn pills(ui: &mut Ui, area: [f32; 4], items: &[(String, Option<Rgba>, bool)], end: bool) -> Option<usize> {
+    pills_in(ui, area, items, end, false)
+}
+
+/// `seg`: a choice of one on a single line is a 2.x segmented control (one dark track, the pick lit with a hairline).
+pub(crate) fn pills_in(ui: &mut Ui, area: [f32; 4], items: &[(String, Option<Rgba>, bool)], end: bool, seg: bool) -> Option<usize> {
     let t = ui.t().clone();
     let widths: Vec<f32> = items.iter().map(|(l, d, _)| pill_w(ui, l, d.is_some())).collect();
     let (pos, lines) = wrap(&widths, area[2]);
     let total = widths.iter().sum::<f32>() + 6.0 * widths.len().saturating_sub(1) as f32;
     let shift = if end && lines == 1 { (area[2] - total).max(0.0) } else { 0.0 };
+    let seg = seg && lines == 1;
+    if seg {
+        let x = ui.at(area, shift - 3.0, total + 6.0);
+        ui.quad(Quad::new(x, area[1] - 3.0, total + 6.0, PILL_H + 6.0, sink(&t, 0.22)).radius(PILL_H / 2.0 + 3.0).border(1.0, veil(&t, 0.08)));
+    }
     let mut hit = None;
     for (k, ((label, dot, on), (off, line))) in items.iter().zip(pos).enumerate() {
         let w = widths[k];
         let b = [ui.at(area, shift + off, w), area[1] + line as f32 * (PILL_H + 6.0), w, PILL_H];
-        let fill = if *on { t.accent } else if ui.hovered(b) { t.card_hover } else { t.track };
-        ui.quad(Quad::new(b[0], b[1], w, PILL_H, fill).radius(PILL_H / 2.0));
-        let ink = if *on { theme::ink_on(t.accent) } else { t.text };
+        if seg {
+            if *on {
+                ui.quad(Quad::new(b[0], b[1], w, PILL_H, veil(&t, 0.13)).radius(PILL_H / 2.0).border(1.0, veil(&t, 0.16)));
+            } else if ui.hovered(b) {
+                ui.quad(Quad::new(b[0], b[1], w, PILL_H, veil(&t, 0.05)).radius(PILL_H / 2.0));
+            }
+        } else {
+            let fill = if *on { t.accent } else if ui.hovered(b) { t.card_hover } else { t.track };
+            ui.quad(Quad::new(b[0], b[1], w, PILL_H, fill).radius(PILL_H / 2.0));
+        }
+        let ink = if *on && !seg { theme::ink_on(t.accent) } else if seg && !*on { t.muted } else { t.text };
         let mut start = 0.0;
         if let Some(c) = dot {
             let d = 12.0;
@@ -1911,20 +1938,32 @@ impl State {
         let t = ui.t().clone();
         // Matte see-through column: the window's frosted glass shows, only a faint veil on it; the pane beside it
         // carries the solid surface (System Settings: tinted sidebar, opaque content).
-        let col = [ui.at(r, 0.0, SIDE), r[1], SIDE, r[3]];
-        let pane_col = [ui.at(r, SIDE, r[2] - SIDE), r[1], r[2] - SIDE, r[3]];
-        ui.clipped(col, |ui| ui.quad(Quad::new(r[0], r[1], r[2], r[3], [1.0, 1.0, 1.0, 0.05]).radius(RADIUS)));
-        ui.clipped(pane_col, |ui| ui.quad(Quad::new(r[0], r[1], r[2], r[3], [t.card[0], t.card[1], t.card[2], t.card[3].max(0.82)]).radius(RADIUS)));
-        ui.quad(Quad::new(ui.at(r, SIDE - 1.0, 1.0), r[1], 1.0, r[3], t.track));
+        // 2.x look: one solid window, the sidebar a floating card inset by 8 (radius concentric: 26 - 8).
+        ui.quad(Quad::new(r[0], r[1], r[2], r[3], [t.card[0], t.card[1], t.card[2], t.card[3].max(0.82)]).radius(RADIUS));
         let sb = [ui.at(r, 8.0, SIDE - 16.0), r[1] + 8.0, SIDE - 16.0, r[3] - 16.0];
+        ui.quad(Quad::new(sb[0], sb[1], sb[2], sb[3], sink(&t, 0.16)).radius(RADIUS - 8.0).border(1.0, veil(&t, 0.08)));
         let pad = 14.0;
         let iw = sb[2] - 2.0 * pad;
-        let title = tr(lang, "settings.title");
+        let title = "Lucent";
         let ty = sb[1] + 28.0;
-        let tw = ui.measure(title, 17.0, 600).min(iw);
+        let tw = ui.measure(title, 16.0, 700).min(iw);
         let tx = ui.at(sb, pad, tw);
-        ui.label(title, 17.0, 600, tx, tw, ty, Align::Start, t.text);
+        ui.label(title, 16.0, 700, tx, tw, ty, Align::Start, t.text);
         self.grip = [tx - 6.0, ty - 16.0, tw + 12.0, 32.0];
+        // The update check, then the version chip, beside the name (2.x header).
+        let b = [ui.at(sb, pad + tw + 4.0, 24.0), ty - 12.0, 24.0, 24.0];
+        self.hot.push(b);
+        if ui.icon_button(b, glyph::REFRESH, 11.0, t.muted, None) {
+            // The check runs where its answer shows.
+            p.acts.push(Act::UpdateCheck);
+            self.tab = Tab::About;
+            self.confirm = None;
+        }
+        let v = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let vw = ui.measure(&v, 10.5, 600) + 12.0;
+        let vx = ui.at(sb, pad + tw + 32.0, vw);
+        ui.quad(Quad::new(vx, ty - 9.0, vw, 18.0, veil(&t, 0.06)).radius(9.0).border(1.0, veil(&t, 0.1)));
+        ui.label_ltr(&v, 10.5, 600, vx, vw, ty, Align::Center, t.muted);
         let f = [ui.at(sb, pad, iw), ty + 24.0, iw, FIELD_H];
         let focused = self.focus == Some(Focus::Search);
         ui.text_field(f, &self.query, tr(lang, "settings.search"), focused.then_some(&mut self.caret), 12.5);
@@ -1936,7 +1975,7 @@ impl State {
             self.focus_on(Focus::Search, String::new(), s, p);
         }
         let top = f[1] + FIELD_H + 12.0;
-        let bottom = sb[1] + sb[3] - 40.0;
+        let bottom = sb[1] + sb[3] - 8.0;
         let area = [sb[0] + 6.0, top, sb[2] - 12.0, bottom - top];
         if !self.query.trim().is_empty() {
             let hits = search(lang, &self.query);
@@ -1966,16 +2005,17 @@ impl State {
             ui.clipped(area, |ui| {
                 let mut y = top;
                 for (group, items) in NAV {
-                    ui.label(tr(lang, group), 10.5, 600, ui.at(sb, pad, iw), iw, y + 8.0, Align::Start, t.faint);
+                    ui.label(&tr(lang, group).to_uppercase(), 10.0, 600, ui.at(sb, pad, iw), iw, y + 8.0, Align::Start, t.faint);
                     y += 20.0;
                     for &tab in items.iter() {
                         let row = [area[0], y, area[2], 32.0];
                         self.hot.push(row);
                         let on = tab == self.tab;
+                        // 2.x: the current tab is a lit glass row with a hairline, never an accent fill.
                         if on {
-                            ui.quad(Quad::new(row[0], row[1], row[2], row[3], t.accent).radius(8.0));
+                            ui.quad(Quad::new(row[0], row[1], row[2], row[3], veil(&t, 0.09)).radius(10.0).border(1.0, veil(&t, 0.12)));
                         } else if ui.hovered(row) {
-                            ui.quad(Quad::new(row[0], row[1], row[2], row[3], t.card_hover).radius(8.0));
+                            ui.quad(Quad::new(row[0], row[1], row[2], row[3], veil(&t, 0.05)).radius(10.0));
                         }
                         // Icon tile: 22 px, its corners rounded in the picture (≈ radius 6: row 8 - padding 5, concentric).
                         let tile = [ui.at(row, 6.0, 22.0), y + 5.0, 22.0, 22.0];
@@ -1983,7 +2023,7 @@ impl State {
                             ui.quad(Quad::new(tile[0], tile[1], tile[2], tile[3], nav_tint(tab)).radius(6.0));
                         }
                         let lw = row[2] - 44.0;
-                        ui.label(tab_label(lang, tab), 12.5, if on { 600 } else { 500 }, ui.at(row, 36.0, lw), lw, y + 16.0, Align::Start, if on { theme::ink_on(t.accent) } else { t.text });
+                        ui.label(tab_label(lang, tab), 12.5, if on { 600 } else { 500 }, ui.at(row, 36.0, lw), lw, y + 16.0, Align::Start, t.text);
                         if ui.clicked(row) {
                             pick = Some(tab);
                         }
@@ -1996,18 +2036,6 @@ impl State {
                 self.tab = tab;
                 self.confirm = None;
             }
-        }
-        // Version, and the update check beside it.
-        let fy = sb[1] + sb[3] - 22.0;
-        let v = format!("v{}", env!("CARGO_PKG_VERSION"));
-        ui.label(&v, 11.0, 500, ui.at(sb, pad, iw - 30.0), iw - 30.0, fy, Align::Start, t.faint);
-        let b = [ui.at(sb, sb[2] - pad - 26.0, 26.0), fy - 13.0, 26.0, 26.0];
-        self.hot.push(b);
-        if ui.icon_button(b, glyph::REFRESH, 11.0, t.muted, None) {
-            // The check runs where its answer shows.
-            p.acts.push(Act::UpdateCheck);
-            self.tab = Tab::About;
-            self.confirm = None;
         }
     }
 
@@ -2086,9 +2114,9 @@ impl State {
         match row.ctl {
             Ctl::Toggle(..) => (46.0, 26.0),
             Ctl::Rule(..) => (46.0 + 10.0 + pill_w(ui, tr(lang, "common.test"), false), PILL_H),
-            // The accent hue keeps its rainbow track; every other slider is a dial on its own line.
+            // The accent hue keeps its rainbow track beside its label; every other slider takes its own line.
             Ctl::Slider { get, .. } if get as usize == (accent_hue as GetF) as usize => (250.0, 20.0),
-            Ctl::Slider { .. } => (f32::MAX, DIAL_H),
+            Ctl::Slider { .. } => (f32::MAX, 20.0),
             Ctl::Text(_) => (260.0, FIELD_H),
             Ctl::Pair(..) => (308.0, FIELD_H),
             Ctl::Secret(_) => (300.0, FIELD_H),
@@ -2170,6 +2198,10 @@ impl State {
         let text_h = if labelled { 18.0 + hint_lines as f32 * 15.0 } else { 0.0 };
         if below {
             let ch = self.below_h(ui, row, inner, s, c);
+            // An unlabelled control with nothing to show (one screen: no per-screen picker) takes no room.
+            if !labelled && ch <= 0.0 {
+                return Geo { h: 0.0, pair: 0, below, ctl: (inner, 0.0), label_w };
+            }
             let h = 14.0 + if labelled { text_h + 10.0 } else { 0.0 } + ch + 14.0;
             Geo { h, pair: 0, below, ctl: (inner, ch), label_w }
         } else {
@@ -2203,8 +2235,6 @@ impl State {
         if ui.icon_button(close, glyph::CLOSE, 13.0, t.muted, None) {
             p.close = true;
         }
-        // Title bar over the pane, closed by a hairline (the template's header).
-        ui.quad(Quad::new(ui.at(r, SIDE, r[2] - SIDE), r[1] + 60.0, r[2] - SIDE, 1.0, t.track));
         let mut area = [pane[0], r[1] + 72.0, pw, r[3] - 72.0 - 8.0];
         if self.tab == Tab::Gaming {
             let tabs = [(LAUNCHER.to_string(), None, self.launcher), (lucent_core::i18n::bi(lang, "Performances", "Performance").to_string(), None, !self.launcher)];
@@ -2225,30 +2255,15 @@ impl State {
         let mut blocks: Vec<(String, Vec<String>, Vec<(usize, Geo)>)> = Vec::new();
         let tab = self.tab;
         for (si, sec) in tb.secs.iter().enumerate().filter(|(_, x)| x.tab == tab && (tab != Tab::Gaming || is_launcher(x) == self.launcher)).collect::<Vec<_>>() {
-            let desc = self.sec_desc(sec, s, lang).map(|d| self.wrap_text(ui, &d, 12.0, cw - 4.0)).unwrap_or_default();
+            let desc = self.sec_desc(sec, s, lang).map(|d| self.wrap_text(ui, &d, 12.0, cw - 2.0 * INSET)).unwrap_or_default();
             let mut rows = Vec::new();
             let shown: Vec<usize> = tb.rows.iter().enumerate().filter(|(_, x)| x.sec == si && (x.show)(s)).map(|(i, _)| i).collect();
-            let is_dial = |me: &mut Self, ui: &mut Ui, i: usize| matches!(tb.rows[i].ctl, Ctl::Slider { .. }) && me.natural(ui, &tb.rows[i], s, c).0 == f32::MAX;
-            let mut k = 0;
-            while k < shown.len() {
-                let i = shown[k];
-                // Two dials in a row sit side by side, each on half the card.
-                if k + 1 < shown.len() && is_dial(self, ui, i) && is_dial(self, ui, shown[k + 1]) {
-                    let mut a = self.geo(ui, &tb.rows[i], cw / 2.0, s, c);
-                    let mut b = self.geo(ui, &tb.rows[shown[k + 1]], cw / 2.0, s, c);
-                    let h = a.h.max(b.h);
-                    (a.h, a.pair, b.h, b.pair) = (h, 1, h, 2);
-                    rows.push((i, a));
-                    rows.push((shown[k + 1], b));
-                    k += 2;
-                    continue;
-                }
+            for i in shown {
                 rows.push((i, self.geo(ui, &tb.rows[i], cw, s, c)));
-                k += 1;
             }
             blocks.push((sec.title.text(lang), desc, rows));
         }
-        let head_h = |desc: &Vec<String>| 30.0 + desc.len() as f32 * 16.0 + if desc.is_empty() { 0.0 } else { 6.0 };
+        let head_h = |desc: &Vec<String>| 34.0 + desc.len() as f32 * 16.0 + if desc.is_empty() { 0.0 } else { 6.0 };
         let content: f32 = blocks.iter().map(|(_, d, rows)| head_h(d) + rows.iter().filter(|(_, g)| g.pair != 2).map(|(_, g)| g.h).sum::<f32>() + 18.0).sum();
         let id = ui.id(PANE);
         if self.shown_tab != Some(self.tab) {
@@ -2266,21 +2281,20 @@ impl State {
         ui.scroll(PANE, area, content, |ui, off| {
             let mut y = area[1] - off;
             for (title, desc, rows) in &blocks {
-                let tx = ui.at(area, 4.0, cw - 8.0);
-                ui.label(title, 14.0, 600, tx, cw - 8.0, y + 16.0, Align::Start, t.text);
+                // 2.x: one card per section, its title and description inside, a hairline border.
+                let card_h: f32 = head_h(desc) + rows.iter().filter(|(_, g)| g.pair != 2).map(|(_, g)| g.h).sum::<f32>();
+                ui.quad(Quad::new(card_x, y, cw, card_h, t.card).radius(CARD_R).border(1.0, veil(&t, 0.08)));
+                // Clipped to the visible pane: a card scrolled up must not cover the title bar.
+                let (top, bottom) = (y.max(area[1]), (y + card_h).min(area[1] + area[3]));
+                if bottom > top {
+                    cards.push([card_x, top, cw, bottom - top]);
+                }
+                let tx = ui.at(area, INSET, cw - 2.0 * INSET);
+                ui.label(title, 13.5, 600, tx, cw - 2.0 * INSET, y + 22.0, Align::Start, t.text);
                 for (n, l) in desc.iter().enumerate() {
-                    ui.label(l, 12.0, 400, tx, cw - 4.0, y + 36.0 + n as f32 * 16.0, Align::Start, t.muted);
+                    ui.label(l, 12.0, 400, tx, cw - 2.0 * INSET, y + 40.0 + n as f32 * 16.0, Align::Start, t.muted);
                 }
                 y += head_h(desc);
-                let card_h: f32 = rows.iter().filter(|(_, g)| g.pair != 2).map(|(_, g)| g.h).sum();
-                if card_h > 0.0 {
-                    ui.quad(Quad::new(card_x, y, cw, card_h, t.card).radius(CARD_R));
-                    // Clipped to the visible pane: a card scrolled up must not cover the title bar.
-                    let (top, bottom) = (y.max(area[1]), (y + card_h).min(area[1] + area[3]));
-                    if bottom > top {
-                        cards.push([card_x, top, cw, bottom - top]);
-                    }
-                }
                 for (k, &(i, g)) in rows.iter().enumerate() {
                     let half = cw / 2.0;
                     let rect = match g.pair {
@@ -2288,7 +2302,7 @@ impl State {
                         2 => [ui.at([card_x, y, cw, g.h], half, half), y, half, g.h],
                         _ => [card_x, y, cw, g.h],
                     };
-                    if k > 0 && g.pair != 2 {
+                    if g.pair != 2 && g.h > 0.0 && rows[..k].iter().any(|(_, q)| q.h > 0.0) {
                         ui.hairline(card_x + INSET, y, cw - 2.0 * INSET);
                     }
                     if g.pair == 2 {
@@ -2376,17 +2390,11 @@ impl State {
             Ctl::Seg { values, get, set, name, dot } => {
                 let cur = get(s);
                 let items: Vec<(String, Option<Rgba>, bool)> = values.iter().map(|v| (name(lang, v), dot.map(|d| d(v)), *v == cur)).collect();
-                if let Some(k) = pills(ui, r, &items, !below) {
+                if let Some(k) = pills_in(ui, r, &items, !below, true) {
                     if values[k] != cur {
                         set(s, values[k]);
                         p.changed = true;
                     }
-                }
-            }
-            Ctl::Slider { get, set, min, max, step, fmt } if get as usize != (accent_hue as GetF) as usize => {
-                if let Some(nv) = dial(ui, 100 + i as u64, r, get(s), min, max, step, &fmt(lang, get(s)), t.accent) {
-                    set(s, nv);
-                    p.changed = true;
                 }
             }
             Ctl::Slider { get, set, min, max, step, fmt } => {
@@ -2837,6 +2845,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_chosen_tab_shows_on_light_themes_too() {
+        for (id, ink) in [("black", 1.0), ("beige", 1.0), ("liquid-glass", 1.0), ("frost", 0.0), ("old-rose", 0.0)] {
+            assert_eq!(veil(&theme::theme(id, "#0A84FF"), 0.1)[0], ink, "{id}");
+        }
+    }
+
+    #[test]
     fn legacy_mode_puts_the_look_back() {
         let mut s = Settings::default();
         s.font = "Georgia".into();
@@ -3074,71 +3089,4 @@ mod accent_spectrum {
             assert!((accent_hue(&s) - h).abs() <= 1.0, "{h} -> {} -> {}", s.accent, accent_hue(&s));
         }
     }
-}
-
-/// A slider drawn as a dial (the Tauri Settings' radius / refraction cards): a 270° arc open at the bottom, filled in
-/// the accent with a soft glow, a white knob, the value in its centre and − / + under it. Drag along the arc, wheel,
-/// arrows or the buttons. Returns the new value (snapped to `step`).
-#[allow(clippy::too_many_arguments)]
-fn dial(ui: &mut Ui, n: u64, r: [f32; 4], v: f64, min: f64, max: f64, step: f64, value: &str, accent: [f32; 4]) -> Option<f64> {
-    use std::f32::consts::PI;
-    let t = ui.t().clone();
-    let (cx, cy, rad, w) = (r[0] + r[2] / 2.0, r[1] + 66.0, 52.0, 9.0);
-    let (a0, sweep) = (0.75 * PI, 1.5 * PI);
-    let frac = ((v - min) / (max - min)).clamp(0.0, 1.0) as f32;
-    let id = ui.id(n);
-    let hit = [cx - rad - 16.0, cy - rad - 16.0, 2.0 * rad + 32.0, 2.0 * rad + 32.0];
-    if ui.enabled && ui.input.press.is_some_and(|(x, y, _)| inside(hit, (x, y))) {
-        ui.input.active = Some(id);
-    }
-    let mut f = None;
-    if ui.input.active == Some(id) {
-        let (x, y) = ui.input.cursor;
-        // Angle from the arc's start, clockwise on screen; the dead zone at the bottom snaps to the nearer end.
-        let mut a = (y - cy).atan2(x - cx) - a0;
-        a = a.rem_euclid(2.0 * PI);
-        f = Some(if a <= sweep { a / sweep } else if a < sweep + (2.0 * PI - sweep) / 2.0 { 1.0 } else { 0.0 });
-    }
-    let unit = (step / (max - min)) as f32;
-    let wheel = ui.wheel(hit);
-    if wheel != 0.0 && f.is_none() {
-        f = Some(frac + wheel.signum() * unit);
-    }
-    if ui.kb_stop(hit) && ui.input.kb_step != 0.0 && f.is_none() {
-        f = Some(frac + ui.input.kb_step * unit);
-    }
-    // − / + under the dial.
-    let by = r[1] + r[3] - 16.0;
-    for (k, label) in [(-1.0f32, "−"), (1.0, "+")] {
-        let b = [cx + k * 17.0 - 13.0, by - 13.0, 26.0, 26.0];
-        ui.quad(Quad::new(b[0], b[1], 26.0, 26.0, if ui.hovered(b) { t.card_hover } else { t.track }).radius(13.0));
-        ui.label_ltr(label, 15.0, 600, b[0], 26.0, by, Align::Center, t.text);
-        if ui.clicked(b) {
-            f = Some(frac + k * unit);
-        }
-    }
-    let shown = f.map_or(frac, |f| f.clamp(0.0, 1.0));
-    // The arc as overlapping round dots (no arc primitive): track, the glow under the fill, the fill, the knob.
-    let dot = |ui: &mut Ui, at: f32, d: f32, c: [f32; 4], soft: f32| {
-        let a = a0 + at * sweep;
-        let (x, y) = (cx + rad * a.cos(), cy + rad * a.sin());
-        let q = Quad::new(x - d / 2.0, y - d / 2.0, d, d, c).radius(d / 2.0);
-        ui.quad(if soft > 0.0 { q.soft(soft) } else { q });
-    };
-    let steps = 120;
-    for k in 0..=steps {
-        dot(ui, k as f32 / steps as f32, w, t.track, 0.0);
-    }
-    let lit = (shown * steps as f32).round() as i32;
-    for k in (0..=lit).step_by(4) {
-        dot(ui, k as f32 / steps as f32, w + 10.0, [accent[0], accent[1], accent[2], 0.10], 8.0);
-    }
-    for k in 0..=lit {
-        dot(ui, k as f32 / steps as f32, w, accent, 0.0);
-    }
-    dot(ui, shown, w + 7.0, [0.0, 0.0, 0.0, 0.3], 3.0);
-    dot(ui, shown, w + 5.0, [1.0; 4], 0.0);
-    ui.label_ltr(value, 24.0, 700, cx - rad, 2.0 * rad, cy, Align::Center, t.text);
-    let nv = f.map(|f| ((min + f.clamp(0.0, 1.0) as f64 * (max - min)) / step).round() * step)?.clamp(min, max);
-    ((nv - v).abs() > 1e-9).then_some(nv)
 }

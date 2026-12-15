@@ -23,6 +23,8 @@ pub enum Action {
     RemoveWidget,
     /// « Verrouiller les widgets » / « Déverrouiller »: no dragging, resizing or removing.
     LockWidgets,
+    /// « Paramètres du widget »: its flyout opens on its own options.
+    WidgetOptions,
     /// Start button: pick a picture or GIF for it, or go back to the Lucent mark.
     StartPicture,
     StartPictureReset,
@@ -128,6 +130,7 @@ impl Action {
             Action::Quit => "power",
             Action::RemoveWidget => "trash-2",
             Action::LockWidgets => "lock",
+            Action::WidgetOptions => "sliders-horizontal",
             Action::StartPicture => "image-plus",
             Action::StartPictureReset => "image",
             Action::FramePicture => "image-plus",
@@ -195,8 +198,11 @@ pub fn app_entries_with(lang: Lang, windows: usize, can_launch: bool, pinned: bo
 
 /// On a widget (Lucent's « Retirer Cadre image » menu): remove it, then the bar's own entries.
 /// `frame`: an Image widget (Some), with a picture file it can float (true).
-pub fn widget_entries(lang: Lang, name: &'static str, frame: Option<bool>, locked: bool) -> Vec<Entry> {
+pub fn widget_entries(lang: Lang, name: &'static str, frame: Option<bool>, locked: bool, options: bool) -> Vec<Entry> {
     let mut e = Vec::new();
+    if options {
+        e.push(entry(Action::WidgetOptions, i18n::ui(lang, "menu.widgetOptions"), '\u{E713}', true, false));
+    }
     if let Some(has_file) = frame {
         e.push(entry(Action::FramePicture, i18n::ui(lang, "menu.framePicture"), '\u{EB9F}', true, false));
         if has_file {
