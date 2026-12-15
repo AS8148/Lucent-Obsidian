@@ -289,6 +289,21 @@ fn key_down(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
 }
 
+fn modified_app_click(scale: f32) -> Option<dock::ModifiedAppClick> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, VK_CONTROL, VK_SHIFT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDOUBLECLK, SM_CYDOUBLECLK};
+
+    let modifiers = (key_down(VK_CONTROL.0), key_down(VK_SHIFT.0));
+    if modifiers == (false, false) {
+        return None;
+    }
+    Some(dock::ModifiedAppClick {
+        modifiers,
+        double_click_time: Duration::from_millis(unsafe { GetDoubleClickTime() } as u64),
+        double_click_radius: [SM_CXDOUBLECLK, SM_CYDOUBLECLK].map(|metric| unsafe { GetSystemMetrics(metric) } as f32 / (2.0 * scale)),
+    })
+}
+
 /// Polls the cursor for dock `index` (no hook): every 100 ms while it is away, every 8 ms near the dock or while a
 /// menu is open, and only sends positions while near (plus the one that leaves). A resting cursor sends nothing.
 /// While a menu is open it also watches Escape and presses outside Lucent: the dock never takes the keyboard focus
@@ -484,6 +499,7 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
     let _ = std::thread::Builder::new().name("lucent-action".into()).spawn(move || {
         let result = match &cmd {
             Command::Launch(target) => apps_enum::launch(target),
+            Command::LaunchDirect(target) => apps_enum::launch_direct(target),
             Command::NewWindow(target) => apps_enum::launch_new_window(target),
             Command::RunAsAdmin(target) => apps_enum::launch_elevated(target),
             Command::Activate(hwnd) => genie::activate_window(*hwnd, icon.filter(|_| !motion::reduced())),
@@ -3858,7 +3874,8 @@ impl ApplicationHandler<UserEvent> for App {
                         if bar.focused {
                             overlay::take_foreground(bar.hwnd);
                         }
-                        bar.dock.pointer_down(button, p);
+                        let modifier = (button == Button::Left).then(|| modified_app_click(bar.scale as f32)).flatten();
+                        bar.dock.pointer_down(button, p, modifier);
                         // A click that will minimize starts the genie snapshot on the press (< 8 ms to the first frame).
                         if self.settings.macos_window_animation {
                             if let Some(hwnd) = bar.dock.pressed_window() {

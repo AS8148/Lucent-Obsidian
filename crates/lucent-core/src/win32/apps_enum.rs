@@ -1213,7 +1213,13 @@ pub fn focus(hwnd: HWND) {
 /// `target` must already be validated by the caller (`commands::launch_app`).
 pub fn launch(target: &str) -> Result<(), String> {
     let target = target.to_string();
-    on_launch_thread(move || launch_on_sta(&target))
+    on_launch_thread(move || launch_on_sta(&target, true))
+}
+
+/// Open the configured target with its own launch settings so its startup code can read the held keys.
+pub fn launch_direct(target: &str) -> Result<(), String> {
+    let target = target.to_string();
+    on_launch_thread(move || launch_on_sta(&target, false))
 }
 
 /// The switch that makes a running browser open a new window instead of focusing its last one: `--new-window` for the
@@ -1471,7 +1477,7 @@ fn on_launch_thread(job: impl FnOnce() -> Result<(), String> + Send + 'static) -
 
 const LAUNCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-fn launch_on_sta(target: &str) -> Result<(), String> {
+fn launch_on_sta(target: &str, focus_existing: bool) -> Result<(), String> {
     // The click on the dock was the last input, so this process may set the foreground: pass that
     // right on. The dock is never activated, and a consent prompt or window requested from the
     // background only flashes a button on the (hidden) taskbar: the "nothing happens" launch bug.
@@ -1481,22 +1487,24 @@ fn launch_on_sta(target: &str) -> Result<(), String> {
     if let Some(aumid) = target.strip_prefix(APPS_FOLDER_PREFIX) {
         // Desktop apps listed by path (`{FOLDERID}\Taskmgr.exe`) are plain executables.
         if let Some(exe) = known_folder_exe(aumid) {
-            return if surface_existing(&exe) { Ok(()) } else { shell_open(&exe, None) };
+            return if focus_existing && surface_existing(&exe) { Ok(()) } else { shell_open(&exe, None) };
         }
         if activate_packaged(aumid).is_ok() {
             return Ok(());
         }
         return shell_open("explorer.exe", Some(target));
     }
-    let exe = if is_shortcut(target) {
-        resolve_shortcut(Path::new(target))
-    } else if target.to_ascii_lowercase().ends_with(".exe") {
-        Some(target.to_string())
-    } else {
-        None
-    };
-    if exe.as_deref().is_some_and(surface_existing) {
-        return Ok(());
+    if focus_existing {
+        let exe = if is_shortcut(target) {
+            resolve_shortcut(Path::new(target))
+        } else if target.to_ascii_lowercase().ends_with(".exe") {
+            Some(target.to_string())
+        } else {
+            None
+        };
+        if exe.as_deref().is_some_and(surface_existing) {
+            return Ok(());
+        }
     }
     shell_open(target, None)
 }
