@@ -353,9 +353,7 @@ impl Pinned {
             if photo {
                 widget.tile(ui, r, crate::widgets::Span::Two);
             } else {
-                let w = widget.flyout_width(ui.cx).unwrap_or(320.0);
-                let h = widget.flyout(ui, [r[0] + DESK_PAD, r[1] + DESK_PAD, r[2] - 2.0 * DESK_PAD, 2000.0]);
-                want = Some((w + 2.0 * DESK_PAD, (h + 2.0 * DESK_PAD).max(64.0).round()));
+                want = Some(desk_flyout(widget.as_mut(), ui, r));
             }
             // No flyout to open or close here.
             ui.toggle_flyout = false;
@@ -369,10 +367,79 @@ impl Pinned {
     }
 }
 
+fn desk_flyout(widget: &mut dyn DockWidget, ui: &mut widgets::ui::Ui, r: [f32; 4]) -> (f32, f32) {
+    // The initial 320 px card is only a placeholder. Measure at the final content width.
+    let w = widget.flyout_width(ui.cx).unwrap_or(320.0);
+    let h = widget.flyout(ui, [r[0] + DESK_PAD, r[1] + DESK_PAD, w, 2000.0]);
+    (w + 2.0 * DESK_PAD, (h + 2.0 * DESK_PAD).max(64.0).round())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::widgets::Span;
+
+    struct Fixed;
+    impl crate::dock::Measure for Fixed {
+        fn measure(&mut self, _: &str, _: lucent_render::TextStyle) -> [f32; 2] {
+            [49.0, 16.0]
+        }
+        fn has_icons(&self) -> bool {
+            true
+        }
+    }
+
+    fn with_ui(f: impl FnOnce(&mut widgets::ui::Ui)) {
+        let parts = widgets::CxParts {
+            settings: &Default::default(),
+            theme: &crate::ui::theme::theme("dark", ""),
+            size: &crate::ui::theme::size("medium"),
+            lang: Lang::En,
+            now: chrono::Local::now(),
+            card_radius: 14.0,
+            icons: &Default::default(),
+            pictures: &Default::default(),
+        };
+        let data = Data::default();
+        let cx = parts.cx(&data, "desk-calendar");
+        let mut p = crate::ui::paint::Painter::new(1.0, (366.0, 246.0));
+        f(&mut widgets::ui::Ui::new(&mut p, &mut Fixed, &mut Default::default(), &mut Vec::new(), &cx, 1.0));
+    }
+
+    #[test]
+    fn desk_calendar_first_frame_uses_full_width() {
+        with_ui(|ui| {
+            let mut widget = widgets::make("calendar").unwrap();
+            let size = desk_flyout(widget.as_mut(), ui, [23.0, 23.0, 320.0, 200.0]);
+            assert_eq!(size.0, 640.0 + 2.0 * DESK_PAD);
+            assert_eq!(size, desk_flyout(widget.as_mut(), ui, [23.0, 23.0, size.0, size.1]));
+        });
+    }
+
+    #[test]
+    fn desktop_widgets_draw_on_the_initial_card() {
+        for &id in DESK {
+            with_ui(|ui| {
+                let mut widget = widgets::make(id).unwrap();
+                if id == "media-frame" {
+                    widget.tile(ui, [23.0, 23.0, DESK_PHOTO.0, DESK_PHOTO.1], Span::Two);
+                } else {
+                    let (w, h) = desk_flyout(widget.as_mut(), ui, [23.0, 23.0, 320.0, 200.0]);
+                    assert!(w.is_finite() && w > 0.0 && h.is_finite() && h >= 64.0, "{id}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn focused_field_narrower_than_caret_is_safe() {
+        with_ui(|ui| {
+            for w in [-131.0, 0.0, 1.0, 1.5] {
+                ui.edit_line([420.0, 0.0, w, 28.0], "", "", Some(&mut Default::default()), 12.5);
+            }
+        });
+    }
+
 
     #[test]
     fn the_saved_list_round_trips_and_drops_unknown_widgets() {
