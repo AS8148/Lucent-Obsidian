@@ -6,6 +6,7 @@
 // shortcut: the palette's calculator, window titles, clipboard texts and « kill » (hung apps) are not ported yet
 // (Step 3b); the rows below are the launcher itself.
 
+use lucent_core::i18n::{self, Dock};
 use lucent_core::win32::app_search::fold;
 use lucent_core::win32::power::PowerAction;
 use serde_json::Value;
@@ -16,7 +17,7 @@ use super::caret::{self, Caret};
 use super::say::{self, Say};
 use super::ui::{KeyIn, RED, Ui, glyph};
 use super::{Act, Cx, DockWidget, Need, Span, span_width};
-use crate::dock::Measure;
+use crate::dock::{Button, Measure};
 use crate::ui::paint::Align;
 use crate::ui::theme::{Size, with_alpha};
 
@@ -108,6 +109,15 @@ pub(super) fn said(item: &Item, q: &str) -> bool {
     }
 }
 
+/// The app a right-click picked among the results: its action bar shows above the list.
+#[derive(Clone, Default)]
+pub(super) struct Picked {
+    name: String,
+    target: String,
+    /// « Uninstall » was clicked once: the next click runs it.
+    armed: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Search {
     pub(super) query: String,
@@ -118,6 +128,18 @@ pub(super) struct Search {
     /// The tile is the magnifying glass only: the flyout carries the input.
     compact: bool,
     rates_asked: bool,
+    picked: Option<Picked>,
+}
+
+/// Pinned in the Start menu's grid (`dock:pins` is that list; `path` is the target).
+fn is_pinned(cx: &Cx, target: &str) -> bool {
+    cx.data.get("dock:pins").as_array().is_some_and(|l| l.iter().any(|p| text(p, "path").eq_ignore_ascii_case(target)))
+}
+
+/// True for a target Explorer can show (`X:\…` or `\\?\…` paths), false for `shell:AppsFolder\…` ids and links.
+fn has_location(target: &str) -> bool {
+    let b = target.as_bytes();
+    b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
 impl Search {
@@ -276,10 +298,101 @@ impl Search {
         clicked
     }
 
+    /// The action bar of the right-clicked result: pin to Start / dock, run as administrator, file location,
+    /// uninstall. Returns its height (28 when it just closed or settled).
+    fn picked_bar(&mut self, ui: &mut Ui, r: [f32; 4]) -> f32 {
+        let Some(p) = self.picked.clone() else { return 0.0 };
+        let cx = ui.cx;
+        let (text_c, muted) = (cx.theme.text, cx.theme.muted);
+        let cy = r[1] + 14.0;
+        let nw = r[2] - 32.0;
+        ui.label(&p.name, 13.0, 600, ui.at(r, 0.0, nw), nw, cy, Align::Start, text_c);
+        if ui.icon_button([ui.at(r, r[2] - 24.0, 24.0), cy - crate::widgets::ls(12.0), 24.0, 24.0], glyph::CLOSE, 10.0, muted, None) {
+            self.picked = None;
+            return 28.0;
+        }
+        #[derive(PartialEq)]
+        enum A {
+            Start,
+            Dock,
+            Admin,
+            Location,
+            Uninstall,
+        }
+        let pinned = is_pinned(cx, &p.target);
+        let mut acts: Vec<(A, String)> = vec![(A::Start, cx.t(if pinned { "menu.unpinStart" } else { "menu.pinStart" }).to_string())];
+        acts.push((A::Dock, i18n::dock(cx.lang, Dock::Pin).to_string()));
+        acts.push((A::Admin, cx.t("menu.runAsAdmin").to_string()));
+        if has_location(&p.target) {
+            acts.push((A::Location, cx.t("apps.openLocation").to_string()));
+        }
+        let label = if p.armed {
+            cx.tf("apps.uninstallConfirm", &[("name", &p.name)])
+        } else {
+            cx.t("apps.uninstall").to_string()
+        };
+        acts.push((A::Uninstall, label));
+        let (gap, row_h) = (6.0, 26.0);
+        let (mut x, mut ly) = (0.0_f32, cy + row_h);
+        let mut bottom = cy;
+        let mut hit = None;
+        for (a, label) in &acts {
+            let w = ui.measure(label, 12.0, 600) + 16.0;
+            if x > 0.0 && x + w > r[2] {
+                (x, ly) = (0.0, ly + row_h);
+            }
+            let (pb, go) = ui.pill_button(ui.at(r, x, w.min(r[2])), ly, label, 12.0, false);
+            bottom = bottom.max(pb[1] + pb[3]);
+            if *a == A::Uninstall {
+                ui.quad(lucent_render::Quad::new(pb[0], pb[1], pb[2], pb[3], [0.0; 4]).radius(6.0).border(1.0, with_alpha(RED, if p.armed { 0.9 } else { 0.5 })));
+            }
+            if go {
+                hit = Some(a);
+            }
+            x += w + gap;
+        }
+        match hit {
+            Some(A::Start) => {
+                ui.act(if pinned { Act::UnpinStart(p.target.clone()) } else { Act::PinStart(p.target.clone(), p.name.clone()) });
+                self.picked = None;
+            }
+            Some(A::Dock) => {
+                ui.act(Act::Pin(p.target.clone(), p.name.clone()));
+                self.picked = None;
+            }
+            Some(A::Admin) => {
+                ui.act(Act::RunAsAdmin(p.target.clone()));
+                self.picked = None;
+                ui.close_flyout = true;
+            }
+            Some(A::Location) => {
+                ui.act(Act::OpenPath(p.target.clone()));
+                self.picked = None;
+                ui.close_flyout = true;
+            }
+            Some(A::Uninstall) if p.armed => {
+                ui.act(Act::Uninstall(p.target.clone(), p.name.clone()));
+                self.picked = None;
+                ui.close_flyout = true;
+            }
+            Some(A::Uninstall) => {
+                if let Some(q) = self.picked.as_mut() {
+                    q.armed = true;
+                }
+            }
+            _ => {}
+        }
+        if self.picked.is_none() {
+            return 28.0;
+        }
+        bottom - r[1]
+    }
+
     pub(super) fn set_query(&mut self, ui: &mut Ui, q: String) {
         self.query = q;
         self.selected = 0;
         self.armed = None;
+        self.picked = None;
         if !self.query.trim().is_empty() {
             ui.act(Act::Search(self.query.clone()));
             // Money: the day's rates, once per run (they change once a day).
@@ -364,6 +477,7 @@ impl DockWidget for Search {
     fn opened(&mut self, _acts: &mut Vec<Act>) {
         self.selected = 0;
         self.armed = None;
+        self.picked = None;
     }
 
     fn flyout(&mut self, ui: &mut Ui, r: [f32; 4]) -> f32 {
@@ -399,7 +513,11 @@ impl DockWidget for Search {
                     }
                 }
                 KeyIn::Escape => {
-                    ui.close_flyout = true;
+                    if self.picked.is_some() {
+                        self.picked = None;
+                    } else {
+                        ui.close_flyout = true;
+                    }
                 }
                 _ => {}
             }
@@ -411,6 +529,10 @@ impl DockWidget for Search {
         if self.compact {
             ui.text_field([r[0], y, r[2], 34.0], &self.query, cx.t("search.placeholder"), Some(&mut self.caret), font);
             y += 40.0;
+        }
+        let bar_h = self.picked_bar(ui, [r[0], y, r[2], 0.0]);
+        if bar_h > 0.0 {
+            y += bar_h + 6.0;
         }
         let items = self.items(cx);
         let q = self.query.trim().to_string();
@@ -428,6 +550,7 @@ impl DockWidget for Search {
         let row_h = 40.0;
         let list_h = (items.len() as f32 * row_h).min(row_h * 8.0);
         let mut clicked = None;
+        let mut right_clicked = None;
         let sel = self.selected;
         ui.scroll(1, [r[0], y, r[2], list_h], items.len() as f32 * row_h, |ui, off| {
             for (i, item) in items.iter().enumerate() {
@@ -439,8 +562,17 @@ impl DockWidget for Search {
                 if self.draw_item(ui, item, b, i == sel) {
                     clicked = Some(i);
                 }
+                if ui.clicked_with(b, Button::Right) {
+                    right_clicked = Some(i);
+                }
             }
         });
+        if let Some(i) = right_clicked {
+            self.picked = match items.get(i) {
+                Some(Item::App { name, path, .. }) => Some(Picked { name: name.clone(), target: path.clone(), armed: false }),
+                _ => None,
+            };
+        }
         if let Some(i) = clicked {
             self.selected = i;
             if self.run(ui, &items[i]) {
@@ -477,5 +609,11 @@ mod tests {
         assert!(matches_word("redém", ACTIONS[2].3) && matches_word("shutdown now", ACTIONS[3].3));
         assert!(!matches_word("re", ACTIONS[2].3));
         assert_eq!(encode("a b&é"), "a%20b%26%C3%A9");
+    }
+
+    #[test]
+    fn locations_are_drive_paths_only() {
+        assert!(has_location(r"C:\Program Files\App\app.exe") && has_location("d:/x.lnk"));
+        assert!(!has_location(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App") && !has_location("c:") && !has_location(""));
     }
 }
