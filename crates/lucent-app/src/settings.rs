@@ -2370,14 +2370,14 @@ impl State {
         match row.ctl {
             Ctl::Toggle(get, set) => {
                 let on = get(s);
-                if ui.toggle_large(r[0], cy, on) {
+                if ui.toggle_large_id(i as u64 + 1, r[0], cy, on) {
                     set(s, !on);
                     p.changed = true;
                 }
             }
             Ctl::Rule(rule, get, set) => {
                 let on = get(s);
-                if ui.toggle_large(ui.at(r, r[2] - 46.0, 46.0), cy, on) {
+                if ui.toggle_large_id(i as u64 + 1, ui.at(r, r[2] - 46.0, 46.0), cy, on) {
                     set(s, !on);
                     p.changed = true;
                 }
@@ -2699,7 +2699,8 @@ impl State {
                     let on = !s.disabled_modules.iter().any(|m| m == d.id);
                     let lw = col - 58.0;
                     ui.label(picker::name(lang, d), 12.5, 500, ui.at(cell, 0.0, lw), lw, y + 21.0, Align::Start, if on { t.text } else { t.muted });
-                    if ui.toggle_large(ui.at(cell, col - 46.0, 46.0), y + 21.0, on) {
+                    let mod_id = d.id.bytes().fold(0x9e37_79b9_7f4a_7c15u64, |h, b| h.wrapping_mul(0x1000_0000_01b3) ^ b as u64);
+                    if ui.toggle_large_id(mod_id, ui.at(cell, col - 46.0, 46.0), y + 21.0, on) {
                         if on {
                             s.disabled_modules.push(d.id.into());
                         } else {

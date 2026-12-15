@@ -700,13 +700,14 @@ impl<'a> Ui<'a> {
 
     /// Switch, 34 x 20 (`x` = its start). True on a click. Same look as `glass_toggle`.
     pub fn toggle(&mut self, x: f32, cy: f32, on: bool) -> bool {
-        self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on, Self::SILVER_TRACK)
+        self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on, Self::SILVER_TRACK, None)
     }
 
+    /// Keyed by a stable `id`: a scrolled row never takes over another row's travel.
     /// The Settings window's larger switch, 46 x 26 (`x` = its start): the 2.x gel (recessed track, emerald fill, white sphere thumb).
-    pub fn toggle_large(&mut self, x: f32, cy: f32, on: bool) -> bool {
+    pub fn toggle_large_id(&mut self, id: u64, x: f32, cy: f32, on: bool) -> bool {
         let r = [x, cy - crate::widgets::ls(13.0), 46.0, 26.0];
-        let p = self.switch_travel(r, on);
+        let p = self.switch_travel(r, on, Some(id));
         let rad = r[3] / 2.0;
         let mix = |a: f32, b: f32| a + (b - a) * p;
         let gel = |k: f32| [mix(0.0, 0.2 * k), mix(0.0, 0.68 * k), mix(0.0, 0.42 * k), mix(0.3, 1.0)];
@@ -726,13 +727,13 @@ impl<'a> Ui<'a> {
     pub fn glass_toggle(&mut self, x: f32, cy: f32, on: bool) -> bool {
         let track = self.t().track;
         let off = [lighten(track, 0.06), track, lighten(track, -0.05)];
-        self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on, off)
+        self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on, off, None)
     }
 
-    /// A switch's eased travel 0..1 (~0.2 s), keyed by its place.
-    fn switch_travel(&mut self, r: [f32; 4], on: bool) -> f32 {
+    /// A switch's eased travel 0..1 (~0.2 s), keyed by `id`, else by its place.
+    fn switch_travel(&mut self, r: [f32; 4], on: bool, id: Option<u64>) -> f32 {
         // Keyed by place: a scrolled switch gets a new key and simply starts at rest.
-        let key = self.id_base ^ ((r[0].round() as i64 as u64) << 32) ^ (r[1].round() as i64 as u64) ^ 0x5717_c400;
+        let key = self.id_base ^ id.unwrap_or_else(|| ((r[0].round() as i64 as u64) << 32) ^ (r[1].round() as i64 as u64)) ^ 0x5717_c400;
         let target = if on { 1.0 } else { 0.0 };
         let now = std::time::Instant::now();
         let mut p = match self.input.anim.get(&key) {
@@ -757,7 +758,7 @@ impl<'a> Ui<'a> {
     /// Every switch: a smoky glass pill and a clear glass lens, taller than the pill, that slides over it and lights
     /// a glowing core when on (accent underglow beneath). The lens eases across in ~0.2 s.
     fn lens_switch(&mut self, r: [f32; 4], on: bool, off: [Rgba; 3]) -> bool {
-        let p = self.switch_travel(r, on);
+        let p = self.switch_travel(r, on, None);
         let mix = |a: [f32; 4], b: [f32; 4]| [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p, a[2] + (b[2] - a[2]) * p, a[3] + (b[3] - a[3]) * p];
         let rad = r[3] / 2.0;
         // On = the accent colour (any hue picked in Settings), shaded from lit top to deep bottom.
