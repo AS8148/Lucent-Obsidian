@@ -768,6 +768,11 @@ pub enum TrayHost {
     /// Electron `Tray` (O+Connect and other Electron apps): `WM_APP + 1`, wParam = icon id, lParam = mouse message; the
     /// click fires on the button down.
     Electron,
+    /// lxn / tailscale `walk` (Tailscale): `WM_USER + 3`, the first message walk allocates for its sink class;
+    /// NOTIFYICON_VERSION_4, a left click is NIN_SELECT with the cursor in wParam.
+    Walk,
+    /// H.NotifyIcon (WinUI / WPF apps such as WhatsApp): `WM_USER`, version 4 (lParam = mouse message, wParam = x, y).
+    HNotify,
 }
 
 /// The host a hidden, untitled top-level window stands for, from its class name.
@@ -777,10 +782,15 @@ pub fn tray_host(class: &str) -> Option<TrayHost> {
         Some(TrayHost::WinForms)
     } else if class.starts_with("WPFTaskbarIcon_") {
         Some(TrayHost::Wpf)
-    } else if class == "QTrayIconMessageWindowClass" {
+    // Qt 6 puts its version in the name: `Qt6112TrayIconMessageWindowClass` (Nextcloud), `Qt6121…` (Telegram).
+    } else if class == "QTrayIconMessageWindowClass" || (class.starts_with("Qt") && class.ends_with("TrayIconMessageWindowClass")) {
         Some(TrayHost::Qt)
     } else if class == "Electron_NotifyIconHostWindow" {
         Some(TrayHost::Electron)
+    } else if class == "WalkNotifyIconSink" {
+        Some(TrayHost::Walk)
+    } else if class.starts_with("H.NotifyIcon_") {
+        Some(TrayHost::HNotify)
     } else {
         None
     }
@@ -790,14 +800,17 @@ pub fn tray_host(class: &str) -> Option<TrayHost> {
 pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, isize)> {
     const NIN_SELECT: u32 = WM_USER;
     let (down, up) = (WM_LBUTTONDOWN as isize, WM_LBUTTONUP as isize);
+    let xy = ((y as u16 as usize) << 16) | x as u16 as usize;
     match host {
         TrayHost::WinForms => vec![(WM_USER + 1024, 0, down), (WM_USER + 1024, 0, up)],
         TrayHost::Wpf => vec![(WM_USER, 0, down), (WM_USER, 0, up)],
         // Version 4 reports a left click as NIN_SELECT only (Qt ignores the raw button messages there).
-        TrayHost::Qt => vec![(WM_APP + 101, ((y as u16 as usize) << 16) | x as u16 as usize, NIN_SELECT as isize)],
+        TrayHost::Qt => vec![(WM_APP + 101, xy, NIN_SELECT as isize)],
         // shortcut: 3 = the first Tray an Electron app creates (ids start at 2 + 1); an app that rebuilt its icon has a
         // later id, the click is then ignored and open_target falls through to relaunching the exe.
         TrayHost::Electron => vec![(WM_APP + 1, 3, down)],
+        TrayHost::Walk => vec![(WM_USER + 3, xy, NIN_SELECT as isize)],
+        TrayHost::HNotify => vec![(WM_USER, xy, down), (WM_USER, xy, up)],
     }
 }
 
@@ -806,7 +819,7 @@ pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, i
 fn host_rank(host: TrayHost) -> u8 {
     match host {
         TrayHost::WinForms => 0,
-        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron => 1,
+        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron | TrayHost::Walk | TrayHost::HNotify => 1,
     }
 }
 
@@ -1049,6 +1062,9 @@ mod tests {
         assert_eq!(tray_host("WindowsForms10.Window.8.app.0.141b42a_r6_ad1"), None, "a form, not the NotifyIcon window");
         assert_eq!(tray_host("WPFTaskbarIcon_6f2d0c1e-0000-0000-0000-000000000000"), Some(TrayHost::Wpf));
         assert_eq!(tray_host("QTrayIconMessageWindowClass"), Some(TrayHost::Qt));
+        assert_eq!(tray_host("Qt6112TrayIconMessageWindowClass"), Some(TrayHost::Qt), "Qt 6 names carry the version");
+        assert_eq!(tray_host("WalkNotifyIconSink"), Some(TrayHost::Walk));
+        assert_eq!(tray_host("H.NotifyIcon_63257895-59e9-4611-b803-a41ce832b4c0"), Some(TrayHost::HNotify));
         assert_eq!(tray_host("Electron_NotifyIconHostWindow"), Some(TrayHost::Electron));
         assert!(host_rank(TrayHost::Electron) > host_rank(TrayHost::WinForms));
         assert_eq!(tray_host("Chrome_WidgetWin_1"), None);
@@ -1058,6 +1074,8 @@ mod tests {
         // Version 4: NIN_SELECT with icon id 0 in the high word, the cursor in wParam (negative x on a left screen).
         assert_eq!(tray_click_messages(TrayHost::Qt, -5, 20), vec![(0x8065, (20 << 16) | 0xFFFB, 0x400)]);
         assert_eq!(tray_click_messages(TrayHost::Electron, 10, 20), vec![(0x8001, 3, 0x201)]);
+        assert_eq!(tray_click_messages(TrayHost::Walk, 10, 20), vec![(0x403, (20 << 16) | 10, 0x400)]);
+        assert_eq!(tray_click_messages(TrayHost::HNotify, 10, 20), vec![(0x400, (20 << 16) | 10, 0x201), (0x400, (20 << 16) | 10, 0x202)]);
     }
 
     #[test]

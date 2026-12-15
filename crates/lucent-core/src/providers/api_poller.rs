@@ -149,7 +149,26 @@ fn parse_claude_usage(v: &Value) -> Value {
             tiers.push(tier(key, label, 0.0, None, Some(7.0 * 86400.0)));
         }
     }
-    json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
+    json!({ "provider": "Claude", "plan": home_file(".claude/.credentials.json").and_then(|c| claude_plan(&c)), "tiers": tiers })
+}
+
+/// The plan named in Claude Code's sign-in (`claudeAiOauth.subscriptionType`: « pro », « max »…), with Max's 5x / 20x
+/// from its rate-limit tier. Pure.
+fn claude_plan(credentials: &Value) -> Option<String> {
+    let o = credentials.get("claudeAiOauth")?;
+    let mut name = match o.get("subscriptionType")?.as_str()? {
+        "pro" => "Pro".to_string(),
+        "max" => "Max".to_string(),
+        "team" => "Team".to_string(),
+        "enterprise" => "Enterprise".to_string(),
+        other => other.to_string(),
+    };
+    match o.get("rateLimitTier").and_then(Value::as_str) {
+        Some(t) if t.ends_with("_20x") => name.push_str(" 20x"),
+        Some(t) if t.ends_with("_5x") => name.push_str(" 5x"),
+        _ => {}
+    }
+    Some(name)
 }
 
 async fn claude_oauth_usage(token: &str) -> R<Value> {
@@ -1408,5 +1427,20 @@ mod gemini_tests {
         assert_eq!(gemini_error(raw), GEMINI_NO_PROJECT);
         assert!(gemini_error("HTTP 401: x".into()).contains("Sign in"));
         assert_eq!(gemini_error("network error: x".into()), "network error: x");
+    }
+}
+
+#[cfg(test)]
+mod claude_plan_tests {
+    use super::claude_plan;
+    use serde_json::json;
+
+    #[test]
+    fn the_plan_comes_from_claude_codes_sign_in() {
+        let c = |sub: &str, tier: &str| json!({ "claudeAiOauth": { "subscriptionType": sub, "rateLimitTier": tier } });
+        assert_eq!(claude_plan(&c("pro", "default_claude_ai")).as_deref(), Some("Pro"));
+        assert_eq!(claude_plan(&c("max", "default_claude_max_20x")).as_deref(), Some("Max 20x"));
+        assert_eq!(claude_plan(&c("max", "default_claude_max_5x")).as_deref(), Some("Max 5x"));
+        assert_eq!(claude_plan(&json!({})), None);
     }
 }
