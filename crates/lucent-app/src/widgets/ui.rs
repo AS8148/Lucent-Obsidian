@@ -700,7 +700,7 @@ impl<'a> Ui<'a> {
 
     /// Switch, 34 x 20 (`x` = its start). True on a click. Same look as `glass_toggle`.
     pub fn toggle(&mut self, x: f32, cy: f32, on: bool) -> bool {
-        self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on, Self::SILVER_TRACK, None)
+        self.lens_switch([x, cy - crate::widgets::ls(10.0), 34.0, 20.0], on, Self::SILVER_TRACK)
     }
 
     /// Keyed by a stable `id`: a scrolled row never takes over another row's travel.
@@ -727,7 +727,7 @@ impl<'a> Ui<'a> {
     pub fn glass_toggle(&mut self, x: f32, cy: f32, on: bool) -> bool {
         let track = self.t().track;
         let off = [lighten(track, 0.06), track, lighten(track, -0.05)];
-        self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on, off, None)
+        self.lens_switch([x, cy - crate::widgets::ls(10.0), 36.0, 20.0], on, off)
     }
 
     /// A switch's eased travel 0..1 (~0.2 s), keyed by `id`, else by its place.
