@@ -42,7 +42,7 @@ pub struct Toast {
     pub id: String,
     pub title: String,
     pub subtitle: Option<String>,
-    /// calendar | ai | revenue | renewal | system | prayer, plus success / warning for results and failures.
+    /// calendar | ai | revenue | renewal | system | prayer | track, plus success / warning for results and failures.
     pub kind: Option<String>,
     pub action_label: Option<String>,
     pub action: Option<ToastAction>,
@@ -88,6 +88,7 @@ fn kind_mark(kind: Option<&str>, accent: Rgba) -> (char, Rgba) {
         "ai" => (glyph::PULSE, rgba(0xD9, 0x77, 0x57, 1.0)),
         "revenue" => (glyph::UP, rgba(0x22, 0xC5, 0x5E, 1.0)),
         "renewal" => (glyph::REFRESH, AMBER),
+        "track" => (glyph::MUSIC, accent),
         "prayer" => (glyph::MOON, oklch(0.80, 0.12, 85.0, 1.0)),
         "success" => (glyph::CHECK, rgba(0x22, 0xC5, 0x5E, 1.0)),
         "warning" => (glyph::WARNING, AMBER),

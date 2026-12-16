@@ -1,26 +1,30 @@
 //! Native Windows toasts and the prayer chime, with no UI toolkit (the Tauri app shows its native toasts through
 //! tauri-plugin-notification and its chime through WebAudio; this is the same pair for the native app).
 
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR, w};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 
-/// The app identifier the installer gives the Start menu shortcut.
-const APP_ID: &str = "com.ayoubyone.lucent";
-/// What tauri-plugin-notification falls back to for a build run from cargo's `target\`: Windows shows a toast only
-/// for an AUMID some shortcut carries, and a dev build has none.
-const POWERSHELL_APP_ID: &str = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
+use super::wide;
 
-fn app_id() -> &'static str {
-    let dev = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.to_string_lossy().to_lowercase()))
-        .is_some_and(|d| d.ends_with(r"target\debug") || d.ends_with(r"target\release"));
-    if dev { POWERSHELL_APP_ID } else { APP_ID }
+/// Windows silently drops a toast sent under an identity it does not know: `register` makes this one known, whatever
+/// way the app was installed (the uninstaller removes the key).
+const APP_ID: &str = "com.ayoubyone.lucent-obsidian";
+
+fn register() {
+    static DONE: Once = Once::new();
+    DONE.call_once(|| {
+        let (key, name) = (wide(&format!(r"Software\Classes\AppUserModelId\{APP_ID}")), wide("Lucent Obsidian"));
+        let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), w!("DisplayName"), REG_SZ.0, Some(name.as_ptr() as *const _), (name.len() * 2) as u32) };
+        if r.is_err() {
+            eprintln!("lucent: native toast identity: {r:?}");
+        }
+    });
 }
 
 fn escape(s: &str) -> String {
@@ -41,11 +45,12 @@ pub fn toast_xml(title: &str, body: &str) -> String {
 pub fn toast(title: &str, body: &str) {
     let xml = toast_xml(title, body);
     let _ = std::thread::Builder::new().name("lucent-toast".into()).spawn(move || {
+        register();
         let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let shown = (|| -> windows::core::Result<()> {
             let doc = XmlDocument::new()?;
             doc.LoadXml(&HSTRING::from(xml))?;
-            let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id()))?;
+            let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?;
             notifier.Show(&ToastNotification::CreateToastNotification(&doc)?)
         })();
         if let Err(e) = shown {

@@ -1523,17 +1523,18 @@ impl App {
         // The wheel over app icons sets their volume: the mixer is always read.
         needs.push(Need::Mixer);
         // The music bulge and the cover ambiance follow the player even with no music widget on the bar.
-        if self.island_item.is_some() || self.settings.sound_wave || self.settings.music_ambiance {
+        if self.island_item.is_some() || self.settings.sound_wave || self.settings.music_ambiance || self.settings.automations.track_toast {
             needs.push(Need::Media);
         }
         needs.extend(self.pinned.iter().flat_map(|p| p.needs()));
         if let Some(p) = &self.picker {
             needs.extend(p.needs());
         }
-        // The automations read the calendar, AI and revenue feeds even with no such widget (the poller only fetches
+        // The automations read the calendar, prayer, AI and revenue feeds even with no such widget (the poller only fetches
         // the providers the user configured, like the Tauri app's).
-        let a = &self.settings.automations;
-        if a.pre_meeting_pause.enabled || a.renewal_reminder.enabled || a.ai_limit_warning.enabled || a.ai_reset.enabled || a.revenue_milestone.enabled {
+        let (a, p) = (&self.settings.automations, &self.settings.prayer);
+        let prayer = !p.alerts.is_empty() && !(p.city.is_empty() && p.mosque_slug.is_empty() && p.jakim_zone.is_empty());
+        if prayer || a.pre_meeting_pause.enabled || a.renewal_reminder.enabled || a.ai_limit_warning.enabled || a.ai_reset.enabled || a.revenue_milestone.enabled {
             needs.push(Need::Providers);
         }
     }
@@ -3893,13 +3894,17 @@ impl App {
         }
         // Music starting inside a meeting's window pauses it too (the dock's media state is applied after this).
         if topic == "media:state" {
+            if let Some(t) = self.automations.track(v, self.settings.automations.track_toast) {
+                self.toast(event_loop, t);
+            }
+            let Some(bar) = self.bars.first() else { return };
             let was = widgets::data::text(bar.dock.widgets.data.get("media:state"), "status") == "Playing";
             if !was && widgets::data::text(v, "status") == "Playing" {
                 self.calendar_alerts(event_loop, None);
             }
             return;
         }
-        let Some(id) = topic.strip_prefix("provider:") else { return };
+        let Some(id) = automations::provider_of(topic, v) else { return };
         self.automations.observe_reset(id, v, &self.settings, self.lang, chrono::Utc::now().timestamp_millis());
         // The dock has the data now (it is applied after this): read it from the event.
         let data = v.get("data").cloned().unwrap_or_default();

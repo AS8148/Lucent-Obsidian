@@ -20,6 +20,8 @@ pub struct Automations {
     revenue: Revenue,
     pending: Vec<(&'static str, &'static str, String)>,
     pub reset_due: Option<std::time::Instant>,
+    /// The song last seen playing (None until the first one).
+    track: Option<String>,
 }
 
 /// What a calendar check asks for: toasts, a media pause, and when to look again.
@@ -38,7 +40,19 @@ impl Automations {
             revenue: Revenue::load(db.kv_get(core::KV_REVENUE).as_deref()),
             pending: Vec::new(),
             reset_due: None,
+            track: None,
         }
+    }
+
+    /// Another song plays (`v` = the `media:state` event). Not the one already playing when Lucent starts, nor the same
+    /// one after a pause.
+    pub fn track(&mut self, v: &Value, on: bool) -> Option<Toast> {
+        let title = text(v, "title");
+        if text(v, "status") != "Playing" || title.is_empty() || self.track.as_deref() == Some(title) {
+            return None;
+        }
+        let first = self.track.replace(title.to_string()).is_none();
+        (on && !first).then(|| Toast::new("track", "track", title, Some(text(v, "artist").to_string())).lasting(5_000))
     }
 
     /// The `kv` documents to save, once something changed.
@@ -84,9 +98,8 @@ impl Automations {
 
     /// Only call for live successful reads. Check the previous cycle before
     /// record() discards expired samples, including after an overnight sleep.
-    pub fn observe_reset(&mut self, topic: &str, event: &Value, settings: &Settings, lang: Lang, now: i64) {
+    pub fn observe_reset(&mut self, id: &str, event: &Value, settings: &Settings, lang: Lang, now: i64) {
         if text(event, "status") != "ok" || settings.simulation { return; }
-        let id = if topic == "update" { text(event, "id") } else { topic };
         let Some((id, provider)) = ai::provider(id) else { return };
         let data = &event["data"];
         if !matches!(id, "claude" | "chatgpt" | "gemini" | "glm" | "antigravity") { return; }
@@ -290,6 +303,11 @@ pub fn test(rule: &str, settings: &Settings, lang: Lang, playing: bool, now: Dat
     })
 }
 
+/// The provider a `provider:update` event is about: its name is in the payload, never in the topic.
+pub fn provider_of<'a>(topic: &str, v: &'a Value) -> Option<&'a str> {
+    (topic == "provider:update").then(|| text(v, "id"))
+}
+
 /// Toasts for results that come back as events: a failed act, an ejected drive.
 pub fn from_event(topic: &str, v: &Value, usb: &Value, lang: Lang) -> Option<Toast> {
     match topic {
@@ -321,7 +339,28 @@ mod tests {
     use serde_json::json;
 
     fn fresh() -> Automations {
-        Automations { fired: Fired::default(), burns: Burns::default(), revenue: Revenue::default(), pending: Vec::new(), reset_due: None }
+        Automations { fired: Fired::default(), burns: Burns::default(), revenue: Revenue::default(), pending: Vec::new(), reset_due: None, track: None }
+    }
+
+    #[test]
+    fn a_new_song_is_announced_once() {
+        let mut a = fresh();
+        let song = |title: &str, status: &str| json!({ "title": title, "artist": "Nina", "status": status });
+        assert_eq!(a.track(&song("One", "Playing"), true), None, "already playing when Lucent started");
+        assert_eq!(a.track(&song("Two", "Changing"), true), None);
+        let t = a.track(&song("Two", "Playing"), true).expect("a new song");
+        assert_eq!((t.title.as_str(), t.subtitle.as_deref()), ("Two", Some("Nina")));
+        assert_eq!(a.track(&song("Two", "Paused"), true), None);
+        assert_eq!(a.track(&song("Two", "Playing"), true), None, "the same one after a pause");
+        assert_eq!(a.track(&song("Three", "Playing"), false), None, "off by default");
+        assert!(!Settings::default().automations.track_toast);
+        assert_eq!(a.track(&json!({ "status": "Playing" }), true), None);
+    }
+
+    #[test]
+    fn provider_events_name_their_provider_in_the_payload() {
+        assert_eq!(provider_of("provider:update", &json!({ "id": "prayer" })), Some("prayer"));
+        assert_eq!(provider_of("media:state", &json!({ "id": "prayer" })), None);
     }
 
     #[test]
@@ -347,8 +386,8 @@ mod tests {
         let mut s = Settings::default();
         let mut a = fresh();
         s.automations.ai_reset.antigravity = false;
-        a.observe_reset("update", &usage("antigravity", 90.0, 1000), &s, Lang::Zh, 1);
-        a.observe_reset("update", &usage("antigravity", 0.0, 2000), &s, Lang::Zh, 1001);
+        a.observe_reset("antigravity", &usage("antigravity", 90.0, 1000), &s, Lang::Zh, 1);
+        a.observe_reset("antigravity", &usage("antigravity", 0.0, 2000), &s, Lang::Zh, 1001);
         assert!(a.take_reset(&s, Lang::Zh).is_none());
         assert!(s.automations.ai_reset.allows("gemini"));
     }
@@ -360,7 +399,7 @@ mod tests {
         s.automations.ai_limit_warning.enabled = false;
         let end = 3_600_000;
         for id in ["claude","chatgpt","gemini","glm","antigravity"] {
-            a.observe_reset("update", &usage(id, 30.0, end), &s, Lang::Zh, 1);
+            a.observe_reset(id, &usage(id, 30.0, end), &s, Lang::Zh, 1);
         }
         assert!(a.reset_due.is_none());
         let stored = a.burns.take_save().unwrap();
@@ -368,8 +407,8 @@ mod tests {
         a.burns = Burns::load(Some(&stored));
         for id in ["claude","chatgpt","gemini","glm","antigravity"] {
             let v = usage(id, 2.0, 12 * end);
-            a.observe_reset("update", &v, &s, Lang::Zh, 10 * end);
-            a.observe_reset("update", &v, &s, Lang::Zh, 10 * end + 1);
+            a.observe_reset(text(&v, "id"), &v, &s, Lang::Zh, 10 * end);
+            a.observe_reset(text(&v, "id"), &v, &s, Lang::Zh, 10 * end + 1);
         }
         let t = a.take_reset(&s, Lang::Zh).unwrap();
         assert_eq!(t.duration_ms, Some(5000));
@@ -385,7 +424,7 @@ mod tests {
             s.automations.ai_reset.enabled = mode != "off";
             s.automations.ai_reset.claude = mode != "muted_provider";
             let p = if mode == "unused" { 0.0 } else { 30.0 };
-            a.observe_reset("update", &usage("claude", p, 1000), &s, Lang::Zh, 1);
+            a.observe_reset("claude", &usage("claude", p, 1000), &s, Lang::Zh, 1);
             let mut v = usage("claude", if mode == "unchanged" { p } else { 0.0 }, 3000);
             match mode {
                 "error" | "simulated" => v["status"] = json!(mode),
@@ -393,7 +432,7 @@ mod tests {
                 "no_time" => v["data"]["tiers"][0]["resetsAt"] = Value::Null,
                 _ => {}
             }
-            a.observe_reset("update", &v, &s, Lang::Zh, if mode == "early" { 999 } else { 1001 });
+            a.observe_reset(text(&v, "id"), &v, &s, Lang::Zh, if mode == "early" { 999 } else { 1001 });
             let result = a.take_reset(&s, Lang::Zh);
             assert_eq!(result.is_some(), mode == "valid", "{mode}");
             if let Some(t) = result { assert!(t.subtitle.unwrap().contains("100%")); }

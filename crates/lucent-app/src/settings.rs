@@ -1414,6 +1414,8 @@ fn build() -> Table {
     b.sec(K("settings.rule1"), Some("settings.rule1Desc"));
     b.row(K("common.enabled"), None, Ctl::Rule("preMeetingPause", |s| s.automations.pre_meeting_pause.enabled, |s, v| s.automations.pre_meeting_pause.enabled = v));
     b.row(K("settings.minutesBefore"), None, Ctl::Text(number!("2", 0, 120, u32, automations.pre_meeting_pause.minutes)));
+    b.sec(K("media.playing"), None);
+    b.row(K("settings.trackToast"), None, toggle!(automations.track_toast));
     b.sec(K("settings.aiQuotaRestored"), None);
     b.row(K("common.enabled"), None, toggle!(automations.ai_reset.enabled));
     b.row(K("settings.aiQuotaSound"), None, toggle!(automations.ai_reset.sound));

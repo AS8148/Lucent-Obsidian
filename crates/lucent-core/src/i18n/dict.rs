@@ -101,6 +101,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("settings.appPreviewControlsHint", "Previous, play and next under the windows of an app that plays music or a video.", "Précédent, lecture et suivant sous les fenêtres d’une application qui joue de la musique ou une vidéo."),
     ("preview.actionUnavailable", "The app no longer accepts this command", "L'application n'accepte plus cette commande"),
     ("winx.control", "Control Panel", "Panneau de configuration"),
+    ("settings.trackToast", "Show a notification when the song changes", "Afficher une notification quand le morceau change"),
     ("menu.pinStart", "Pin to Start menu", "Épingler au menu Démarrer"),
     ("settings.windowGap", "Window gap", "Espacement des fenêtres"),
     ("settings.windowGapHint", "Space between the dock and maximized windows, from 0 to 48 px.", "Espace entre le dock et les fenêtres agrandies, de 0 à 48 px."),

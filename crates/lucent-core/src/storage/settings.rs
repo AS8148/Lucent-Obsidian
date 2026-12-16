@@ -100,6 +100,8 @@ pub struct Automations {
     pub ai_reset: AiResetRule,
     pub revenue_milestone: RevenueRule,
     pub renewal_reminder: RenewalRule,
+    /// A notification when the song changes.
+    pub track_toast: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
