@@ -163,6 +163,10 @@ enum UserEvent {
     WinKey(u64),
     /// An Alt+Tab key, the windows when it opens the switcher, and when it came.
     AltTab(win_key::AltKey, Option<Vec<switcher::Win>>, Instant),
+    /// User picked a destination JSON file for portable layout/config export.
+    PortableExport(std::path::PathBuf),
+    /// User picked a source JSON file for portable layout/config import.
+    PortableImport(std::path::PathBuf),
 }
 
 impl From<shell::Event> for UserEvent {
@@ -3126,6 +3130,34 @@ impl App {
             }
             settings::Do::Layout(items) => self.apply_layout(&items),
             settings::Do::PreviewTray => self.open_tray_preview(),
+            settings::Do::ExportLayout(hwnd) => {
+                // Run the Win32 IFileSaveDialog off the winit event loop so the UI stays responsive.
+                let proxy = self.proxy.clone();
+                let title = lucent_core::i18n::bi(self.lang, "Exporter la disposition Lucent", "Export Lucent layout").to_string();
+                let _ = std::thread::Builder::new().name("lucent-export-dialog".into()).spawn(move || {
+                    match overlay::pick_save(hwnd, &title, "lucent-layout.json") {
+                        Ok(Some(path)) => {
+                            let _ = proxy.send_event(UserEvent::PortableExport(path));
+                        }
+                        Ok(None) => {}
+                        Err(err) => lucent_core::win32::exit_log(&format!("lucent-obsidian: export dialog failed: {err}")),
+                    }
+                });
+            }
+            settings::Do::ImportLayout(hwnd) => {
+                // Run the Win32 IFileOpenDialog off the winit event loop so the UI stays responsive.
+                let proxy = self.proxy.clone();
+                let title = lucent_core::i18n::bi(self.lang, "Importer une disposition Lucent", "Import Lucent layout").to_string();
+                let _ = std::thread::Builder::new().name("lucent-import-dialog".into()).spawn(move || {
+                    match overlay::pick_json(hwnd, &title) {
+                        Ok(Some(path)) => {
+                            let _ = proxy.send_event(UserEvent::PortableImport(path));
+                        }
+                        Ok(None) => {}
+                        Err(err) => lucent_core::win32::exit_log(&format!("lucent-obsidian: import dialog failed: {err}")),
+                    }
+                });
+            }
         }
     }
 
@@ -3962,6 +3994,57 @@ impl ApplicationHandler<UserEvent> for App {
                 for bar in &mut self.bars {
                     bar.dock.widgets.input.pointer_up(Button::Left, (-1.0, -1.0));
                     bar.redraw();
+                }
+            }
+            UserEvent::PortableExport(path) => {
+                match lucent_core::storage::portable::export_to_file(self.host.db(), &path) {
+                    Ok(_) => {
+                        let title = lucent_core::i18n::bi(self.lang, "Disposition exportée", "Layout exported");
+                        self.toast(event_loop, toast::Toast::new("portable-export", "success", title, Some(path.display().to_string())));
+                    }
+                    Err(err) => {
+                        let title = lucent_core::i18n::bi(self.lang, "Échec de l'export", "Export failed");
+                        self.toast(event_loop, toast::Toast::new("portable-export", "warning", title, Some(err)));
+                    }
+                }
+            }
+            UserEvent::PortableImport(path) => {
+                let backup_dir = lucent_core::storage::db::data_dir();
+                match lucent_core::storage::portable::import_from_file(self.host.db(), &path, Some(&backup_dir)) {
+                    Ok(report) => {
+                        // Reload every setting, per-screen layout, pin list, and Start note live without restart.
+                        let db = self.host.db();
+                        self.screen_settings = db.kv_get("screen_settings").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+                        let new_settings = Settings::load(db);
+                        let shared_layout = widgets::layout(db.kv_get("layout").as_deref(), &new_settings.disabled_modules);
+                        let start: Option<Vec<serde_json::Value>> = db.kv_get("start_pins").and_then(|j| serde_json::from_str(&j).ok());
+                        apps_enum::load_pins(db);
+                        self.edit_bar = 0;
+                        self.layout = shared_layout;
+                        self.apply_settings(event_loop, new_settings, false);
+                        let layouts: Vec<Vec<widgets::Item>> = self.bars.iter().map(|b| self.layout_of(&b.monitor)).collect();
+                        for (bar, l) in self.bars.iter_mut().zip(layouts) {
+                            bar.dock.reload_layout(l);
+                            bar.sync_capture();
+                            bar.force();
+                        }
+                        self.set_start_list(start);
+                        for k in lucent_core::storage::profiles::NOTE_KEYS {
+                            self.runner.send(Act::LoadNote(k.into()));
+                        }
+                        let title = lucent_core::i18n::bi(self.lang, "Disposition importée", "Layout imported");
+                        let sub = if report.skipped_missing_paths.is_empty() {
+                            Some(path.display().to_string())
+                        } else {
+                            let n = report.skipped_missing_paths.len();
+                            Some(lucent_core::i18n::bi(self.lang, "Éléments absents de ce PC ignorés : {n}", "Items missing on this PC left out: {n}").replace("{n}", &n.to_string()))
+                        };
+                        self.toast(event_loop, toast::Toast::new("portable-import", "success", title, sub));
+                    }
+                    Err(err) => {
+                        let title = lucent_core::i18n::bi(self.lang, "Échec de l'import", "Import failed");
+                        self.toast(event_loop, toast::Toast::new("portable-import", "warning", title, Some(err)));
+                    }
                 }
             }
             UserEvent::Data(topic, v) if topic == "widget:add" => {

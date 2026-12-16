@@ -416,6 +416,11 @@ fn pick_file(owner: isize, title: &str, kinds: &str, spec: &str) -> Result<Optio
     }
 }
 
+/// Windows' Open dialog for a portable layout `.json` bundle, owned by `owner`. None when cancelled.
+pub fn pick_json(owner: isize, title: &str) -> Result<Option<std::path::PathBuf>, String> {
+    pick_file(owner, title, "JSON", "*.json")
+}
+
 /// Windows' Save dialog for a JSON file, owned by `owner`, starting at `name` in Downloads. Blocks like
 /// `pick_image` (own thread, own STA). None when cancelled.
 pub fn pick_save(owner: isize, title: &str, name: &str) -> Result<Option<std::path::PathBuf>, String> {

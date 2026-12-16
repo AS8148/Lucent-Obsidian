@@ -180,6 +180,8 @@ pub fn tab_label(lang: Lang, tab: Tab) -> &'static str {
 enum Label {
     Key(&'static str),
     Native(Text),
+    /// Inline bilingual text (French, English) for new built-in rows.
+    Bi(&'static str, &'static str),
     /// Proper names (accounts, brands).
     Raw(&'static str),
     /// « Clock {n} ».
@@ -200,6 +202,7 @@ impl Label {
         match self {
             Label::Key(k) => tr(lang, k).to_string(),
             Label::Native(t) => native(lang, t).to_string(),
+            Label::Bi(fr, en) => lucent_core::i18n::bi(lang, fr, en).to_string(),
             Label::Raw(s) => s.to_string(),
             Label::Clock(n) => ui_fill(lang, "settings.clockN", &[("n", &(n + 1).to_string())]),
             Label::Discord => discord_label(lang).to_string(),
@@ -307,6 +310,8 @@ enum Cmd {
     ResetHistory,
     Url(&'static str),
     DataFolder,
+    ExportLayout,
+    ImportLayout,
     StartImage,
     UseWindowsLogo,
     ResetStartImage,
@@ -1463,6 +1468,15 @@ fn build() -> Table {
     b.sec(K("settings.data"), None);
     b.row(K("settings.pollMinutes"), None, Ctl::Text(number!("5", 1, 120, u32, providers.poll_minutes)));
     b.row(K("settings.storage"), Some("settings.storageHint"), Ctl::Info(|_| data_dir(), Some((K("report.open"), Cmd::DataFolder))));
+    // Portable JSON layout/config export & import using native COM file dialogs.
+    b.row(
+        Label::Bi("Sauvegarde portable", "Portable layout backup"),
+        None,
+        Ctl::Actions(&[
+            (Label::Bi("Exporter…", "Export layout…"), Cmd::ExportLayout),
+            (Label::Bi("Importer…", "Import layout…"), Cmd::ImportLayout),
+        ]),
+    );
     // shortcut: the capture status is the core's English diagnostic line, as in the Tauri app.
     b.row(K("settings.glassCapture"), Some("settings.glassCaptureHint"), Ctl::Info(|_| graphics::status(), None));
     b.sec(K("settings.safety"), None);
@@ -1556,6 +1570,10 @@ pub enum Do {
     Test(&'static str),
     /// A recipe's layout, to save and load.
     Layout(Vec<Item>),
+    /// Portable JSON layout/settings export dialog request (owner HWND).
+    ExportLayout(isize),
+    /// Portable JSON layout/settings import dialog request (owner HWND).
+    ImportLayout(isize),
     /// « Install and restart »: the verified installer.
     Install(std::path::PathBuf),
     /// Open (and keep open) the real Hidden Icons flyout on the dock while adjusting its icon size.
@@ -2651,6 +2669,8 @@ impl State {
             Cmd::ResetHistory => p.cmds.push(Do::ResetHistory),
             Cmd::Url(u) => p.acts.push(Act::Open(u.into())),
             Cmd::DataFolder => p.acts.push(Act::Open(data_dir())),
+            Cmd::ExportLayout => p.cmds.push(Do::ExportLayout(self.hwnd)),
+            Cmd::ImportLayout => p.cmds.push(Do::ImportLayout(self.hwnd)),
             Cmd::StartImage => p.acts.push(Act::StartImage(self.hwnd, tr(lang, "startbtn.change").trim_end_matches('…').to_string())),
             Cmd::UseWindowsLogo | Cmd::ResetStartImage => p.changed |= s.use_builtin_start_icon(cmd == Cmd::UseWindowsLogo),
             Cmd::Forget(name) => p.acts.push(Act::Secret(name, String::new())),
