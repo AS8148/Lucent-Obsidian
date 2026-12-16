@@ -2,14 +2,14 @@
 //! read from Explorer's own registry state (no undocumented COM interface: those change GUIDs with every
 //! Windows build). Switching and creating use the documented shortcuts (Ctrl+Win+←/→, Ctrl+Win+D) through
 //! `SendInput`, so Windows plays its own transition. Windows has no public API to move another app's
-//! window to another desktop, so the tile does not offer it.
+//! window to another desktop, so the tile opens Windows' Task View (Win+Tab), where windows are dragged across.
 
 use serde::Serialize;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_D, VK_LCONTROL,
-    VK_LEFT, VK_LWIN, VK_RIGHT,
+    VK_LEFT, VK_LWIN, VK_RIGHT, VK_TAB,
 };
 use windows::core::PCWSTR;
 
@@ -86,8 +86,18 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 
 /// Ctrl+Win held, `keys` tapped one by one (Windows animates each switch), then released.
 fn chord(keys: &[VIRTUAL_KEY]) -> Result<(), String> {
+    held(&[VK_LCONTROL, VK_LWIN], keys)
+}
+
+/// Windows' Task View (Win+Tab): every window of every desktop, dragged from one desktop to another there.
+pub fn task_view() -> Result<(), String> {
+    held(&[VK_LWIN], &[VK_TAB])
+}
+
+/// Tap `keys` one after the other while `modifiers` are held.
+fn held(modifiers: &[VIRTUAL_KEY], keys: &[VIRTUAL_KEY]) -> Result<(), String> {
     let send = |inputs: &[INPUT]| unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) } as usize == inputs.len();
-    if !send(&[key(VK_LCONTROL, false), key(VK_LWIN, false)]) {
+    if !send(&modifiers.iter().map(|&k| key(k, false)).collect::<Vec<_>>()) {
         return Err("Windows blocked the shortcut".into());
     }
     let mut ok = true;
@@ -96,7 +106,7 @@ fn chord(keys: &[VIRTUAL_KEY]) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(70));
     }
     // Always release the modifiers, even after a refused tap.
-    ok &= send(&[key(VK_LWIN, true), key(VK_LCONTROL, true)]);
+    ok &= send(&modifiers.iter().rev().map(|&k| key(k, true)).collect::<Vec<_>>());
     if ok { Ok(()) } else { Err("Windows blocked the shortcut".into()) }
 }
 

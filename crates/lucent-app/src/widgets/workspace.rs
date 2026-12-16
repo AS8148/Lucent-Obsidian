@@ -139,6 +139,15 @@ impl DockWidget for Desktops {
         }
         ui.glyph(glyph::ADD, 13.0, ui.at(row, 8.0, 16.0) + 8.0, rcy, muted);
         ui.label(cx.t("desktops.new"), 12.5, 500, ui.at(row, 34.0, row[2] - 40.0), row[2] - 40.0, rcy, Align::Start, text_c);
+        y += row_h;
+        let row = [r[0], y, r[2], row_h - 2.0];
+        let rcy = y + (row_h - 2.0) / 2.0;
+        if ui.row(row) {
+            ui.close_flyout = true;
+            ui.act(Act::TaskView);
+        }
+        ui.glyph(glyph::DESKTOPS, 13.0, ui.at(row, 8.0, 16.0) + 8.0, rcy, muted);
+        ui.label(cx.t("desktops.move"), 12.5, 500, ui.at(row, 34.0, row[2] - 40.0), row[2] - 40.0, rcy, Align::Start, text_c);
         y += row_h + 4.0;
         y += ui.wrapped(cx.t("desktops.hint"), 10.5, 400, r[0] + 6.0, r[2] - 12.0, y, 14.0, faint);
         y - r[1]

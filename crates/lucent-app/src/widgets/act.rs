@@ -78,6 +78,8 @@ pub enum Act {
     OpenRecent(String),
     Desktop(usize),
     NewDesktop,
+    /// Windows' Task View, to drag a window to another desktop.
+    TaskView,
     MicMute(bool),
     /// Refetch one provider now.
     Refresh(String),
@@ -821,6 +823,7 @@ fn run(act: Act, host: &HostRef, rt: &tokio::runtime::Handle, poller: &Poller) {
                 Err(e) => report("desktop", Err(e)),
             })
         }
+        Act::TaskView => slow("taskview", move || report("task view", desktops::task_view())),
         Act::NewDesktop => {
             let poller = poller.clone();
             slow("desktop", move || {
