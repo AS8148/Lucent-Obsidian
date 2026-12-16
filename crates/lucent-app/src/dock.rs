@@ -1760,7 +1760,7 @@ impl Dock {
 
     /// The playing cover, when Â« Ambiance Musique Â» paints it behind a solid / matte theme's capsule.
     pub fn has_music_backdrop(&self) -> bool {
-        self.ambient.is_some() && !matches!(self.theme.id.as_str(), "liquid-glass" | "matte-glass" | "transparent")
+        self.ambient.is_some() && self.settings.ambiance_cover && !matches!(self.theme.id.as_str(), "liquid-glass" | "matte-glass" | "transparent")
     }
 
     pub fn backdrop_thumb(&self) -> Option<String> {

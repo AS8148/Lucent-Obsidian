@@ -1227,6 +1227,7 @@ fn build() -> Table {
     b.row(K("settings.soundWave"), None, toggle!(sound_wave));
     b.row(K("settings.musicBulge"), None, Ctl::Slider { get: |s| s.music_bulge, set: |s, v| s.music_bulge = v, min: 0.2, max: 2.0, step: 0.05, fmt: |_, v| format!("{} %", (v * 100.0).round()) });
     b.row(K("sysmenu.ambiance"), Some("settings.ambianceHintUi"), toggle!(music_ambiance));
+    b.row(K("settings.ambianceCover"), Some("settings.ambianceCoverHint"), toggle!(ambiance_cover));
     b.row(K("settings.perMonitorMedia"), Some("settings.perMonitorMediaHint"), toggle!(per_monitor_media));
     b.row(K("settings.showLyrics"), Some("settings.showLyricsHint"), toggle!(show_lyrics));
     b.row(K("settings.accentControls"), None, toggle!(accent_controls));

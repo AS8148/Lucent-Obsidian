@@ -896,13 +896,15 @@ impl Bar {
         }
         // The cover backdrop (« Ambiance Musique » on a solid theme): the glass refracts the cover itself (`upload_flat`),
         // bulge included, with no white veil / rim lifting it (Frost White's glass did).
-        if d.has_music_backdrop() {
+        let colours = !d.settings.ambiance_cover && d.ambient.is_some() && !self.live();
+        if d.has_music_backdrop() || colours {
             frost.pure = 0.0;
             frost.tint = 0.0;
             frost.rim *= 0.3;
         }
-        // « Ambiance Musique » (the playing cover) wins over « Teinte du verre »; both colour the live glass only.
-        let tint = if self.live() { d.ambient.or_else(|| ui::theme::tint_palette(&d.settings.glass_tint)) } else { None };
+        // « Ambiance Musique » (the playing cover) wins over « Teinte du verre »; both colour the live glass only, and the
+        // cover's colours a solid theme that does not show the cover.
+        let tint = if self.live() || colours { d.ambient.or_else(|| ui::theme::tint_palette(&d.settings.glass_tint)) } else { None };
         Look {
             frost,
             radius: d.radius(),
@@ -915,7 +917,8 @@ impl Bar {
             edge_dir: if d.top() { -1.0 } else { 1.0 },
             ambient: tint.unwrap_or([[1.0; 3]; 3]),
             ambient_mix: if tint.is_some() { 1.0 } else { 0.0 },
-            tint_fill: if tint.is_some() { 1.0 } else { 0.0 },
+            // A solid theme keeps its own colour under the glow.
+            tint_fill: if tint.is_some() && !colours { 1.0 } else { 0.0 },
             // « Mode Clear »: no bar background, the items carry their own capsules (dock.rs).
             opacity: if d.settings.clear_mode { 0.0 } else { d.opacity() },
             hollow: t.id == "transparent",

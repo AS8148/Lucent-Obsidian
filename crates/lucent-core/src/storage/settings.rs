@@ -330,6 +330,9 @@ pub struct Settings {
     pub music_bulge: f64,
     /// « Ambiance Musique »: soft glow tinted by the playing track's cover art.
     pub music_ambiance: bool,
+    /// « Ambiance Musique » on a solid theme paints the cover itself behind the bar; off: the theme, tinted with the
+    /// cover's colours.
+    pub ambiance_cover: bool,
     /// « Afficher les paroles »: the floating player shows the current line of the synced lyrics (LRCLIB). Off by
     /// default: it sends the playing track to lrclib.net.
     pub show_lyrics: bool,
@@ -494,6 +497,7 @@ impl Default for Settings {
             volume_step: 2.0,
             music_bulge: 1.0,
             music_ambiance: false,
+            ambiance_cover: true,
             show_lyrics: false,
             glass_bulge: true,
             icon_magnify: true,
