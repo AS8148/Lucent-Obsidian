@@ -1467,6 +1467,7 @@ impl App {
             self.toasts.dismiss_all();
             self.reset_toasts.dismiss_all();
         }
+        lucent_core::win32::dock::set_gaming(on);
         lucent_core::win32::working_set::set_quiet(on);
         self.sync_demand();
         // The notch drops its live glass for the game, or gets it back.
@@ -2078,6 +2079,8 @@ impl App {
         self.wizard = None;
         genie::set_title_bar_hook(false);
         self.bars.clear();
+        set_overlays_hidden(false);
+        lucent_core::win32::dock::set_gaming(false);
         // The taskbar and the work areas come back before anything else can go wrong.
         self.taskbar = None;
         lucent_core::win32::desktop_icons::set_double_click_enabled(false);
@@ -2333,6 +2336,10 @@ impl App {
                 // Windows had sized differently stayed off screen (bar below the screen, Start cut, #91).
                 let mut moved = false;
                 for i in 0..self.bars.len() {
+                    // Behind a game: placed again once it steps back (a window moved there can break its cursor lock).
+                    if self.gaming.is_some() && !self.bars[i].shown {
+                        continue;
+                    }
                     let monitor = self.bars[i].monitor.clone();
                     // Its screen is gone (sleep can hand back the monitor under another handle): the bars are made again.
                     let Some((base, _)) = self.base(&monitor) else {
@@ -3585,7 +3592,7 @@ impl App {
     /// Show a toast. Under « Ne pas déranger » only system ones; none over a fullscreen app.
     fn toast(&mut self, event_loop: &ActiveEventLoop, t: toast::Toast) {
         let Some(bar) = self.bars.first() else { return };
-        if bar.full || (bar.dock.settings.do_not_disturb && !t.is_system()) {
+        if self.gaming.is_some() || bar.full || (bar.dock.settings.do_not_disturb && !t.is_system()) {
             return;
         }
         let Some(anchor) = self.toast_anchor() else { return };
@@ -3726,12 +3733,13 @@ impl App {
     fn prayer_alerts_from(&mut self, event_loop: &ActiveEventLoop, data: serde_json::Value) {
         let Some(bar) = self.bars.first() else { return };
         let settings = bar.dock.settings.clone();
+        let full = bar.full;
         let now = chrono::Local::now();
         let (toasts, next) = self.automations.prayer(&data, &settings, self.lang, now);
         self.prayer_due = next.and_then(|n| (n - now).to_std().ok()).map(|d| Instant::now() + d);
         for (t, adhan) in toasts {
             // PrayerScheduler: the Windows notification and the chime stay silent under « Ne pas déranger ».
-            if !settings.do_not_disturb {
+            if !settings.do_not_disturb && self.gaming.is_none() && !full {
                 if settings.prayer.native_toasts {
                     lucent_core::win32::notify::toast(&t.title, t.subtitle.as_deref().unwrap_or_default());
                 }
@@ -4343,7 +4351,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Resized(_) => {
                 let bar = &mut self.bars[i];
-                if overlay::restore_if_minimized(bar.hwnd, bar.window_rect) {
+                if bar.shown && overlay::restore_if_minimized(bar.hwnd, bar.window_rect) {
                     return;
                 }
                 bar.sync_client_size();

@@ -276,7 +276,10 @@ impl TaskbarGuard {
         if !self.applied {
             return;
         }
-        taskbar::enforce_hidden();
+        // Not behind a game: a window shown or hidden there can take its cursor lock away.
+        if !lucent_core::win32::dock::gaming() {
+            taskbar::enforce_hidden();
+        }
         appbar::verify_reserved();
         if self.screens_at.is_some_and(|at| at.elapsed() > SCREENS_WATCH) {
             self.screens_at = None;

@@ -471,7 +471,7 @@ fn tick() {
         Some(real) if !alive => create_host(real),
         Some(real) => {
             // Not in the middle of an appbar call (`bypass_for_shell`), which needs Explorer's window first.
-            if BYPASS.load(Ordering::SeqCst) == 0 && unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(host) {
+            if BYPASS.load(Ordering::SeqCst) == 0 && !super::dock::gaming() && unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(host) {
                 raise(host, real);
             }
             // Apps that died without removing their icon.

@@ -75,6 +75,9 @@ pub fn set_topmost(hwnd: HWND, topmost: bool) {
 /// `dock_rect` sits above the dock, the dock goes back right above it (still under a Lucent panel or toast above the
 /// tray). Async: the watcher thread never waits on the UI thread. True when the dock moved.
 pub fn keep_above_taskbar(dock: HWND, dock_rect: RECT) -> bool {
+    if lucent_core::win32::dock::gaming() {
+        return false;
+    }
     use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GetClassNameW, GetWindow, GetWindowRect, IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE};
     let is_tray = |w: HWND| {
         let mut buf = [0u16; 32];

@@ -28,6 +28,10 @@ const FULLSCREEN_POLL: Duration = Duration::from_millis(150);
 const MONITOR_POLL: Duration = Duration::from_millis(500);
 /// Cursor polls stay fast within this many physical px of a dock (as the Tauri watcher's `POLL_NEAR_PX`).
 const NEAR_PX: i32 = 240;
+/// Debounce leaving « Mode jeu » so a brief foreground drop or overlay popup never flashes a topmost dock over a game.
+const GAME_LEAVE_GRACE: Duration = Duration::from_millis(350);
+/// Transient `NULL` / staging foreground handles during exclusive fullscreen switches stay suppressed longer.
+const NULL_FG_GRACE: Duration = Duration::from_millis(1000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -191,6 +195,31 @@ fn reconcile_docks(per: &mut Vec<PerDock>, docks: &[Dock]) {
     }).collect();
 }
 
+/// Hold `gaming` across transient NULL/staging/overlay foreground flickers so topmost windows never flash over a game.
+/// Returns `(gaming, fast_poll)`.
+fn resolve_gaming(was_gaming: bool, game_mode: bool, fg: Option<&ForegroundInfo>, un_game_since: &mut Option<Instant>, now: Instant) -> (bool, bool) {
+    if !game_mode {
+        *un_game_since = None;
+        return (false, false);
+    }
+    if fg.is_some_and(|f| f.game && !f.own_process) {
+        *un_game_since = None;
+        return (true, false);
+    }
+    if !was_gaming || fg.is_some_and(|f| f.own_process) {
+        *un_game_since = None;
+        return (false, false);
+    }
+    let since = *un_game_since.get_or_insert(now);
+    let transient_shell = fg.is_none_or(|f| matches!(f.class.as_str(), "ForegroundStaging" | "TaskSwitcherOverlayWnd"));
+    let grace = if transient_shell { NULL_FG_GRACE } else { GAME_LEAVE_GRACE };
+    let hold = now.duration_since(since) < grace;
+    if !hold {
+        *un_game_since = None;
+    }
+    (hold, hold)
+}
+
 /// « Seulement sur le bureau » (Lucent 2.1.5 `desktop_in_front`): the desktop, a shell surface (Start, Alt+Tab, the
 /// tray) or Lucent itself is in front.
 
@@ -258,6 +287,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
     let mut monitors = monitor_rects();
     let mut last_tick = Instant::now();
     let mut was_gaming = false;
+    let mut un_game_since: Option<Instant> = None;
     loop {
         let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others, adaptive_keep_stretched) = {
             let mut s = state.lock();
@@ -284,7 +314,8 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         let genie = lucent_core::win32::genie::busy();
         let mut fast = false;
         // « Mode jeu »: a game in front steps every dock back, on every screen, even in a window.
-        let gaming = game_mode && fg.as_ref().is_some_and(|f| f.game && !f.own_process);
+        let (gaming, game_fast) = resolve_gaming(was_gaming, game_mode, fg.as_ref(), &mut un_game_since, now);
+        fast |= game_fast;
         if gaming != was_gaming {
             was_gaming = gaming;
             if !send(Event::Game(gaming)) {
@@ -506,6 +537,24 @@ mod tests {
         assert!(elsewhere(Some(&fg("Chrome_WidgetWin_1", small, false)), other));
         assert!(elsewhere(Some(&fg("WorkerW", mon, false)), mon) && elsewhere(None, mon));
         assert!(!elsewhere(Some(&fg("Chrome_WidgetWin_1", small, false)), mon));
+    }
+
+    #[test]
+    fn gaming_mode_holds_across_transient_foreground_drops() {
+        let mon = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let mut since = None;
+        let t0 = Instant::now();
+        // Transient NULL foreground keeps game mode active until NULL_FG_GRACE elapses.
+        assert_eq!(resolve_gaming(true, true, None, &mut since, t0), (true, true));
+        assert_eq!(resolve_gaming(true, true, None, &mut since, t0 + Duration::from_millis(500)), (true, true));
+        assert_eq!(resolve_gaming(true, true, None, &mut since, t0 + NULL_FG_GRACE + Duration::from_millis(1)), (false, false));
+        // Brief non-game overlay flicker (< 350 ms) holds, then exits once sustained.
+        let chrome = fg("Chrome_WidgetWin_1", mon, false);
+        assert_eq!(resolve_gaming(true, true, Some(&chrome), &mut since, t0), (true, true));
+        assert_eq!(resolve_gaming(true, true, Some(&chrome), &mut since, t0 + GAME_LEAVE_GRACE + Duration::from_millis(1)), (false, false));
+        // Lucent's own foreground (e.g. Win key Search) leaves immediately.
+        let own = ForegroundInfo { own_process: true, ..chrome };
+        assert_eq!(resolve_gaming(true, true, Some(&own), &mut since, t0), (false, false));
     }
 }
 
