@@ -12,9 +12,10 @@ use lucent_core::win32::dock::{
     d3d_fullscreen, foreground_info, in_edge_gap, near_any, should_hide_for,
 };
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetForegroundWindow, IsIconic, IsWindowVisible, IsZoomed};
 use windows::core::BOOL;
 use winit::event_loop::EventLoopProxy;
 
@@ -92,6 +93,7 @@ struct State {
     /// Over a fullscreen app, the cursor resting at the docked edge brings the dock back until it leaves.
     fullscreen_reveal: bool,
     keep_others: bool,
+    adaptive_keep_stretched: bool,
 }
 
 /// What `set_docks` needs besides the docks.
@@ -107,6 +109,8 @@ pub struct Rules {
     pub fullscreen_reveal: bool,
     /// Only the screen a game or fullscreen app covers loses its dock, and for as long as it is covered.
     pub keep_others: bool,
+    /// Keep the adaptive bar stretched while any visible, uncloaked maximized window exists on the monitor.
+    pub adaptive_keep_stretched: bool,
 }
 
 #[derive(Clone)]
@@ -122,6 +126,7 @@ impl Watch {
         s.generation += 1;
         (s.docks, s.auto_hide, s.hide_on_fullscreen, s.edge, s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others) = (docks, r.auto_hide, r.hide_on_fullscreen, Some(r.edge), r.desktop_only, r.fullscreen_reveal, r.game_mode, r.keep_others);
         s.hide_on_maximized = r.hide_on_maximized;
+        s.adaptive_keep_stretched = r.adaptive_keep_stretched;
         drop(s);
         self.poke();
     }
@@ -158,6 +163,7 @@ struct PerDock {
     /// Keeps the dock behind a fullscreen app through foreground flickers, and the window that hid it.
     hold: FullscreenHold,
     hold_hwnd: isize,
+    unmax_since: Option<Instant>,
     auto: AutoHide,
     /// Shown over a fullscreen app by the edge (`fullscreen_reveal`).
     peek: bool,
@@ -200,6 +206,40 @@ pub fn maximized_on(fg: Option<&ForegroundInfo>, monitor: RECT) -> bool {
     })
 }
 
+/// Any visible, uncloaked, maximized app window on `monitor`: keeps the adaptive bar stretched when a smaller
+/// unmaximized window is opened on top of a maximized app.
+fn any_maximized_on(monitor: RECT) -> bool {
+    struct Ctx {
+        monitor: RECT,
+        found: bool,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lparam.0 as *mut Ctx) };
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || !IsZoomed(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, std::mem::size_of::<u32>() as u32);
+            if cloaked != 0 {
+                return BOOL(1);
+            }
+        }
+        if let Some(info) = foreground_info(hwnd) {
+            if !desktop_in_front(Some(&info)) && !info.wallpaper && info.monitor == ctx.monitor {
+                ctx.found = true;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut ctx = Ctx { monitor, found: false };
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.found
+}
+
 /// `keep_others`: focus is on another screen (or the desktop, whose window spans them all), so whatever covered this
 /// one may still do so.
 fn elsewhere(fg: Option<&ForegroundInfo>, monitor: RECT) -> bool {
@@ -219,7 +259,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
     let mut last_tick = Instant::now();
     let mut was_gaming = false;
     loop {
-        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others) = {
+        let (docks, auto_hide, hide_full, hide_max, edge, desktop_only, reveal, game_mode, keep_others, adaptive_keep_stretched) = {
             let mut s = state.lock();
             if s.generation != generation {
                 generation = s.generation;
@@ -230,7 +270,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                     st.auto = AutoHide::default();
                 }
             }
-            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others)
+            (s.docks.clone(), s.auto_hide, s.hide_on_fullscreen, s.hide_on_maximized, s.edge.unwrap_or(DockEdge::Bottom), s.desktop_only, s.fullscreen_reveal, s.game_mode, s.keep_others, s.adaptive_keep_stretched)
         };
         let now = Instant::now();
         let front = unsafe { GetForegroundWindow() };
@@ -253,7 +293,29 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         }
         for (i, (d, st)) in docks.iter().zip(per.iter_mut()).enumerate() {
             let edge = d.edge.unwrap_or(edge);
-            let maximized = maximized_on(fg.as_ref(), d.monitor);
+            // What hides the bar is the window in front; what keeps it stretched may sit behind it.
+            let front_max = maximized_on(fg.as_ref(), d.monitor);
+            let maximized = if adaptive_keep_stretched {
+                let transient_focus = fg.as_ref().is_none_or(|f| f.own_process);
+                let raw = if transient_focus {
+                    st.maximized
+                } else {
+                    front_max || any_maximized_on(d.monitor)
+                };
+                if raw {
+                    st.unmax_since = None;
+                    true
+                } else if st.maximized {
+                    let since = *st.unmax_since.get_or_insert(now);
+                    fast = true;
+                    now.duration_since(since) < Duration::from_millis(180)
+                } else {
+                    false
+                }
+            } else {
+                st.unmax_since = None;
+                front_max
+            };
             let fullscreen = should_hide_for(fg.as_ref(), d.monitor, d3d);
             let video = fullscreen && fg.as_ref().is_some_and(|f| !f.game && !f.own_process);
             if video != st.video {
@@ -263,8 +325,8 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                 }
             }
             // Only a maximized window hides it (no fullscreen app, no game): a long rest at the edge shows it.
-            let only_max = hide_max && maximized && !(hide_full && fullscreen) && !gaming;
-            let mut full = (hide_full && fullscreen) || (hide_max && maximized);
+            let only_max = hide_max && front_max && !(hide_full && fullscreen) && !gaming;
+            let mut full = (hide_full && fullscreen) || (hide_max && front_max);
             full |= gaming && (!keep_others || fg.as_ref().is_some_and(|f| f.monitor == d.monitor));
             // No foreground or a Lucent window in front is no switch away from the game: the dock stays behind it while
             // it still covers the screen, and another app must stay in front a moment (games flicker focus as they load).
