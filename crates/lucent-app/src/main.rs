@@ -737,7 +737,7 @@ impl Bar {
     }
 
     fn show(&mut self) {
-        if !self.shown {
+        if !self.shown || !overlay::is_visible(self.hwnd) {
             // A fullscreen game can deny desktop duplication on another output, too.
             // Draw the theme immediately. Replace it in place once capture succeeds.
             if self.frame_size == (0, 0) {
@@ -2268,6 +2268,9 @@ impl App {
                         bar.auto_hidden = false;
                         bar.dock.set_hidden(false);
                         if !bar.full {
+                            if bar.frame_size == (0, 0) {
+                                bar.upload_flat();
+                            }
                             bar.show();
                         }
                     }
@@ -3283,6 +3286,7 @@ impl App {
 
         let body = if self.options.test_pill { Body::Pure } else { shared_body(&new, &self.screen_settings, dxgi_capture::live_supported()) };
         let gpu_changed = new.gpu_preference != old.gpu_preference;
+        let style_changed = new.theme != old.theme;
         let rebuild = body != self.body || gpu_changed || new.capture_visible != old.capture_visible || new.dock_all_monitors != old.dock_all_monitors || new.glass_all_monitors != old.glass_all_monitors;
         // « Visible dans les captures » / « Mode clair » with the same docks: switch the glass in place. Rebuilding the
         // windows flashed the bar and dropped the open Start menu.
@@ -3345,7 +3349,8 @@ impl App {
                 let load = if apps { bar.dock.set_apps(self.apps.clone()) } else { Vec::new() };
                 let base = bar.base;
                 bar.layout(base);
-                if !bar.live() {
+                // Just turned to live glass: its picture is still the old theme's flat one until the capture answers.
+                if !bar.live() || was != bar.body {
                     bar.upload_flat();
                 }
                 for key in load {
@@ -3353,13 +3358,16 @@ impl App {
                 }
             }
             // With a bar per screen, a screen's own edge may have moved: the watcher always hears it.
-            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.adaptive_keep_stretched, new.adaptive_split_stretch) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.adaptive_keep_stretched, old.adaptive_split_stretch) {
+            if style_changed || new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.adaptive_keep_stretched, new.adaptive_split_stretch) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.adaptive_keep_stretched, old.adaptive_split_stretch) {
                 // A dock slid away while auto-hide goes off comes back now (desktop-only: the watcher decides).
                 if !new.auto_hide_dock && !new.desktop_only {
                     for bar in self.bars.iter_mut().filter(|b| b.auto_hidden) {
                         bar.auto_hidden = false;
                         bar.dock.set_hidden(false);
                         if !bar.full {
+                            if bar.frame_size == (0, 0) {
+                                bar.upload_flat();
+                            }
                             bar.show();
                         }
                     }
@@ -4391,6 +4399,7 @@ impl ApplicationHandler<UserEvent> for App {
                 bar.sync_client_size();
                 bar.sync_capture();
                 bar.force();
+                bar.sync_hit(i, &self.watch);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (mut dx, mut dy) = match delta {
@@ -5191,6 +5200,21 @@ mod tests {
         assert!(!ctrl_combo(ModifiersState::ALT), "Alt alone is no Ctrl");
         // The right Alt (AltGr) arrives as Ctrl+Alt and must not turn into Ctrl+A / C / X / V.
         assert!(!ctrl_combo(ModifiersState::CONTROL | ModifiersState::ALT));
+    }
+
+    #[test]
+    fn theme_switch_restores_bottom_dock_after_transient_resize() {
+        for theme in ["old-beige", "matte-glass", "liquid-glass"] {
+            let mut dock = Dock::new(Settings { theme: theme.into(), ..Settings::default() }, Lang::En);
+            dock.set_window(1920.0, 1080.0);
+            assert!(1160.0 + dock.screen_target_pill()[1] > 1440.0);
+            for scale in [1.0, 1.25, 1.5] {
+                dock.set_window(2560.0 / scale, 303.0 / scale);
+                let [_, y, _, h] = dock.screen_target_pill();
+                let bottom = 1160.0 + (y + h) * scale;
+                assert!(bottom <= 1440.0 && bottom > 1320.0, "{theme} {scale} {bottom}");
+            }
+        }
     }
 
     #[test]

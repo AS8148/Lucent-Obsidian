@@ -518,6 +518,12 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                     return;
                 }
             }
+            // The rules say shown, yet its window is hidden (a theme switch, another program) and no change is left to
+            // announce: the pointer at the edge brings it back.
+            let lost = !full && !st.auto.is_hidden() && d.hwnd != 0 && cursor.is_some_and(|c| d.touches_reveal_edge(c, edge)) && !crate::overlay::is_visible(HWND(d.hwnd as *mut _));
+            if lost && !send(Event::AutoHide(i, AutoHideEffect::Reveal)) {
+                return;
+            }
             // Edge hover never reveals over a fullscreen app (aim flicks).
             let hides = auto_hide || app_in_front;
             // A menu, card or drag left open with the pointer away, no button down and another app in front.

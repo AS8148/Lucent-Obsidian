@@ -49,6 +49,10 @@ pub fn prepare(hwnd: HWND, exclude_from_capture: bool) {
     }
 }
 
+pub fn is_visible(hwnd: HWND) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool()
+}
+
 pub fn show_no_activate(hwnd: HWND) {
     show_at_level(hwnd, true);
 }
@@ -57,7 +61,7 @@ pub fn show_at_level(hwnd: HWND, topmost: bool) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         // STARTF_USESHOWWINDOW can override the first ShowWindow on a hidden launch.
-        if !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() {
+        if !is_visible(hwnd) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
     }
