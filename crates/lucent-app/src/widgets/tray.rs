@@ -429,7 +429,7 @@ impl DockWidget for Usb {
             let x = ui.at(r, r[2] - 4.0 - w, w);
             let accent = cx.theme.accent;
             ui.quad(Quad::new(x, r[1] + 4.0, w, 15.0, accent).radius(7.5));
-            ui.label_ltr(&n, 9.5, 700, x, w, r[1] + 11.5, Align::Center, [1.0; 4]);
+            ui.label_ltr(&n, 9.5, 700, x, w, r[1] + 11.5, Align::Center, crate::ui::theme::ink_on(accent));
         }
     }
 

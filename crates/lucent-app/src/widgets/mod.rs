@@ -736,6 +736,7 @@ impl Widgets {
         }
         let flyout_cx = CxParts { theme: flyout_theme, ..*cx };
         self.paint_flyout(out, &flyout_cx, m, window, dt);
+        out.wake_at(self.input.acted().then_some(0.0));
     }
 
     fn paint_flyout(&mut self, out: &mut Frame, cx: &CxParts, m: &mut dyn Measure, window: (f32, f32), dt: f32) {

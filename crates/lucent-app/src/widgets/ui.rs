@@ -215,6 +215,12 @@ impl Input {
         }
     }
 
+    /// A click or a key this frame: what it changed may already be painted above it, so one more frame is due (nothing
+    /// else would draw it until the mouse moves).
+    pub fn acted(&self) -> bool {
+        self.release.is_some() || self.kb_activate || !self.keys.is_empty()
+    }
+
     pub fn end_frame(&mut self) {
         self.press = None;
         self.release = None;

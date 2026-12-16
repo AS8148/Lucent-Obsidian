@@ -759,7 +759,7 @@ impl DockWidget for Toggles {
             let hover = ui.hovered(pr) && on.is_some();
             let fill = if on == Some(true) { cx.theme.accent } else if hover { cx.theme.card_hover } else { [0.0; 4] };
             ui.quad(lucent_render::Quad::new(pr[0], pr[1], pr[2], pr[3], fill).radius(10.0));
-            let color = if on == Some(true) { [1.0; 4] } else if on.is_none() { cx.theme.faint } else { cx.theme.text };
+            let color = if on == Some(true) { crate::ui::theme::ink_on(cx.theme.accent) } else if on.is_none() { cx.theme.faint } else { cx.theme.text };
             let cy = pr[1] + pr[3] / 2.0;
             if show_label {
                 ui.glyph(g, 15.0, x + w / 2.0, cy - crate::widgets::ls(6.0), color);

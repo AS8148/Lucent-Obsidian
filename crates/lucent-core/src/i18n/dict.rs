@@ -101,7 +101,7 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("settings.appPreviewControlsHint", "Previous, play and next under the windows of an app that plays music or a video.", "Précédent, lecture et suivant sous les fenêtres d’une application qui joue de la musique ou une vidéo."),
     ("preview.actionUnavailable", "The app no longer accepts this command", "L'application n'accepte plus cette commande"),
     ("winx.control", "Control Panel", "Panneau de configuration"),
-    ("desktops.move", "Move windows between desktops", "Déplacer des fenêtres entre bureaux"),
+    ("desktops.move", "Move windows between desktops", "Changer une fenêtre de bureau"),
     ("settings.barText", "Bar text color", "Couleur du texte de la barre"),
     ("settings.ambianceCover", "Cover picture behind the bar", "Pochette derrière la barre"),
     ("settings.ambianceCoverHint", "With a solid theme. Off: the bar only takes the colors of the cover.", "Avec un thème uni. Désactivé : la barre prend seulement les couleurs de la pochette."),

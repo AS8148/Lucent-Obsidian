@@ -4127,6 +4127,37 @@ mod tests {
         assert!(!d.compact_if_idle(now + POPUP_GRACE));
     }
 
+    /// The mouse stays still after the click: only the frames the dock asks for are drawn.
+    #[test]
+    fn a_right_click_on_a_found_app_shows_its_actions_at_once() {
+        let mut d = dock(Lang::En);
+        d.set_window(1920.0, 1080.0);
+        d.reload_layout(vec![Item { instance: "search-test".into(), widget: "search".into(), span: Span::One }]);
+        d.frame(0.05, &mut Fixed, 1.0);
+        d.widgets.open_widget("search");
+        d.frame(0.05, &mut Fixed, 1.0);
+        d.key_input(KeyIn::Text("cmd".into()));
+        d.frame(0.05, &mut Fixed, 1.0);
+        d.widgets.data.apply("search", serde_json::json!({ "query": "cmd", "hits": [{ "name": "cmd.exe", "path": r"C:\Windows\System32\cmd.exe", "kind": "app" }], "files": [] }));
+        for _ in 0..30 {
+            d.frame(0.1, &mut Fixed, 1.0);
+        }
+        let f = d.frame(0.1, &mut Fixed, 1.0);
+        let row = f.texts.iter().find(|t| t.text == "cmd.exe").map(|t| (t.x + 2.0, t.y + 2.0)).expect("the app");
+        let shown = |f: &Frame| f.texts.iter().any(|t| t.text == i18n::ui(Lang::En, "apps.openLocation"));
+        assert!(!shown(&f));
+        d.pointer_move(row);
+        d.pointer_down(Button::Right, row, None);
+        d.pointer_up(Button::Right, row, &mut Fixed, 1.0);
+        let mut f = d.frame(0.1, &mut Fixed, 1.0);
+        for _ in 0..5 {
+            if f.moving || f.wake == Some(0.0) {
+                f = d.frame(0.1, &mut Fixed, 1.0);
+            }
+        }
+        assert!(shown(&f), "{:?}", f.texts.iter().map(|t| &t.text).collect::<Vec<_>>());
+    }
+
     #[test]
     fn the_bars_own_text_colour_stays_on_the_bar() {
         let red = [1.0, 0.0, 0.0, 1.0];

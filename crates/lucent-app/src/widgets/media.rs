@@ -769,7 +769,7 @@ impl DockWidget for Frame {
                 let b = [ui.at(r, i as f32 * (w + 4.0), w), y, w, 28.0];
                 let sel = on(id);
                 ui.quad(Quad::new(b[0], b[1], b[2], b[3], if sel { with_alpha(accent, 0.9) } else if ui.hovered(b) { hover } else { track }).radius(8.0));
-                ui.label(cx.t(label), small, 600, b[0], b[2], b[1] + 14.0, Align::Center, if sel { [1.0; 4] } else { text_c });
+                ui.label(cx.t(label), small, 600, b[0], b[2], b[1] + 14.0, Align::Center, if sel { crate::ui::theme::ink_on(accent) } else { text_c });
                 if ui.clicked(b) {
                     out = Some((*id).to_string());
                 }

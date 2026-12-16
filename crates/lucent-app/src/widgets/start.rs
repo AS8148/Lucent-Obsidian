@@ -1205,12 +1205,12 @@ impl StartMenu {
         Some(p)
     }
 
-    fn all_list(&mut self, ui: &mut Ui, r: [f32; 4], y: f32) -> f32 {
+    fn all_list(&mut self, ui: &mut Ui, r: [f32; 4], y: f32, height: f32) -> f32 {
         let cx = ui.cx;
         let apps: Vec<App> = cx.data.get("apps:all").as_array().into_iter().flatten().map(hit).collect();
         if apps.is_empty() {
-            ui.label(cx.t("common.loading"), 12.0, 400, r[0], r[2], y + LIST_H / 2.0, Align::Center, cx.theme.muted);
-            return LIST_H;
+            ui.label(cx.t("common.loading"), 12.0, 400, r[0], r[2], y + height / 2.0, Align::Center, cx.theme.muted);
+            return height;
         }
         // A letter heading wherever the first letter changes.
         let mut rows: Vec<Result<&App, char>> = Vec::with_capacity(apps.len() + 30);
@@ -1233,12 +1233,12 @@ impl StartMenu {
             let gap_x = (panel_w * 0.012).clamp(4.0, 10.0).min(grid_target / 14.0);
             let gap_y = (panel_w * 0.016).clamp(6.0, 10.0);
             let cell_w = ((grid_target - 6.0 * gap_x) / 7.0).max(0.0);
-            let cell_h = (cell_w / 1.20).min((LIST_H - 28.0 - 3.0 * gap_y) / 4.0);
-            if cell_w < 2.0 || cell_h < 2.0 { return LIST_H; }
+            let cell_h = (cell_w / 1.20).min((height - 28.0 - 3.0 * gap_y) / 4.0);
+            if cell_w < 2.0 || cell_h < 2.0 { return height; }
             let grid_w = 7.0 * cell_w + 6.0 * gap_x;
             let grid_h = 4.0 * cell_h + 3.0 * gap_y;
             let pad_x = (panel_w - grid_w) / 2.0;
-            let pad_y = (LIST_H - grid_h) / 2.0;
+            let pad_y = (height - grid_h) / 2.0;
             let radius = (cell_h * 0.19).clamp(5.0, 10.0).min(cell_h / 2.0);
             let font = (cell_h * 0.40).clamp(12.0, 24.0).min(cell_h * 0.65);
             let ink = cx.theme.text;
@@ -1369,9 +1369,9 @@ impl StartMenu {
                     ui.moving = true;
                 }
             }
-            return LIST_H;
+            return height;
         }
-        let max_scroll = (rows.len() as f32 * LIST_ROW - LIST_H).max(0.0);
+        let max_scroll = (rows.len() as f32 * LIST_ROW - height).max(0.0);
         if let Some(c) = self.jump.take() {
             if let Some(k) = rows.iter().position(|row| matches!(row, Err(h) if *h == c)) {
                 let target = (k as f32 * LIST_ROW).min(max_scroll);
@@ -1384,7 +1384,7 @@ impl StartMenu {
         let scroll_id = ui.id(2);
         let mut snap = self.jump_snap;
         let (text_c, accent) = (cx.theme.text, cx.theme.accent);
-        ui.scroll(2, [r[0], y, r[2], LIST_H], rows.len() as f32 * LIST_ROW, |ui, off| {
+        ui.scroll(2, [r[0], y, r[2], height], rows.len() as f32 * LIST_ROW, |ui, off| {
             // Index jumps paint at the requested offset, not the interpolated offset.
             // Return to ordinary smooth scrolling when the underlying animation settles.
             let off = if let Some(target) = snap {
@@ -1396,7 +1396,7 @@ impl StartMenu {
             } else { off };
             for (k, row) in rows.iter().enumerate() {
                 let ry = y + k as f32 * LIST_ROW - off;
-                if ry + LIST_ROW < y || ry > y + LIST_H {
+                if ry + LIST_ROW < y || ry > y + height {
                     continue;
                 }
                 let b = [r[0], ry, r[2] - 6.0, LIST_ROW - 2.0];
@@ -1440,7 +1440,7 @@ impl StartMenu {
             }
             ui.moving = true;
         }
-        LIST_H
+        height
     }
 
     /// The bottom bar: round quick actions (Wi-Fi, Bluetooth, folders, Windows settings) at the start, Lucent settings
@@ -1680,9 +1680,13 @@ impl DockWidget for StartMenu {
         let (cmds, grid, searching) = self.results(cx);
         let selected = self.pick(cx, &cmds, &grid).and_then(|i| i.checked_sub(cmds.len())).and_then(|i| grid.get(i));
         let app = match selected { Some(Item::App(a, _)) => Some(a), _ => None };
-        y += self.header(ui, r, y, searching, app) + 6.0;
+        let head = self.header(ui, r, y, searching, app);
+        // The menu is as tall as a flyout gets: what a taller header (a right-clicked app's actions) takes comes off the
+        // list under it, not off the account row.
+        let taller = (head - 28.0).max(0.0);
+        y += head + 6.0;
         if self.all_apps && !searching {
-            y += self.all_list(ui, r, y);
+            y += self.all_list(ui, r, y, LIST_H - taller);
         } else {
             let pick = self.pick(cx, &cmds, &grid);
             let mut clicked = None;
@@ -1699,6 +1703,7 @@ impl DockWidget for StartMenu {
             let taken = cmds.len().div_ceil(2) as f32 * CELL_H;
             y += taken;
             let area = ROWS as f32 * CELL_H - taken;
+            let area = area - taller.min((area - grid.len().div_ceil(COLS) as f32 * CELL_H).max(0.0));
             if grid.is_empty() && cmds.is_empty() {
                 let msg = if !searching {
                     cx.t("sysmenu.noPins")

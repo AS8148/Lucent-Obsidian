@@ -93,7 +93,7 @@ impl DockWidget for Desktops {
     }
 
     fn flyout_width(&self, _cx: &Cx) -> Option<f32> {
-        Some(260.0)
+        Some(300.0)
     }
 
     fn flyout(&mut self, ui: &mut Ui, r: [f32; 4]) -> f32 {
@@ -201,7 +201,7 @@ impl DockWidget for Shelf {
                 // The badge sits at the icon's top end corner.
                 let bx = if cx.rtl { gx - 8.5 - bw / 2.0 - 4.0 } else { gx + 8.5 - bw / 2.0 + 4.0 };
                 ui.quad(Quad::new(bx, cy - crate::widgets::ls(8.5) - 6.0, bw, 14.0, accent).radius(7.0));
-                ui.label_ltr(&s, 9.0, 700, bx, bw, cy - crate::widgets::ls(8.5) + 1.0, Align::Center, [1.0; 4]);
+                ui.label_ltr(&s, 9.0, 700, bx, bw, cy - crate::widgets::ls(8.5) + 1.0, Align::Center, crate::ui::theme::ink_on(accent));
             }
             return;
         }

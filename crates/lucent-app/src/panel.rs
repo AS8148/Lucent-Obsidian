@@ -457,7 +457,7 @@ impl Panel {
             ui.input.kb_total = ui.kb_count();
             out.a11y = ui.take_a11y();
             out.moving = ui.moving;
-            out.wake = ui.wake;
+            out.wake = if ui.input.acted() { Some(0.0) } else { ui.wake };
             out.icons = std::mem::take(&mut ui.icons);
             out.pictures = std::mem::take(&mut ui.pictures);
         }

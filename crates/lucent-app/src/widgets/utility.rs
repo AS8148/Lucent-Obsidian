@@ -112,7 +112,7 @@ impl DockWidget for Pomodoro {
         let one = span == Span::One;
         // Buttons at the reading end: play / pause (28), reset (24) on 2x1.
         let play = [ui.at(r, r[2] - 8.0 - if one { 28.0 } else { 28.0 + 4.0 + 24.0 }, 28.0), cy - crate::widgets::ls(14.0), 28.0, 28.0];
-        if ui.icon_button(play, if running { glyph::PAUSE } else { glyph::PLAY }, 12.0, [1.0; 4], Some(color)) {
+        if ui.icon_button(play, if running { glyph::PAUSE } else { glyph::PLAY }, 12.0, crate::ui::theme::ink_on(color), Some(color)) {
             if running {
                 self.remaining = Some(left);
                 self.ends = None;
@@ -177,7 +177,7 @@ impl DockWidget for Stopwatch {
             end -= 24.0 + 6.0;
         }
         let b = [ui.at(r, end - 24.0, 24.0), cy - crate::widgets::ls(12.0), 24.0, 24.0];
-        if ui.icon_button(b, if running { glyph::PAUSE } else { glyph::PLAY }, 11.0, [1.0; 4], Some(cx.theme.accent)) {
+        if ui.icon_button(b, if running { glyph::PAUSE } else { glyph::PLAY }, 11.0, crate::ui::theme::ink_on(cx.theme.accent), Some(cx.theme.accent)) {
             match self.started.take() {
                 Some(s) => self.accumulated += s.elapsed(),
                 None => self.started = Some(Instant::now()),
@@ -291,7 +291,7 @@ impl DockWidget for Todos {
         let field = [ui.at(r, 0.0, field[2]), y, field[2], 32.0];
         ui.text_field(field, &self.draft, cx.t("todos.placeholder"), Some(&mut self.caret), 12.5);
         let add = [ui.at(r, r[2] - 32.0, 32.0), y, 32.0, 32.0];
-        if ui.icon_button(add, glyph::ADD, 14.0, [1.0; 4], Some(accent)) && !self.draft.trim().is_empty() {
+        if ui.icon_button(add, glyph::ADD, 14.0, crate::ui::theme::ink_on(accent), Some(accent)) && !self.draft.trim().is_empty() {
             ui.act(Act::TodoAdd(list_id.clone(), std::mem::take(&mut self.draft)));
         }
         y += 32.0 + 8.0;
@@ -326,7 +326,7 @@ impl DockWidget for Todos {
                 let check = [ui.at(row, 6.0, 16.0), cyr - 8.0, 16.0, 16.0];
                 ui.quad(Quad::new(check[0], check[1], 16.0, 16.0, if done { accent } else { [0.0; 4] }).radius(8.0).border(1.0, if done { accent } else { muted }));
                 if done {
-                    ui.glyph(glyph::CHECK, 9.0, check[0] + 8.0, cyr, [1.0; 4]);
+                    ui.glyph(glyph::CHECK, 9.0, check[0] + 8.0, cyr, crate::ui::theme::ink_on(accent));
                 }
                 if ui.clicked(check) {
                     ui.act(Act::TodoDone(list_id.clone(), id, !done));
