@@ -215,6 +215,9 @@ struct Options {
     setup_wizard: bool,
 }
 
+/// Failed attempts at making the bars, one a second, before Lucent gives up (`App::retry_bars`).
+const BARS_TRIES: u32 = 15;
+
 /// Start, closing the running copy first (see `quit_running`).
 const RESTART_FLAG: &str = "--restart";
 /// How long « Visible dans les captures » stays on.
@@ -1201,6 +1204,9 @@ struct App {
     screen_settings: std::collections::BTreeMap<String, Settings>,
     /// The PC woke from sleep: the bars are made again then, once the screens are back.
     rebuild_at: Option<Instant>,
+    /// Times in a row the bars could not be made (`retry_bars`), and the widgets' data waiting for them.
+    bars_failed: u32,
+    kept_data: Option<widgets::data::Data>,
     /// A copy that takes over was started (GPU device lost).
     restarting: bool,
     /// « Visible dans les captures » turns itself off then (`CAPTURE_VISIBLE_FOR` after it was turned on or Lucent started).
@@ -1782,6 +1788,11 @@ impl App {
         lucent_render::set_gpu_choice(gpu_choice(&self.settings));
         lucent_render::set_desktop_pc(!lucent_core::win32::power::has_battery());
         let wanted = self.wanted(event_loop)?;
+        if wanted.is_empty() {
+            // Every screen is off or still waking up: the bars wait for the first one that comes back.
+            self.rebuild_at = Some(Instant::now() + Duration::from_secs(1));
+            return Ok(());
+        }
         let same = wanted.len() == self.bars.len()
             && wanted.iter().zip(&self.bars).all(|(m, b)| m.hmonitor() == b.monitor.hmonitor() && self.base(m).map(|x| x.1) == Some(b.monitor_rect));
         if same {
@@ -1794,11 +1805,17 @@ impl App {
             self.sync_watch();
         } else {
             // Windows (and their capture slots) go before the new ones come.
-            let data = self.bars.first_mut().map(|b| std::mem::take(&mut b.dock.widgets.data));
+            let data = self.bars.first_mut().map(|b| std::mem::take(&mut b.dock.widgets.data)).or_else(|| self.kept_data.take());
             self.bars.clear();
             for (i, m) in wanted.into_iter().enumerate() {
-                let bar = self.create_bar(event_loop, m, i)?;
-                self.bars.push(bar);
+                match self.create_bar(event_loop, m, i) {
+                    Ok(bar) => self.bars.push(bar),
+                    Err(e) => {
+                        self.bars.clear();
+                        self.kept_data = data;
+                        return Err(e);
+                    }
+                }
             }
             self.seed_bars(data);
             if self.body == Body::Live {
@@ -1824,7 +1841,20 @@ impl App {
         self.sync_icon_rects();
         self.sync_keys();
         self.sync_media_monitor();
+        self.bars_failed = 0;
         Ok(())
+    }
+
+    /// Waking up, a KVM or a driver reset can refuse a window or a device for a moment: the bars are made again a second
+    /// later instead of closing Lucent at the first error. It still closes, the Windows taskbar back, when that lasts.
+    fn retry_bars(&mut self, event_loop: &ActiveEventLoop, e: String) {
+        self.bars_failed += 1;
+        lucent_core::win32::exit_log(&format!("lucent-obsidian: bars not made (try {}): {e}", self.bars_failed));
+        if self.bars_failed >= BARS_TRIES {
+            self.error = Some(e);
+            return self.quit(event_loop, concat!("main.rs:", line!()));
+        }
+        self.rebuild_at = Some(Instant::now() + Duration::from_secs(1));
     }
 
     /// The keyboard helper for the keys Lucent takes over: the lone Win key (it gives the primary dock the keyboard) and
@@ -1998,7 +2028,7 @@ impl App {
             let shared = if i > 0 && body == Body::Live && !extras_live { Body::Solid } else { body };
             bar.body = own_body(shared, &bar.dock.settings);
         }
-        if body == Body::Live {
+        if body == Body::Live && !self.bars.is_empty() {
             if !self.capture_started {
                 self.capture_started = true;
                 graphics::start(self.sink.clone());
@@ -2287,8 +2317,7 @@ impl App {
                     t.screens_changed(screens);
                 }
                 if let Err(e) = self.sync_bars(event_loop) {
-                    self.error = Some(e);
-                    return self.quit(event_loop, concat!("main.rs:", line!()));
+                    return self.retry_bars(event_loop, e);
                 }
                 // Win+P, a dual-mode monitor switching resolution / refresh rate: windows moved mid-change kept stale
                 // sizes (bar half off screen, Start at the bottom, #91). Once the screens settle the bars are made again
@@ -2315,13 +2344,13 @@ impl App {
                 // After sleep the windows and their surfaces may be gone while Lucent still runs: the bars are made again.
                 if self.rebuild_at.is_some_and(|t| Instant::now() >= t) {
                     self.rebuild_at = None;
-                    let data = self.bars.first_mut().map(|b| std::mem::take(&mut b.dock.widgets.data));
+                    if let Some(b) = self.bars.first_mut() {
+                        self.kept_data = Some(std::mem::take(&mut b.dock.widgets.data));
+                    }
                     self.bars.clear();
                     if let Err(e) = self.sync_bars(event_loop) {
-                        self.error = Some(e);
-                        return self.quit(event_loop, concat!("main.rs:", line!()));
+                        return self.retry_bars(event_loop, e);
                     }
-                    self.seed_bars(data);
                 }
                 if let Some(t) = &mut self.taskbar {
                     t.enforce();
@@ -4979,6 +5008,8 @@ fn main() {
         settings,
         screen_settings,
         rebuild_at: None,
+        bars_failed: 0,
+        kept_data: None,
         restarting: false,
         capture_off_at: None,
         settings_target: 0,
