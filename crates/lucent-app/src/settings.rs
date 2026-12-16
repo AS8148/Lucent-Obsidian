@@ -1043,6 +1043,8 @@ fn build() -> Table {
     b.row(K("settings.autoBalanceSearch"), Some("settings.autoBalanceSearchHint"), toggle!(auto_balance_search));
     b.row(K("settings.adaptiveSplitStretch"), Some("settings.adaptiveSplitStretchHint"), toggle!(adaptive_split_stretch)).show = |s| s.adaptive_bar;
     b.row(K("settings.dockOffset"), Some("settings.dockOffsetHint"), Ctl::Slider { get: |s| s.dock_offset.min(48.0), set: |s, v| s.dock_offset = v, min: 0.0, max: 48.0, step: 1.0, fmt: px });
+    b.row(K("settings.windowGap"), Some("settings.windowGapHint"), Ctl::Slider { get: |s| s.window_gap, set: |s, v| s.window_gap = v, min: 0.0, max: 48.0, step: 1.0, fmt: px }).show =
+        |s| s.reserves_space() && s.taskbar_mode != "native";
     b.row(K("settings.dockHeight"), None, dock_height);
     b.row(
         K("settings.dockExtraHeight"),
@@ -3331,6 +3333,18 @@ mod tests {
         assert_eq!(s.providers.poll_minutes, 120);
         (f.set)(&mut s, " 7 ");
         assert_eq!((f.get)(&s), "7");
+    }
+
+    #[test]
+    fn window_gap_follows_work_area_reservation() {
+        let row = table().rows.iter().find(|r| matches!(r.label, Label::Key("settings.windowGap"))).unwrap();
+        let mut s = Settings { window_overlap: "reserve".into(), auto_hide_dock: false, taskbar_mode: "completely_hidden".into(), ..Settings::default() };
+        assert!((row.show)(&s));
+        s.taskbar_mode = "native".into();
+        assert!(!(row.show)(&s));
+        s.taskbar_mode = "auto_hide".into();
+        s.auto_hide_dock = true;
+        assert!(!(row.show)(&s));
     }
 
     #[test]

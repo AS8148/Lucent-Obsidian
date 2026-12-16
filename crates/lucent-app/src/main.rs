@@ -1292,6 +1292,7 @@ fn copy_look(to: &mut Settings, from: &Settings) {
     to.position = from.position.clone();
     to.size = from.size.clone();
     to.dock_offset = from.dock_offset;
+    to.window_gap = from.window_gap;
 }
 
 /// « All bars »: a screen's own look takes the settings that just changed and keeps its other ones.
@@ -2123,7 +2124,7 @@ impl App {
                 .map(|b| {
                     let m = b.monitor_rect;
                     let o = &b.dock.settings;
-                    (MonitorRect { x: m.left, y: m.top, width: (m.right - m.left) as u32, height: (m.bottom - m.top) as u32 }, o.dock_height() + o.edge_offset(), b.scale, DockEdge::parse(&o.position))
+                    (MonitorRect { x: m.left, y: m.top, width: (m.right - m.left) as u32, height: (m.bottom - m.top) as u32 }, o.reserved_thickness(), b.scale, DockEdge::parse(&o.position))
                 })
                 .collect()
         } else {
@@ -5284,11 +5285,14 @@ mod tests {
     fn all_bars_changes_reach_a_screen_with_its_own_look() {
         let old = Settings::default();
         let mut own = Settings { theme: "black".into(), dock_offset: 7.0, ..old.clone() };
-        let new = Settings { size: "large".into(), dock_offset: 20.0, ..old.clone() };
+        let new = Settings { size: "large".into(), dock_offset: 20.0, window_gap: 8.0, ..old.clone() };
         assert_ne!(old.size, new.size);
         follow_look(&mut own, &old, &new);
         assert_eq!((own.size.as_str(), own.dock_offset), ("large", 20.0), "what changed for all bars");
         assert_eq!(own.theme, "black", "its own theme stays");
+        let mut bar = old.clone();
+        copy_look(&mut bar, &own);
+        assert_eq!(bar.window_gap, 8.0);
     }
 
     #[test]
