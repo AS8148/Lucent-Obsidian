@@ -1775,6 +1775,7 @@ impl App {
     fn sync_bars(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         // Settings › Avancé › « GPU »: what every dock's device is asked for (a change rebuilds the docks).
         lucent_render::set_gpu_choice(gpu_choice(&self.settings));
+        lucent_render::set_desktop_pc(!lucent_core::win32::power::has_battery());
         let wanted = self.wanted(event_loop)?;
         let same = wanted.len() == self.bars.len()
             && wanted.iter().zip(&self.bars).all(|(m, b)| m.hmonitor() == b.monitor.hmonitor() && self.base(m).map(|x| x.1) == Some(b.monitor_rect));
