@@ -533,15 +533,56 @@ pub fn list() -> Vec<TrayIcon> {
         reconcile(&entries, &names, complete);
     }
     let procs = running();
+    let running_exes: HashSet<String> = procs.iter().map(|(_, p)| p.clone()).collect();
     let pids = |exe_lower: &str| procs.iter().filter(|(_, p)| p == exe_lower).map(|(pid, _)| *pid).collect::<HashSet<u32>>();
     let own = own_exe();
     let seen = SEEN_NAMES.lock().clone();
     let now = Instant::now();
+    let mut covered_exes: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
 
+    // First emit live icons tracked directly by `tray_host` so multi-icon apps and live `szTip` tooltips stay intact.
+    for live in tray_host::live_icons() {
+        let lower = live.exe.to_ascii_lowercase();
+        if !running_exes.contains(&lower) || is_shell_owned(&lower) {
+            continue;
+        }
+        covered_exes.insert(lower.clone());
+        // Skip icons explicitly marked `NIS_HIDDEN` by their owner app.
+        if live.hidden {
+            continue;
+        }
+        let reg = entries.iter().find(|e| e.exe.to_ascii_lowercase() == lower);
+        let tip = live.tip.as_deref().filter(|s| !s.is_empty());
+        let name = tip
+            .and_then(|t| candidates_for(&live.exe, t).into_iter().next())
+            .or_else(|| seen.iter().find(|(exe, _)| *exe == lower).map(|(_, n)| n.clone()))
+            .unwrap_or_else(|| candidates_for(&live.exe, reg.map_or("", |r| r.tooltip.as_str())).into_iter().next().unwrap_or_default());
+        let icon_png = live.png.or_else(|| {
+            icon_order(has_own_icon(&lower)).iter().find_map(|source| match source {
+                IconSource::Exe => apps_enum::icon_data_url(&live.exe),
+                IconSource::Window => window_icon_of(&pids(&lower)),
+                IconSource::Snapshot => reg.and_then(|r| r.snapshot.as_ref()).map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))),
+            })
+        });
+        if !live.clickable && lower != own {
+            tray_host::ask_again(&pids(&lower));
+        }
+        out.push(TrayIcon {
+            id: live.id,
+            name: apps_enum::tidy_name(&clean_name(&name)).to_string(),
+            is_self: lower == own,
+            exe: live.exe,
+            icon_png,
+            is_hidden_overflow: !reg.is_some_and(|r| r.promoted),
+            has_menu: live.clickable,
+        });
+    }
+
+    // Fall back to registry entries (`NotifyIconSettings` / `IconStreams`) for apps started before `tray_host` began listening.
     for e in entries {
         let lower = e.exe.to_ascii_lowercase();
-        if ABSENT.lock().contains(&lower, now, ABSENT_TTL) {
+        if covered_exes.contains(&lower) || ABSENT.lock().contains(&lower, now, ABSENT_TTL) {
             continue;
         }
         let name = seen
@@ -619,10 +660,16 @@ fn tray_items(uia: &IUIAutomation, hwnd: HWND) -> Vec<Item> {
     items
 }
 
-/// The hidden-icons flyout, when the user has it open.
+/// The hidden-icons flyout, when the user has it open (Windows 11 XAML island or Windows 10 overflow window).
 fn overflow_window() -> Option<HWND> {
-    let hwnd = unsafe { FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None) }.ok()?;
-    unsafe { IsWindowVisible(hwnd) }.as_bool().then_some(hwnd)
+    for class in [w!("TopLevelWindowForOverflowXamlIsland"), w!("NotifyIconOverflowWindow")] {
+        if let Ok(hwnd) = unsafe { FindWindowW(class, None) } {
+            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                return Some(hwnd);
+            }
+        }
+    }
+    None
 }
 
 /// Tray items Windows currently exposes, plus whether the overflow was among them.
@@ -998,6 +1045,15 @@ fn quit_target(t: &Target) -> Result<Outcome, String> {
 }
 
 fn target_by_id(id: &str) -> Result<Target, String> {
+    // Check live `tray_host` entries first because apps with multiple tray icons use per-icon live IDs.
+    if let Some(live) = tray_host::live_icons().into_iter().find(|l| l.id == id) {
+        let lower = live.exe.to_ascii_lowercase();
+        return Ok(Target {
+            pids: pids_of(&lower).into_iter().collect(),
+            candidates: candidates_for(&live.exe, live.tip.as_deref().unwrap_or("")),
+            exe: live.exe,
+        });
+    }
     let e = live_entries().into_iter().find(|e| e.id == id).ok_or_else(|| "this tray app is no longer running".to_string())?;
     let lower = e.exe.to_ascii_lowercase();
     Ok(Target { pids: pids_of(&lower).into_iter().collect(), candidates: candidates_for(&e.exe, &e.tooltip), exe: e.exe })
@@ -1011,16 +1067,22 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
         return Err("lucent's own entry is handled by the dock".into());
     }
     let exe = target.exe.to_ascii_lowercase();
+    let clickable = tray_host::clickable_id(id) || tray_host::clickable(&exe);
     match action {
         Action::Open | Action::Settings => open_target(&target),
-        Action::Click if !tray_host::clickable(&exe) => open_target(&target),
+        Action::Click if !clickable => open_target(&target),
         Action::Click | Action::DoubleClick | Action::Menu => {
             let click = match action {
                 Action::Click => Click::Left,
                 Action::DoubleClick => Click::Double,
                 _ => Click::Right,
             };
-            if tray_host::click(&exe, click) { Ok(Outcome::Invoked) } else { Err("this app does not answer clicks on its icon".into()) }
+            // Route to the exact `(hwnd, uid)` / GUID first when known, then fall back to exe lookup.
+            if tray_host::click_by_id(id, click) || tray_host::click(&exe, click) {
+                Ok(Outcome::Invoked)
+            } else {
+                Err("this app does not answer clicks on its icon".into())
+            }
         }
         Action::Quit => {
             let out = quit_target(&target);
@@ -1256,5 +1318,13 @@ mod tests {
         assert!(!after.1 && !after.2, "an overflow window is showing");
         assert_eq!(before.3, after.3, "the cursor moved");
         drop(child);
+    }
+
+    #[test]
+    fn candidates_prioritize_short_live_tooltips() {
+        let short = candidates_for(r"C:\Program Files\App\tool.exe", "Status: Synced");
+        assert_eq!(short.first().map(String::as_str), Some("Status: Synced"));
+        let long = candidates_for(r"C:\Program Files\App\tool.exe", "This tooltip exceeds thirty-two characters in length");
+        assert_ne!(long.first().map(String::as_str), Some("This tooltip exceeds thirty-two characters in length"));
     }
 }

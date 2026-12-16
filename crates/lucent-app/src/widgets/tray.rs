@@ -149,8 +149,9 @@ fn kept<'a>(cx: &Cx<'a>) -> Vec<&'a Value> {
 
 /// What the app shows now, else the picture of the last listing.
 fn draw_icon(ui: &mut Ui, icon: &Value, r: [f32; 4]) {
-    let live = ui.cx.data.get(&format!("tray:icon:{}", text(icon, "exe").to_lowercase()));
-    let png = live.as_str().or_else(|| icon.get("iconPng").and_then(Value::as_str));
+    // This very icon (an app can have several), else the app's latest one, else the picture of the last listing.
+    let live = |key: String| ui.cx.data.get(&format!("tray:icon:{key}")).as_str();
+    let png = live(text(icon, "id").into()).or_else(|| live(text(icon, "exe").to_lowercase())).or_else(|| icon.get("iconPng").and_then(Value::as_str));
     if !png.is_some_and(|png| ui.native_png_icon(png, r)) {
         let muted = ui.t().muted;
         ui.glyph(glyph::LAYERS, r[2] * 0.68, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, muted);
@@ -335,8 +336,18 @@ impl DockWidget for Tray {
             draw_icon(ui, icon, inner);
             if ui.clicked(b) {
                 self.menu = None;
-                ui.act(Act::Tray(id.clone(), Action::Open));
-                ui.close_flyout = true;
+                if flag(icon, "hasMenu") {
+                    // Forward real click/double-click callback messages when the owner registered a tray callback.
+                    let double = std::time::Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
+                    let again = self.clicked.take().is_some_and(|(c, at)| c == id && at.elapsed() < double);
+                    if !again {
+                        self.clicked = Some((id.clone(), std::time::Instant::now()));
+                    }
+                    ui.act(Act::Tray(id, if again { Action::DoubleClick } else { Action::Click }));
+                } else {
+                    ui.act(Act::Tray(id.clone(), Action::Open));
+                    ui.close_flyout = true;
+                }
             } else if ui.clicked_with(b, Button::Right) {
                 // The dock's glass menu, at the cursor, over this card (Pin · App menu · Open · Settings · Quit).
                 let pin = pin_name(icon);
