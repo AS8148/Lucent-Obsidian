@@ -106,6 +106,8 @@ pub fn parse(blob: &[u8]) -> Option<Notify> {
 }
 
 struct Live {
+    /// Names this icon among those of its app (`icon_id`).
+    id: String,
     hwnd: isize,
     uid: u32,
     guid: Option<[u8; 16]>,
@@ -127,19 +129,17 @@ impl Live {
         }
     }
 
-    // Build a deterministic per-icon identifier preserving distinct (hwnd, uid) or GUID icons per process.
-    fn stable_id(&self) -> String {
-        if let Some(g) = self.guid {
-            let mut hex = String::with_capacity(32);
-            for b in g {
-                use std::fmt::Write;
-                let _ = write!(hex, "{b:02x}");
-            }
-            format!("live:guid:{hex}")
-        } else {
-            format!("live:{:x}:{:x}", self.hwnd, self.uid)
-        }
-    }
+}
+
+/// The same from one run of the app to the next (no window handle, no version folder), so a pin on the bar still finds it.
+/// A second copy of the app with the same icon number gets the next suffix.
+fn icon_id(exe: &str, uid: u32, guid: Option<[u8; 16]>, taken: &[Live]) -> String {
+    let base = match guid {
+        Some(g) => format!("live:guid:{:032x}", u128::from_be_bytes(g)),
+        None => format!("live:{}:{uid:x}", exe.rsplit('\\').next().unwrap_or(exe)),
+    };
+    let free = |id: &String| !taken.iter().any(|l| l.id == *id);
+    std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}:{n}"))).find(free).unwrap_or(base)
 }
 
 static LIVE: Lazy<Mutex<Vec<Live>>> = Lazy::new(|| Mutex::new(Vec::new()));
@@ -158,10 +158,10 @@ fn record(n: &Notify) {
     if n.message == NIM_DELETE {
         let removed = {
             let mut live = LIVE.lock();
-            live.iter().position(|l| l.is(n)).map(|i| (live[i].stable_id(), live.remove(i)))
+            live.iter().position(|l| l.is(n)).map(|i| live.remove(i))
         };
-        if let Some((id, l)) = removed {
-            announce_change(&id, &l.exe, None);
+        if let Some(l) = removed {
+            announce_change(&l.id, &l.exe, None);
         }
         return;
     }
@@ -188,7 +188,9 @@ fn record(n: &Notify) {
     let event = {
         let mut live = LIVE.lock();
         if let Some((pid, exe)) = owner {
+            let id = icon_id(&exe, n.uid, n.guid, &live);
             live.push(Live {
+                id,
                 hwnd: n.hwnd as isize,
                 uid: n.uid,
                 guid: n.guid,
@@ -222,7 +224,7 @@ fn record(n: &Notify) {
         if png.is_some() && png != l.png {
             l.png = png;
             l.changed = Instant::now();
-            Some((l.stable_id(), l.exe.clone(), l.png.clone()))
+            Some((l.id.clone(), l.exe.clone(), l.png.clone()))
         } else {
             None
         }
@@ -237,7 +239,7 @@ pub fn live_icons() -> Vec<LiveIcon> {
     let live = LIVE.lock();
     live.iter()
         .map(|l| LiveIcon {
-            id: l.stable_id(),
+            id: l.id.clone(),
             exe: l.exe.clone(),
             tip: l.tip.clone(),
             png: l.png.clone(),
@@ -249,7 +251,7 @@ pub fn live_icons() -> Vec<LiveIcon> {
 
 /// Whether the live icon identified by `id` registered a callback message.
 pub fn clickable_id(id: &str) -> bool {
-    LIVE.lock().iter().find(|l| l.stable_id() == id && !l.hidden).is_some_and(|l| l.callback != 0)
+    LIVE.lock().iter().find(|l| l.id == id && !l.hidden).is_some_and(|l| l.callback != 0)
 }
 
 /// The icon an app shows: the one it changed last when it has several.
@@ -336,7 +338,7 @@ fn send_click(hwnd: isize, pid: u32, callback: u32, version: u32, uid: u32, clic
 pub fn click_by_id(id: &str, click: Click) -> bool {
     let found = {
         let live = LIVE.lock();
-        live.iter().find(|l| l.stable_id() == id && !l.hidden).map(|l| (l.hwnd, l.pid, l.callback, l.version, l.uid))
+        live.iter().find(|l| l.id == id && !l.hidden).map(|l| (l.hwnd, l.pid, l.callback, l.version, l.uid))
     };
     let Some((hwnd, pid, callback, version, uid)) = found else { return false };
     send_click(hwnd, pid, callback, version, uid, click)
@@ -558,7 +560,7 @@ fn tick() {
             let gone: Vec<(String, String)> = {
                 let mut live = LIVE.lock();
                 let dead = |l: &Live| !unsafe { IsWindow(Some(HWND(l.hwnd as *mut c_void))) }.as_bool();
-                let gone = live.iter().filter(|l| dead(l)).map(|l| (l.stable_id(), l.exe.clone())).collect();
+                let gone = live.iter().filter(|l| dead(l)).map(|l| (l.id.clone(), l.exe.clone())).collect();
                 live.retain(|l| !dead(l));
                 gone
             };
@@ -655,12 +657,14 @@ mod tests {
         let n = parse(&b).unwrap();
         assert_eq!(n.tip.as_deref(), Some("Discord - Online"));
 
-        let base = Live {
+        let app = r"c:\x\app-1.2\app.exe";
+        let first = Live {
+            id: icon_id(app, 1, None, &[]),
             hwnd: 0x100,
             uid: 1,
             guid: None,
             pid: 42,
-            exe: "c:\\app.exe".into(),
+            exe: app.into(),
             callback: 0x8001,
             version: 4,
             hidden: false,
@@ -668,10 +672,11 @@ mod tests {
             png: None,
             changed: Instant::now(),
         };
-        let second = Live { uid: 2, ..Live { tip: None, png: None, exe: base.exe.clone(), ..base } };
-        let by_guid = Live { guid: Some([0xAB; 16]), ..Live { tip: None, png: None, exe: base.exe.clone(), ..base } };
-        assert_ne!(base.stable_id(), second.stable_id());
-        assert!(by_guid.stable_id().starts_with("live:guid:"));
+        assert_eq!(first.id, "live:app.exe:1", "no window handle, no version folder");
+        let live = [first];
+        assert_eq!(icon_id(app, 2, None, &live), "live:app.exe:2", "its second icon");
+        assert_eq!(icon_id(app, 1, None, &live), "live:app.exe:1:2", "a second copy of the app");
+        assert_eq!(icon_id(app, 1, Some([0xAB; 16]), &live), format!("live:guid:{}", "ab".repeat(16)));
     }
 
     #[test]

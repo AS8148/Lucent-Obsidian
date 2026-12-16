@@ -580,7 +580,7 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
             }),
             Command::ShowDesktop => apps_enum::toggle_desktop(),
             // The Start menu is drawn by the dock (widgets/start.rs); Settings come with Step 4.
-            Command::Start(_) => Ok(()),
+            Command::Start(_) | Command::TrayOrder { .. } => Ok(()),
             Command::Quit | Command::AddWidgets | Command::Settings | Command::Undo => Ok(()),
             Command::Apply(_) | Command::RemoveWidget(_) | Command::FloatWidget(..) | Command::MoveWidget(..) | Command::PickStartPicture | Command::ResetStartPicture => Ok(()),
             Command::PinStart { .. } | Command::UnpinStart(_) => Ok(()),
@@ -743,7 +743,7 @@ impl Bar {
     fn sync_hit(&mut self, index: usize, watch: &watch::Watch) {
         let (pill, radius, popups, card) = self.dock.shape();
         let s = self.scale as f32;
-        self.shared.menu_open.store(!popups.is_empty(), Ordering::Relaxed);
+        self.shared.menu_open.store(!popups.is_empty() || self.dock.tray_dragging(), Ordering::Relaxed);
         let rects: Vec<RECT> = std::iter::once(pill).chain(popups.iter().copied()).chain(card).map(|r| Self::rect_of(self.to_screen(r))).collect();
         *self.shared.shape.lock() = Shape { pill: self.to_screen(pill), radius: radius * s, popups: popups.into_iter().map(|m| self.to_screen(m)).collect() };
         let hold = self.dock.holds();
@@ -1417,6 +1417,12 @@ impl App {
         self.undoing = false;
     }
 
+    fn sync_tray_entries(&mut self) {
+        if let Some(bar) = self.bars.first() {
+            dock::tray_pins::sync(&mut self.apps, &self.settings.app_order, &bar.dock.widgets.data);
+        }
+    }
+
     /// Start what the visible widgets read and stop polling what they no longer read (a hidden dock reads nothing).
     fn sync_demand(&mut self) {
         // The desktop widgets menu shows which cards are on the desktop.
@@ -1429,6 +1435,9 @@ impl App {
             }
         }
         let mut needs: Vec<Need> = self.bars.iter().filter(|b| b.visible()).flat_map(|b| b.dock.widgets.needs()).collect();
+        if dock::tray_pins::enabled(&self.settings.app_order) && self.bars.iter().any(Bar::visible) && !needs.contains(&Need::Tray) {
+            needs.push(Need::TrayPinned);
+        }
         if self.gaming.is_some() {
             // Bars kept on the other screens stay live.
             if !self.settings.keep_other_screens {
@@ -2157,6 +2166,15 @@ impl App {
             }
             Command::Launch(t) if t == widgets::act::GAMES_APP => return self.open_settings(event_loop, Some(settings::Tab::Gaming)),
             Command::Undo => return self.undo(event_loop),
+            Command::TrayOrder { order, compact } => {
+                let mut next = self.settings.clone();
+                next.app_order = order.clone();
+                // Moving a compact tray pin into the app strip must not leave a second copy.
+                next.tray_pinned.retain(|name| name != compact);
+                self.apply_settings(event_loop, next, true);
+                self.sync_demand();
+                return;
+            }
             Command::Apply(new) => {
                 let new = (*new.0).clone();
                 // A bar resized or moved by hand: with a bar per screen, only that one.
@@ -3263,6 +3281,9 @@ impl App {
             self.remember();
         }
         let old = std::mem::replace(&mut self.settings, new.clone());
+        if new.app_order != old.app_order {
+            self.sync_tray_entries();
+        }
         if new.capture_visible != old.capture_visible {
             self.capture_off_at = new.capture_visible.then(|| Instant::now() + CAPTURE_VISIBLE_FOR);
         }
@@ -3936,6 +3957,9 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Apps(list) => {
                 self.apps = list;
                 self.sync_media_monitor();
+                if dock::tray_pins::enabled(&self.settings.app_order) {
+                    self.sync_tray_entries();
+                }
                 for bar in &mut self.bars {
                     for key in bar.dock.set_apps(self.apps.clone()) {
                         match self.icon_cache.get(&key) {
@@ -4246,6 +4270,16 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                     }
                 }
+                if changed && self.bars.first().is_some_and(|bar| dock::tray_pins::affects_strip(&topic, &self.settings.app_order, &bar.dock.widgets.data)) {
+                    self.sync_tray_entries();
+                    for i in 0..self.bars.len() {
+                        let load = self.bars[i].dock.set_apps(self.apps.clone());
+                        for key in load {
+                            self.want_icon(i, key);
+                        }
+                        self.bars[i].sync_capture();
+                    }
+                }
                 // The picker's previews and Settings read the main dock's data (an identical frame is never presented).
                 if changed {
                     for p in &self.pinned {
@@ -4520,6 +4554,9 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     ElementState::Released => {
                         let s = bar.scale as f32;
+                        if bar.dock.tray_dragging() && key_down(VK_ESCAPE.0) {
+                            bar.dock.dismiss();
+                        }
                         let cmd = bar.dock.pointer_up(button, p, bar.renderer.text(), s);
                         self.command(i, cmd, event_loop);
                     }
