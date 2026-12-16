@@ -175,6 +175,17 @@ pub fn pins() -> Vec<Pin> {
     PINS.lock().get_or_insert(seed).clone()
 }
 
+/// Windows' own property sheet of a file. The shell shows it from a thread of its own.
+pub fn show_properties(target: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::{SHObjectProperties, SHOP_FILEPATH};
+    let target = target.to_string();
+    let shown = with_com(move || unsafe {
+        let file = wide(&target);
+        SHObjectProperties(None, SHOP_FILEPATH, PCWSTR(file.as_ptr()), PCWSTR::null()).as_bool()
+    });
+    if shown == Some(true) { Ok(()) } else { Err("no property sheet for this app".into()) }
+}
+
 /// A file pin whose file is gone for good. Only a fixed drive can tell: a link (`steam://…`) is not a file, an unplugged
 /// or network drive comes back (and asking an offline share blocks for seconds).
 pub fn file_gone(target: &str) -> bool {

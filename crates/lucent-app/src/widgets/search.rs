@@ -220,12 +220,6 @@ fn is_pinned(cx: &Cx, target: &str) -> bool {
     cx.data.get("dock:pins").as_array().is_some_and(|l| l.iter().any(|p| text(p, "path").eq_ignore_ascii_case(target)))
 }
 
-/// True for a target Explorer can show (`X:\…` or `\\?\…` paths), false for `shell:AppsFolder\…` ids and links.
-fn has_location(target: &str) -> bool {
-    let b = target.as_bytes();
-    b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
-}
-
 impl Search {
     pub(super) fn items(&self, cx: &Cx) -> Vec<Item> {
         let q = self.query.trim();
@@ -452,7 +446,7 @@ impl Search {
         let mut acts: Vec<(A, String)> = vec![(A::Start, cx.t(if pinned { "menu.unpinStart" } else { "menu.pinStart" }).to_string())];
         acts.push((A::Dock, i18n::dock(cx.lang, Dock::Pin).to_string()));
         acts.push((A::Admin, cx.t("menu.runAsAdmin").to_string()));
-        if has_location(&p.target) {
+        if super::start::has_location(&p.target) {
             acts.push((A::Location, cx.t("apps.openLocation").to_string()));
         }
         let label = if p.armed {
@@ -794,7 +788,7 @@ mod tests {
 
     #[test]
     fn locations_are_drive_paths_only() {
-        assert!(has_location(r"C:\Program Files\App\app.exe") && has_location("d:/x.lnk"));
-        assert!(!has_location(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App") && !has_location("c:") && !has_location(""));
+        assert!(crate::widgets::has_location(r"C:\Program Files\App\app.exe") && crate::widgets::has_location("d:/x.lnk"));
+        assert!(!crate::widgets::has_location(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App") && !crate::widgets::has_location("c:") && !crate::widgets::has_location(""));
     }
 }

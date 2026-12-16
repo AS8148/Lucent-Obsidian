@@ -100,6 +100,8 @@ pub const NATIVE: &[(&str, &str, &str)] = &[
     ("settings.hideMaximized", "Also hide over maximized windows", "Masquer aussi devant les fenêtres agrandies"),
     ("menu.runAsAdmin", "Run as administrator", "Exécuter en tant qu'administrateur"),
     ("menu.endTask", "End task", "Fin de tâche"),
+    ("menu.copyPath", "Copy as path", "Copier comme chemin"),
+    ("menu.properties", "Properties", "Propriétés"),
     ("prayer.jakimZone", "JAKIM zone", "Zone JAKIM"),
     ("prayer.jakimZoneHint", "Official times from JAKIM e-Solat for your zone", "Horaires officiels JAKIM e-Solat de votre zone"),
     ("widget.wifi.name", "Wi-Fi", "Wi-Fi"),

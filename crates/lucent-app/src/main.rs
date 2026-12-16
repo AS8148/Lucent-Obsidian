@@ -534,6 +534,10 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
             Command::Focus(hwnd) => window_previews::focus(*hwnd),
             Command::Close(hwnds) => hwnds.iter().map(|&h| apps_enum::close_window(h)).collect(),
             Command::Kill(hwnds) => kill_windows(hwnds),
+            Command::Reveal(target) => app_search::open_path(target),
+            // Quoted, as Explorer's own « Copy as path » gives it.
+            Command::CopyPath(target) => clipboard::copy_text(&format!("\"{target}\"")),
+            Command::Properties(target) => apps_enum::show_properties(target),
             Command::Pin { target, name, icon_key } => {
                 let exe = apps_enum::target_exe(target);
                 Db::open()
@@ -4141,7 +4145,10 @@ impl ApplicationHandler<UserEvent> for App {
                 bar.dock.wheel(dx, dy);
                 bar.redraw();
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                self.bars[i].dock.set_shift(m.state().shift_key());
+            }
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
                 let bar = &mut self.bars[i];
                 bar.dock.key_input(KeyIn::Text(text));

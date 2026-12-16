@@ -288,7 +288,7 @@ fn is_pinned(cx: &Cx, target: &str) -> bool {
 }
 
 /// True for a target Explorer can show (`X:\…` or `\\?\…` paths), false for `shell:AppsFolder\…` ids and links.
-fn has_location(target: &str) -> bool {
+pub(crate) fn has_location(target: &str) -> bool {
     let b = target.as_bytes();
     b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }

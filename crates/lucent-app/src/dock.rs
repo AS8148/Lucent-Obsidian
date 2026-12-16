@@ -154,6 +154,10 @@ pub enum Command {
     UnpinStart(String),
     /// Run the app's uninstaller (launch target, name), confirmed in the menu.
     Uninstall(String, String),
+    /// The app's folder, its path on the clipboard, its Windows properties page.
+    Reveal(String),
+    CopyPath(String),
+    Properties(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,6 +407,8 @@ pub struct Dock {
     label_app: Option<String>,
     press: Option<Press>,
     last_modified_click: Option<LastModifiedClick>,
+    /// Shift held: a right click opens the app's extended menu (main.rs feeds it the keyboard state).
+    shift: bool,
     drag: Option<Drag>,
     /// Gap in the app strip for an incoming Explorer drop.
     pin_slot: Option<usize>,
@@ -582,6 +588,7 @@ impl Dock {
             label_app: None,
             press: None,
             last_modified_click: None,
+            shift: false,
             drag: None,
             pin_slot: None,
             pending: None,
@@ -2229,6 +2236,20 @@ impl Dock {
         // Over an open flyout: opaque, or its white texts show through faintly.
         let (solid, glass) = if self.widgets.flyout.is_some() { (1.0, Default::default()) } else { (t.menu[3].max(0.94), self.widgets.glass) };
         widgets::ui::flyout_card(p, t, menu.rect, 1.0, solid, glass);
+        // The header of an app's menu: its icon and name, as the Windows taskbar's app menu has.
+        if let Some(title) = &menu.title {
+            let r = menu.title_rect;
+            let cy = r[1] + r[3] / 2.0;
+            let size = 18.0;
+            let ix = if rtl { r[0] + r[2] - 10.0 - size } else { r[0] + 10.0 };
+            match self.icons.peek(&title.icon_key) {
+                Some(layer) => p.quad(Quad::new(ix, cy - size / 2.0, size, size, [0.0; 4]).icon(layer)),
+                None => p.quad(Quad::new(ix, cy - size / 2.0, size, size, t.track).radius(4.0)),
+            }
+            let lx = menu::LABEL_X - menu::ROW_INSET;
+            let (x, align) = if rtl { (r[0] + 10.0, crate::ui::paint::Align::End) } else { (r[0] + lx, crate::ui::paint::Align::Start) };
+            p.label(m, title.label, MENU_FONT + 1.0, 600, x, r[2] - lx - 10.0, cy, align, t.text);
+        }
         for s in &menu.seps {
             p.quad(Quad::new(s[0], s[1], s[2], s[3], t.track));
         }
@@ -2739,6 +2760,13 @@ impl Dock {
                         return None;
                     }
                 }
+                // Shift + right click on an icon: the shell's own menu, in the bar's style.
+                if self.shift {
+                    if let Some(Key::App(id)) = press.key.clone() {
+                        self.open_shell_menu(&id, p, m, s);
+                        return None;
+                    }
+                }
                 self.open_menu(press.key, p, m, s);
                 None
             }
@@ -2887,7 +2915,7 @@ impl Dock {
         self.close_preview();
         let style = TextStyle { size: MENU_FONT * s, weight: 400, icons: false };
         let label_w = entries.iter().map(|e| e.label).chain(extra).map(|l| m.measure(l, style)[0] / s).fold(0.0, f32::max);
-        self.menu = Some(Menu::placed(target, entries, label_w, self.cursor, self.window, self.rtl(), self.top()));
+        self.menu = Some(Menu::placed(target, entries, label_w, self.cursor, self.window, self.rtl(), self.top(), None));
     }
 
     /// The question a Restart / Shut down row turns into: « Restart now? » (the first sentence of the confirmation).
@@ -2905,7 +2933,7 @@ impl Dock {
         let (target, mut entries) = match (app, &key) {
             (Some(app), _) => {
                 let in_start = app.launch_path.as_ref().map(|p| self.start_pins.iter().any(|s| s == p));
-                let mut e = menu::app_entries_with(self.lang, app.windows.len(), app.launch_path.is_some(), app.pinned_path.is_some(), in_start);
+                let mut e = menu::app_entries_with(self.lang, app.windows.len(), app.launch_path.is_some(), Self::shell_target(app).is_some_and(|t| widgets::has_location(&t)), app.pinned_path.is_some(), in_start);
                 let at = e.iter().position(|x| x.action == menu::Action::Uninstall).unwrap_or(e.len());
                 let custom = self.settings.app_icons.contains_key(&app.id);
                 let mut icons = vec![menu::Entry { action: menu::Action::AppIcon, label: lucent_core::i18n::bi(self.lang, "Changer l'icône…", "Change icon…"), icon: '\u{EB9F}', enabled: true, separator_before: true }];
@@ -2937,7 +2965,36 @@ impl Dock {
         }
         let style = TextStyle { size: MENU_FONT * s, weight: 400, icons: false };
         let label_w = entries.iter().map(|e| m.measure(e.label, style)[0] / s).fold(0.0, f32::max);
-        self.menu = Some(Menu::placed(target, entries, label_w, at, self.window, self.rtl(), self.top()));
+        let title = app.map(|a| menu::Title { label: menu::intern(a.name.clone()), icon_key: a.icon_key.clone() });
+        self.menu = Some(Menu::placed(target, entries, label_w, at, self.window, self.rtl(), self.top(), title));
+    }
+
+    /// Shift pressed or released over the bar: the next right click on an icon opens the app's extended menu.
+    pub fn set_shift(&mut self, on: bool) {
+        self.shift = on;
+    }
+
+    /// Shift + right click: the rows of the shell's own menu (Open, file location, run as administrator, copy as path,
+    /// properties), drawn in Lucent's style, plus the close row and the pin.
+    fn open_shell_menu(&mut self, id: &str, at: (f32, f32), m: &mut dyn Measure, s: f32) {
+        let Some(app) = self.apps.iter().find(|a| a.id == id) else { return };
+        let title = menu::Title { label: menu::intern(app.name.clone()), icon_key: app.icon_key.clone() };
+        let target = Target::App(app.id.clone());
+        let has_target = app.launch_path.is_some() || app.exe_path.is_some();
+        // The rows that work on a file need one: a web app's Start entry is `shell:AppsFolder\<AUMID>`.
+        let on_disk = Self::shell_target(app).is_some_and(|t| widgets::has_location(&t));
+        let entries = menu::shell_entries(self.lang, app.windows.len(), has_target, on_disk, app.pinned_path.is_some());
+        let style = TextStyle { size: MENU_FONT * s, weight: 400, icons: false };
+        // The header may be wider than any row: the panel sizes itself to the wider of the two.
+        let head_w = m.measure(title.label, TextStyle { size: MENU_FONT * s + 4.0, weight: 600, icons: false })[0] / s + menu::LABEL_X;
+        let label_w = entries.iter().map(|e| m.measure(e.label, style)[0] / s).fold(head_w, f32::max);
+        self.close_preview();
+        self.menu = Some(Menu::placed(target, entries, label_w, at, self.window, self.rtl(), self.top(), Some(title)));
+    }
+
+    /// What the shell rows of the extended menu work on: the pin, the exe, or a web app's Start entry.
+    fn shell_target(app: &AppEntry) -> Option<String> {
+        app.launch_path.clone().or_else(|| app.exe_path.clone())
     }
 
     /// Take widget `k` off the bar: its drop melts out of the capsule while the slot closes, then main.rs drops it
@@ -3117,6 +3174,10 @@ impl Dock {
             (Action::Pin, Some(a)) => a.launch_path.clone().map(|target| Command::Pin { target, name: a.name.clone(), icon_key: a.icon_key.clone() }),
             (Action::Unpin, Some(a)) => a.pinned_path.clone().map(Command::Unpin),
             (Action::UninstallConfirm, Some(a)) => a.launch_path.clone().map(|t| Command::Uninstall(t, a.name.clone())),
+            // The shell's own rows: they run on what the app launches, or on its exe.
+            (Action::Reveal, Some(a)) => Self::shell_target(a).map(Command::Reveal),
+            (Action::CopyPath, Some(a)) => Self::shell_target(a).map(Command::CopyPath),
+            (Action::Properties, Some(a)) => Self::shell_target(a).map(Command::Properties),
             (Action::AppIcon, Some(a)) => Some(Command::PickAppIcon(a.id.clone())),
             (Action::AppIconReset, Some(a)) => Some(Command::ResetAppIcon(a.id.clone())),
             (Action::Settings, _) => Some(Command::Settings),
@@ -3387,6 +3448,55 @@ mod tests {
     }
 
     #[test]
+    fn shift_right_click_opens_the_shells_menu_in_the_bars_style() {
+        let mut d = dock(Lang::En);
+        d.set_shift(true);
+        let file = r"C:\Apps\b.lnk".to_string();
+        for a in d.apps.iter_mut() {
+            a.launch_path = Some(file.clone());
+        }
+        let p = centre(&d, "b");
+        assert_eq!(click(&mut d, Button::Right, p), None, "the menu is Lucent's, nothing leaves the bar yet");
+        let menu = d.menu.as_ref().expect("a menu opens on Shift + right click");
+        let actions = menu.entries.iter().map(|e| e.action).collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            [Action::Open, Action::Reveal, Action::RunAsAdmin, Action::CopyPath, Action::Properties, Action::Close, Action::Unpin],
+            "the shell's rows, in the shell's order, plus the pin"
+        );
+        assert_eq!(menu.title.as_ref().map(|t| t.label), Some("B"), "the app's own name heads it");
+        // « File location » runs the shell's reveal on what Open launches.
+        let row = menu.rows[1];
+        let at = (row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        let cmd = click(&mut d, Button::Left, at);
+        assert_eq!(cmd, Some(Command::Reveal(file)));
+    }
+
+    #[test]
+    fn the_shells_rows_are_greyed_out_without_a_target() {
+        let mut d = dock(Lang::En);
+        d.set_shift(true);
+        for app in d.apps.iter_mut() {
+            app.launch_path = None;
+        }
+        let p = centre(&d, "c");
+        click(&mut d, Button::Right, p);
+        let rows: Vec<(Action, bool)> = d.menu.as_ref().unwrap().entries.iter().map(|e| (e.action, e.enabled)).collect();
+        assert!(rows.iter().take(5).all(|(_, on)| !on), "no target: the shell rows cannot run: {rows:?}");
+    }
+
+    #[test]
+    fn right_click_without_shift_keeps_the_apps_own_menu() {
+        let mut d = dock(Lang::En);
+        let p = centre(&d, "c");
+        click(&mut d, Button::Right, p);
+        let actions = d.menu.as_ref().unwrap().entries.iter().map(|e| e.action).collect::<Vec<_>>();
+        assert!(actions.contains(&Action::EndTask), "the plain app menu: {actions:?}");
+        assert!(!actions.contains(&Action::Properties), "the extended rows belong to Shift only: {actions:?}");
+        assert!(d.menu.as_ref().unwrap().title.is_some(), "the plain app menu is headed by the app too");
+    }
+
+    #[test]
     fn a_sideways_drag_lets_go_when_the_widget_is_pulled_off_the_bar() {
         let mut d = dock(Lang::En);
         // The default layout is all auto-width; make the first tile a widget that can stand alone.
@@ -3599,7 +3709,7 @@ mod tests {
         d.set_window(1920.0, d.window_height());
         let menu = d.menu.clone().expect("open");
         assert_eq!(menu.entries.iter().map(|e| e.action).collect::<Vec<_>>(), [Action::NewWindow, Action::RunAsAdmin, Action::Close, Action::EndTask, Action::Unpin, Action::UnpinStart, Action::AppIcon, Action::Uninstall]);
-        let row = menu.rows[2];
+        let row = menu.rows[menu.entries.iter().position(|e| e.action == Action::Close).expect("a close row")];
         assert_eq!(click(&mut d, Button::Left, (row[0] + 10.0, row[1] + 10.0)), Some(Command::Close(vec![8, 9])));
         assert!(d.menu.is_none());
         // Start button menu: its picture, then the dock entries (Â« Add Widgetsâ€¦ Â», Â« Restore and quit Â»).
