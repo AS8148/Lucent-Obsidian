@@ -69,6 +69,30 @@ pub enum Action {
     Reveal,
     CopyPath,
     Properties,
+    /// Start button: the Win+X tools, opened in place of its menu, and one of them (`TOOLS`).
+    Tools,
+    Tool(usize),
+}
+
+/// What Windows' own Win+X menu opens: label, icon, shell verb, target, arguments.
+pub const TOOLS: [(&str, char, &str, &str, Option<&str>); 13] = [
+    ("winx.apps", '\u{E71D}', "open", "ms-settings:appsfeatures", None),
+    ("winx.power-options", '\u{E7E8}', "open", "powercfg.cpl", None),
+    ("winx.eventvwr", '\u{E9D9}', "open", "eventvwr.msc", None),
+    ("winx.system", '\u{E770}', "open", "ms-settings:about", None),
+    ("winx.devmgmt", '\u{E772}', "open", "devmgmt.msc", None),
+    ("winx.network", '\u{E839}', "open", "ncpa.cpl", None),
+    ("winx.diskmgmt", '\u{EDA2}', "open", "diskmgmt.msc", None),
+    ("winx.compmgmt", '\u{E977}', "open", "compmgmt.msc", None),
+    ("winx.terminal", '\u{E756}', "open", "wt.exe", None),
+    ("winx.terminal-admin", '\u{E7EF}', "runas", "wt.exe", None),
+    ("winx.control", '\u{E713}', "open", "control.exe", None),
+    ("winx.explorer", '\u{E838}', "open", "explorer.exe", None),
+    ("winx.run", '\u{E768}', "open", "rundll32.exe", Some("shell32.dll,#61")),
+];
+
+pub fn tool_entries(lang: Lang) -> Vec<Entry> {
+    TOOLS.iter().enumerate().map(|(i, t)| entry(Action::Tool(i), i18n::ui(lang, t.0), t.1, true, matches!(i, 8 | 11))).collect()
 }
 
 /// The four edges for the bar's own menu, the current one checked; `position` is `Settings::position`.
@@ -151,6 +175,7 @@ impl Action {
             Action::Reveal => "external-link",
             Action::CopyPath => return None,
             Action::Properties => "settings-2",
+            Action::Tools | Action::Tool(_) => return None,
             Action::Shutdown | Action::ShutdownConfirm => "power",
             Action::PosBottom | Action::PosTop | Action::PosLeft | Action::PosRight | Action::StartSquare | Action::StartCircle | Action::StartOval => return None,
         })
@@ -276,6 +301,8 @@ pub fn start_entries(lang: Lang, has_picture: bool) -> Vec<Entry> {
     e.push(entry(Action::FloatNew, i18n::ui(lang, "menu.floatNew"), '\u{E8A7}', true, false));
     let mut rest = dock_entries(lang);
     rest[0].separator_before = true;
+    let tools = rest.iter().position(|x| x.action == Action::TaskManager).map_or(rest.len(), |i| i + 1);
+    rest.insert(tools, entry(Action::Tools, i18n::ui(lang, "sysmenu.winx"), '\u{E90F}', true, false));
     e.extend(rest);
     e
 }
@@ -368,6 +395,10 @@ impl Menu {
 
     pub fn contains(&self, p: (f32, f32)) -> bool {
         inside(self.rect, p)
+    }
+
+    pub fn anchor(&self) -> (f32, f32) {
+        self.anchor
     }
 
     /// The enabled entry under `p`.

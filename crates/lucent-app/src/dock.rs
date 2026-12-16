@@ -116,6 +116,8 @@ pub enum Command {
     Focus(i64),
     PreviewAction(preview_actions::Target, PreviewAction),
     Close(Vec<i64>),
+    /// One of the Win+X tools (`menu::TOOLS`).
+    Tool(usize),
     /// Middle click on an app: end its processes (Task Manager's Â« End task Â»).
     Kill(Vec<i64>),
     Pin { target: String, name: String, icon_key: String },
@@ -3028,6 +3030,14 @@ impl Dock {
                     }
                     return None;
                 }
+                if action == Action::Tools {
+                    let entries = menu::tool_entries(self.lang);
+                    let style = TextStyle { size: MENU_FONT * s, weight: 400, icons: false };
+                    let label_w = entries.iter().map(|e| m.measure(e.label, style)[0] / s).fold(0.0, f32::max);
+                    let at = menu.anchor();
+                    self.menu = Some(Menu::placed(target, entries, label_w, at, self.window, self.rtl(), self.top(), None));
+                    return None;
+                }
                 self.menu = None;
                 return self.act(target, action);
             }
@@ -3527,6 +3537,7 @@ impl Dock {
                 self.settings.lock_widgets ^= true;
                 Some(Command::Apply(NewSettings(Box::new(self.settings.clone()))))
             }
+            (Action::Tool(i), _) => Some(Command::Tool(i)),
             (Action::TaskManager, _) => {
                 let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
                 Some(Command::Launch(format!(r"{root}\System32\Taskmgr.exe")))
@@ -4094,6 +4105,17 @@ mod tests {
         assert_eq!(d.menu.as_ref().unwrap().entries[0].action, Action::StartPicture);
         let add = row_of(&d, Action::AddWidgets);
         assert_eq!(click(&mut d, Button::Left, (add[0] + 10.0, add[1] + 10.0)), Some(Command::AddWidgets));
+        // Windows' own tools take the menu's place, and a row opens one.
+        click(&mut d, Button::Right, (start[0] + 5.0, start[1] + 5.0));
+        let tools = row_of(&d, Action::Tools);
+        assert_eq!(click(&mut d, Button::Left, (tools[0] + 10.0, tools[1] + 10.0)), None);
+        d.frame(0.016, &mut Fixed, 1.0);
+        d.set_window(1920.0, d.window_height());
+        assert_eq!(d.menu.as_ref().unwrap().entries.len(), menu::TOOLS.len());
+        let terminal = row_of(&d, Action::Tool(8));
+        assert_eq!(click(&mut d, Button::Left, (terminal[0] + 10.0, terminal[1] + 10.0)), Some(Command::Tool(8)));
+        assert_eq!((menu::TOOLS[8].2, menu::TOOLS[8].3, menu::TOOLS[9].2), ("open", "wt.exe", "runas"));
+        let start = d.rect_of(&Key::Start, layout::start_tile(&d.size));
         click(&mut d, Button::Right, (start[0] + 5.0, start[1] + 5.0));
         let quit = row_of(&d, Action::Quit);
         assert_eq!(click(&mut d, Button::Left, (quit[0] + 10.0, quit[1] + 10.0)), Some(Command::Quit));

@@ -590,6 +590,11 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
             // Quoted, as Explorer's own « Copy as path » gives it.
             Command::CopyPath(target) => clipboard::copy_text(&format!("\"{target}\"")),
             Command::Properties(target) => apps_enum::show_properties(target),
+            Command::Tool(i) => ui::menu::TOOLS.get(*i).map_or(Ok(()), |&(_, _, verb, target, args)| {
+                let open = |target| apps_enum::shell_exec_sta(verb, target, args, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+                // A PC without Windows Terminal (Windows 10): PowerShell.
+                open(target).or_else(|e| if target == "wt.exe" { open("powershell.exe") } else { Err(e) })
+            }),
             Command::Pin { target, name, icon_key } => {
                 let stable = apps_enum::stable_target(target);
                 let icon_key = if icon_key == target { stable.clone() } else { icon_key.clone() };
