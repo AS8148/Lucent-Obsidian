@@ -237,10 +237,9 @@ impl Search {
                 .collect();
         }
         let rates: Option<std::collections::HashMap<String, f64>> = serde_json::from_value(cx.data.get("rates").clone()).ok();
-        let fr = cx.lang == lucent_core::i18n::Lang::Fr;
-        let answers = answer::answers(q, fr, chrono::Utc::now(), rates.as_ref());
+        let answers = answer::answers(q, cx.lang, chrono::Utc::now(), rates.as_ref());
         // A setting both understood is listed once.
-        let says: Vec<Say> = say::rows(q, fr).into_iter().filter(|s| !answers.iter().any(|a| matches!(a, Answer::Tweak { tweak, .. } if s.act == Act::Tweak(tweak.clone())))).collect();
+        let says: Vec<Say> = say::rows(q, cx.lang).into_iter().filter(|s| !answers.iter().any(|a| matches!(a, Answer::Tweak { tweak, .. } if s.act == Act::Tweak(tweak.clone())))).collect();
         let said = |c: Cmd| says.iter().any(|s| s.act == c.act());
         let actions: Vec<Item> = ACTIONS.iter().enumerate().filter(|(_, a)| matches_word(q, a.3) && !said(a.0)).map(|(i, _)| Item::Action(i)).collect();
         let mut out: Vec<Item> = says.into_iter().map(Item::Say).collect();
@@ -403,7 +402,7 @@ impl Search {
             }
             Item::Widget(id) => {
                 let name = crate::picker::widget_name(cx.lang, id);
-                (lucent_core::i18n::bi(cx.lang, "Ajouter « {name} » au dock", "Add {name} to the dock").replace("{name}", &name), "Widget".into(), Some(glyph::ADD))
+                (lucent_core::i18n::bi(cx.lang, "Ajouter « {name} » au dock", "Add {name} to the dock").replace("{name}", &name), lucent_core::i18n::bi(cx.lang, "Widget", "Widget").into(), Some(glyph::ADD))
             }
             Item::Url(u) => (cx.tf("search.openUrl", &[("url", u)]), String::new(), Some(glyph::GLOBE)),
             Item::Web(q) => (cx.tf("search.web", &[("q", q)]), String::new(), Some(glyph::SEARCH)),

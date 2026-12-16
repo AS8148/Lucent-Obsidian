@@ -273,7 +273,8 @@ impl DockWidget for Clock {
             if minutes == 0 {
                 ui.glyph(glyph::TIMER, 13.0, x + bw / 2.0, y + 14.0, ink);
             } else {
-                ui.label_ltr(&format!("{minutes} min"), 12.0, 600, x, bw, y + 14.0, Align::Center, ink);
+                let label = format::minutes_short(cx.lang, minutes as i64);
+                ui.label(&label, 12.0, 600, x, bw, y + 14.0, Align::Center, ink);
             }
             if ui.clicked(b) {
                 self.timer = Some(if minutes == 0 {
