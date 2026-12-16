@@ -14,7 +14,7 @@
 //! Nothing is read from another process: the data is what the app itself sent.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::time::Instant;
 
 use base64::Engine;
@@ -427,16 +427,24 @@ fn raise(host: HWND, real: HWND) {
     }
 }
 
+/// Appbar calls running now: `tick` leaves the windows in this order until they are done.
+static BYPASS: AtomicU32 = AtomicU32::new(0);
+
 /// Temporarily place the tray host below Explorer's `Shell_TrayWnd` so `SHAppBarMessage` inside this process
 /// reaches Explorer directly instead of hitting our own `Shell_TrayWnd` proxy.
 pub(crate) fn bypass_for_shell<T>(f: impl FnOnce() -> T) -> T {
-    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE};
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_BOTTOM, SWP_NOMOVE, SWP_NOSIZE};
+    BYPASS.fetch_add(1, Ordering::SeqCst);
     let host = HWND(HOST.load(Ordering::SeqCst) as *mut c_void);
     let real = taskbar::primary();
     let lowered = if !host.is_invalid() && unsafe { IsWindow(Some(host)) }.as_bool() {
         if let Some(real) = real {
             unsafe {
                 let _ = SetWindowPos(host, Some(real), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                // Behind a taskbar that is not topmost, a topmost host can still be found first.
+                if FindWindowW(w!("Shell_TrayWnd"), None).ok() == Some(host) {
+                    let _ = SetWindowPos(host, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
             true
         } else {
@@ -446,7 +454,8 @@ pub(crate) fn bypass_for_shell<T>(f: impl FnOnce() -> T) -> T {
         false
     };
     let out = f();
-    if lowered {
+    // Not while the taskbar is being given back: Explorer's own stays in front then.
+    if BYPASS.fetch_sub(1, Ordering::SeqCst) == 1 && lowered && taskbar::replaced() {
         if let Some(real) = real {
             raise(host, real);
         }
@@ -461,7 +470,8 @@ fn tick() {
     match real {
         Some(real) if !alive => create_host(real),
         Some(real) => {
-            if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(host) {
+            // Not in the middle of an appbar call (`bypass_for_shell`), which needs Explorer's window first.
+            if BYPASS.load(Ordering::SeqCst) == 0 && unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(host) {
                 raise(host, real);
             }
             // Apps that died without removing their icon.
