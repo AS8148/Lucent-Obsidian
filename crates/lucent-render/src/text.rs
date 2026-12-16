@@ -249,9 +249,12 @@ impl Text {
             buffer.set_text(text, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(&mut self.fonts, false);
             let width = buffer.layout_runs().map(|r| r.line_w).fold(0.0f32, f32::max).ceil();
-            // Sized to the text: a right-to-left line is aligned to the buffer's right edge.
-            buffer.set_size(Some(width + 1.0), Some(line));
-            buffer.shape_until_scroll(&mut self.fonts, false);
+            // Sized to the text: a right-to-left line is aligned to the buffer's right edge, and only the first line
+            // shows. One left-to-right line already sits at 0.
+            if buffer.layout_runs().enumerate().any(|(i, r)| i > 0 || r.rtl) {
+                buffer.set_size(Some(width + 1.0), Some(line));
+                buffer.shape_until_scroll(&mut self.fonts, false);
+            }
             self.buffers.insert(key.owned(), (buffer, [width, line]));
         }
         self.buffers.get(&key).expect("shaped above")
