@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const ru: Dictionary = {
+  "settings.desktopDoubleClickIcons": "Двойной щелчок по пустому месту на рабочем столе скрывает или показывает значки",
   "widget.day-timeline.name": "Лента дня",
   "widget.day-timeline.desc": "Сегодняшние события на одной линии с отметкой текущего момента",
   "widget.mic.name": "Микрофон",

@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const fa: Dictionary = {
+  "settings.desktopDoubleClickIcons": "برای نمایش یا پنهان کردن نمادها روی فضای خالی میز کار دوبار کلیک کنید",
   "widget.day-timeline.name": "خط زمانی روز",
   "widget.day-timeline.desc": "رویدادهای امروز روی یک خط، با نشانگر زمان حال",
   "widget.mic.name": "میکروفون",

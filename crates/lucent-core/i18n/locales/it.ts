@@ -1,6 +1,7 @@
 import type { Dictionary } from "../translations";
 
 export const it: Dictionary = {
+  "settings.desktopDoubleClickIcons": "Fai doppio clic su uno spazio vuoto del desktop per mostrare o nascondere le icone",
   "widget.day-timeline.name": "Linea del giorno",
   "widget.day-timeline.desc": "Gli eventi di oggi su una linea, con un indicatore per adesso",
   "widget.mic.name": "Microfono",
