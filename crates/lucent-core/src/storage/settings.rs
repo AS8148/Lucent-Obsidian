@@ -297,6 +297,8 @@ pub struct Settings {
     /// value (fresh install or an older settings document) starts on when the PC is low-end.
     pub eco_mode: bool,
     pub accent: String,
+    /// Colour of the text and icons on the bar (`#RRGGBB`); empty: the theme's own, dark over a bright desktop.
+    pub bar_text: String,
     /// UI language: "fr" (default) | "en" | "es" | "de" | "pt" | "it" | "ru" | "tr" | "ar" | "ja" | "ko" | "zh" | "nl" | "fa" | "pl" | "he".
     pub language: String,
     /// « Clair ↔ Givré »: 0.0 ultra-clear optical glass .. 1.0 deep matte frost (0.2 default).
@@ -482,6 +484,7 @@ impl Default for Settings {
             settings_always_on_top: false,
             eco_mode: crate::win32::os::low_end_pc(),
             accent: "#0A84FF".into(),
+            bar_text: String::new(),
             language: "fr".into(),
             glass_frost_level: DEFAULT_FROST_LEVEL,
             clear_mode: false,

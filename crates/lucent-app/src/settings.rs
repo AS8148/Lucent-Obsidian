@@ -577,6 +577,9 @@ const TINTS: [&str; 8] = ["clear", "azure", "violet", "mint", "smoke", "rose", "
 /// Tauri app is kept (no swatch selected) until one is picked.
 const ACCENTS: [&str; 8] = ["#0A84FF", "#5E5CE6", "#BF5AF2", "#FF375F", "#FF9F0A", "#FFD60A", "#30D158", "#64D2FF"];
 
+/// Text colours of the bar; the first is the theme's own.
+const BAR_TEXTS: [&str; 8] = ["", "#FFFFFF", "#111113", "#FFD60A", "#FF9F0A", "#FF6482", "#64D2FF", "#66D4A0"];
+
 /// « Mode Legacy » on: keep the current look, then put the original Lucent one (WinGlass / Lucent 2.x defaults: Segoe UI,
 /// clear liquid glass at 0.2 frost, refraction 1, bulge, medium bar, no Clear mode). Off: the kept look comes back.
 pub(crate) fn set_legacy(s: &mut Settings, on: bool) {
@@ -1193,6 +1196,17 @@ fn build() -> Table {
     );
     // The whole spectrum under the swatches: a rainbow track, any hue.
     b.row(Label::None, None, Ctl::Slider { get: accent_hue, set: |s, v| s.accent = hue_hex(v), min: 0.0, max: 359.0, step: 1.0, fmt: deg });
+    b.row(
+        K("settings.barText"),
+        None,
+        Ctl::Seg {
+            values: &BAR_TEXTS,
+            get: |s| s.bar_text.to_ascii_uppercase(),
+            set: |s, v| s.bar_text = v.into(),
+            name: |l, v| if v.is_empty() { tr(l, "settings.timeAuto").into() } else { String::new() },
+            dot: Some(|v| theme::hex(v).unwrap_or([0.5, 0.5, 0.5, 1.0])),
+        },
+    );
     b.row(
         K("settings.size"),
         None,

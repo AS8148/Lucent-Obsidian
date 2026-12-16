@@ -1642,16 +1642,17 @@ impl Dock {
         // Over the cover backdrop the tiles and the Start button turn see-through (the theme's opaque cards hid it);
         // over bright live glass the bar foreground eases to dark ink while menus/flyouts keep the base theme.
         // The real theme is restored at the end of the frame (and for flyouts/menus inside `frame_inner`).
-        let base_theme = self.theme.clone();
-        let bar_override = self.music_theme().or_else(|| {
-            (self.theme.body == Body::Live && !self.settings.clear_mode && self.glass_ink > 0.001)
-                .then(|| theme::adapt_glass_ink(&self.theme, self.glass_ink))
-        });
-        let saved = bar_override.map(|t| std::mem::replace(&mut self.theme, t));
-        let frame = self.frame_inner(dt, m, s, &base_theme);
-        if let Some(t) = saved {
-            self.theme = t;
+        let music = self.music_theme();
+        let inked = music.is_none() && self.theme.body == Body::Live && !self.settings.clear_mode && self.glass_ink > 0.001;
+        let base_theme = music.unwrap_or_else(|| self.theme.clone());
+        let mut bar = if inked { theme::adapt_glass_ink(&base_theme, self.glass_ink) } else { base_theme.clone() };
+        // The user's own text colour, on the bar only: the flyouts have a background of their own.
+        if let Some(c) = theme::hex(&self.settings.bar_text) {
+            (bar.text, bar.muted, bar.faint) = (c, theme::with_alpha(c, 0.82), theme::with_alpha(c, 0.62));
         }
+        let saved = std::mem::replace(&mut self.theme, bar);
+        let frame = self.frame_inner(dt, m, s, &base_theme);
+        self.theme = saved;
         frame
     }
 
@@ -2094,9 +2095,8 @@ impl Dock {
             widgets: self.widget_scroll_ids.clone(),
         });
         let mut wf = widgets::Frame { painter: &mut p, acts: Vec::new(), moving: false, wake: None };
-        // Flyouts paint over opaque dark `menu` surfaces, so adaptive dark bar ink stays on the bar only.
-        let flyout_theme = if self.has_music_backdrop() { &self.theme } else { base_theme };
-        self.widgets.paint(&mut wf, &parts, flyout_theme, m, &tiles, self.window, dt);
+        // Flyouts paint over opaque dark `menu` surfaces, so the bar's own ink stays on the bar only.
+        self.widgets.paint(&mut wf, &parts, base_theme, m, &tiles, self.window, dt);
         let (mut acts, wmoving, wwake) = (wf.acts, wf.moving, wf.wake);
         // A widget asked for the glass menu (a hidden icon's right click, Start's power button): opened at the cursor.
         if let Some(req) = acts.iter().position(|a| matches!(a, Act::TrayMenu(..) | Act::PowerMenu)).map(|i| acts.remove(i)) {
@@ -2118,17 +2118,13 @@ impl Dock {
             None => self.paint_icon_volume(&mut p, m, &slots),
         }
         // From here on, a layer of its own: these cards hide the texts of an open flyout under them.
-        // Tooltips, previews and context menus sit on `menu` cards, so restore `base_theme` when adaptive
-        // dark bar ink was active.
+        // Tooltips, previews and context menus sit on `menu` cards: `base_theme`, without the bar's own ink.
         let (mut quads, mut texts) = (std::mem::take(&mut p.quads), std::mem::take(&mut p.texts));
-        let popup_saved = (!self.has_music_backdrop() && self.theme.body == Body::Live && self.glass_ink > 0.001)
-            .then(|| std::mem::replace(&mut self.theme, base_theme.clone()));
+        let bar_theme = std::mem::replace(&mut self.theme, base_theme.clone());
         if !self.tray_dragging() { self.paint_label(&mut p, m, &slots); }
         self.paint_preview(&mut p, m);
         self.paint_menu(&mut p, m);
-        if let Some(t) = popup_saved {
-            self.theme = t;
-        }
+        self.theme = bar_theme;
         self.paint_pull(&mut p, &tiles);
         self.fold = self.make_fold(&tiles);
         if let Some(f) = &self.fold {
@@ -4129,6 +4125,19 @@ mod tests {
         d.settings.position = "right".into();
         assert_eq!(d.window_height(), SIDE_ACROSS);
         assert!(!d.compact_if_idle(now + POPUP_GRACE));
+    }
+
+    #[test]
+    fn the_bars_own_text_colour_stays_on_the_bar() {
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let mut d = dock(Lang::En);
+        d.settings.bar_text = "#FF0000".into();
+        let theme = d.theme.text;
+        // No widget, no app: the bar only writes « no apps ».
+        d.set_apps(Vec::new());
+        let texts = d.frame(0.016, &mut Fixed, 1.0).texts;
+        assert!(!texts.is_empty() && texts.iter().all(|t| t.color[..3] == red[..3]), "{:?}", texts.iter().map(|t| t.color).collect::<Vec<_>>());
+        assert_eq!(d.theme.text, theme, "the theme itself is untouched");
     }
 
     #[test]
