@@ -205,6 +205,10 @@ pub struct Pinned {
     slot_h: f32,
     /// The page being dragged to another place in the open notch (its slot index now).
     drag_page: Option<usize>,
+    /// The page clicked last (0 on a desktop card): while it has a text field, the keys are its. `typing`: the window has
+    /// the keyboard for it.
+    keys_page: Option<usize>,
+    typing: bool,
     /// The closed pill's track buttons (window CSS px): the cursor there keeps it closed, so they can be clicked.
     keys: [f32; 4],
     /// The track lyrics were last asked for (`lyrics_key`), and whether the closed pill shows a line (wider).
@@ -300,7 +304,7 @@ impl Pinned {
         }
         let pages = saved.pages.iter().filter_map(|it| Some((it.clone(), widgets::make(&it.widget)?))).collect();
         let pc_battery = lucent_core::win32::power::has_battery();
-        let mut p = Pinned { panel, item: saved.item.clone(), widget, press: None, save_at: None, wake: None, cover: None, big: false, notch: false, desk: saved.desk, hover: false, grow: 0.0, step_at: Instant::now(), rest: (0.0, 0.0), pages, pc_battery, locked: saved.locked, tab: 0, shelf: widgets::make("shelf").expect("the shelf widget exists"), slots: Vec::new(), tile: (0.0, 0.0), slot_ws: Vec::new(), slot_h: SLOT_H, drag_page: None, keys: [0.0; 4], lyrics_asked: String::new(), sings: false, lyric_on: String::new(), lyric_prev: String::new(), lyric_at: None };
+        let mut p = Pinned { panel, item: saved.item.clone(), widget, press: None, save_at: None, wake: None, cover: None, big: false, notch: false, desk: saved.desk, hover: false, grow: 0.0, step_at: Instant::now(), rest: (0.0, 0.0), pages, pc_battery, locked: saved.locked, tab: 0, shelf: widgets::make("shelf").expect("the shelf widget exists"), slots: Vec::new(), tile: (0.0, 0.0), slot_ws: Vec::new(), slot_h: SLOT_H, drag_page: None, keys_page: None, typing: false, keys: [0.0; 4], lyrics_asked: String::new(), sings: false, lyric_on: String::new(), lyric_prev: String::new(), lyric_at: None };
         if saved.desk {
             p.save_at = Some(Instant::now() + Duration::from_millis(80));
         }
@@ -512,6 +516,10 @@ impl Pinned {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.press = (*state == ElementState::Pressed).then_some(self.panel.input.cursor);
+                if let Some(c) = self.press {
+                    let in_page = |s: &[f32; 4]| crate::widgets::ui::inside(*s, c);
+                    self.keys_page = if self.desk { Some(0) } else { self.slots.iter().position(in_page).filter(|_| self.notch) };
+                }
                 if self.press.is_none() && self.drag_page.take().is_some() {
                     self.save_at = Some(Instant::now());
                     self.panel.redraw();
@@ -535,6 +543,7 @@ impl Pinned {
                     if self.panel.input.active.is_none() && (c.0 - at.0).hypot(c.1 - at.1) > MOVE_PX && on_page.is_some() {
                         // A page picked up in the open notch: it moves along the row (the header still carries the notch).
                         self.drag_page = on_page;
+                        self.keys_page = None;
                         self.press = None;
                         self.panel.input.down = false;
                         self.panel.input.press_at = None;
@@ -556,12 +565,41 @@ impl Pinned {
                 return Out::None;
             }
             WindowEvent::CursorLeft { .. } => self.hover = false,
+            WindowEvent::Focused(false) => {
+                self.keys_page = None;
+                self.panel.input.keys.clear();
+                self.sync_keyboard();
+            }
             _ => {}
         }
         if self.panel.window_event(event, None) {
             self.panel.redraw();
         }
         Out::None
+    }
+
+    /// A key for the card's text field; None for one it has no use for.
+    pub fn key(&mut self, key: Option<widgets::ui::KeyIn>) {
+        if let Some(k) = key.filter(|_| self.typing) {
+            self.panel.input.keys.push(k);
+            self.panel.redraw();
+        }
+    }
+
+    /// The window takes the keyboard while the page clicked last has a text field: without it the keys went to the window
+    /// behind, which beeps at each one (#178). Never over a game: activating this window would push it out of the way.
+    fn sync_keyboard(&mut self) {
+        let widget = match self.keys_page {
+            Some(0) => Some(&self.widget),
+            Some(i) => self.pages.get(i - 1).map(|p| &p.1),
+            None => None,
+        };
+        let on = widget.is_some_and(|w| w.wants_focus());
+        if on != self.typing && !(on && crate::overlay::game_screen().is_some()) {
+            self.typing = on;
+            crate::overlay::set_focusable(self.panel.hwnd, on);
+            self.panel.redraw();
+        }
     }
 
     /// The notch picked up: a normal card under the cursor, no size jump left for the move loop to fight.
@@ -620,7 +658,7 @@ impl Pinned {
         let dt = now.duration_since(self.step_at).as_secs_f32().min(0.05);
         self.step_at = now;
         let on_keys = self.grow == 0.0 && crate::widgets::ui::inside(self.keys, self.panel.input.cursor);
-        let target = if self.drag_page.is_some() || (self.hover && !self.locked && !on_keys) { 1.0 } else { 0.0 };
+        let target = if self.drag_page.is_some() || self.typing || (self.hover && !self.locked && !on_keys) { 1.0 } else { 0.0 };
         let opening = self.grow == 0.0 && target == 1.0;
         self.grow = if crate::motion::reduced() { target } else { self.grow + (target - self.grow) * (1.0 - (-dt * 18.0).exp()) };
         if (self.grow - target).abs() < 0.01 {
@@ -674,6 +712,7 @@ impl Pinned {
         let unread = list(data.get("notifications"), "notes").len();
         let names: Vec<String> = self.items().into_iter().map(|it| it.widget).collect();
         let (drag, slot_h) = (self.drag_page, self.slot_h);
+        let keys_page = self.keys_page;
         let mut slot_ws: Vec<f32> = Vec::new();
         let mut used_h = SLOT_H;
         let tile_h = crate::widgets::tile_height(style.size);
@@ -817,9 +856,11 @@ impl Pinned {
                 } else {
                     // Every page side by side, as large as it goes: its large view, else its flyout view (the row grows to
                     // the tallest, up to `SLOT_MAX_H`), else its tile, centred. A page is dragged along the row.
+                    let typed = ui.keys();
                     let mut x = PAD;
                     let all = std::iter::once(widget).chain(pages.iter_mut().map(|p| &mut p.1));
                     for (i, w) in all.enumerate() {
+                        ui.input.keys = if keys_page == Some(i) { typed.clone() } else { Vec::new() };
                         let sw = slot_ws[i];
                         let s = [ui.at(r, x, sw), top, sw, slot_h];
                         if drag == Some(i) {
@@ -842,6 +883,7 @@ impl Pinned {
                         slots.push(s);
                         x += sw + GAP;
                     }
+                    ui.input.keys.clear();
                 }
             }
             // No flyout opens from the notch.
@@ -880,6 +922,7 @@ impl Pinned {
             frame.acts.push(crate::widgets::Act::LucentSettings);
         }
         frame.moving |= easing;
+        self.sync_keyboard();
         frame
     }
 }
@@ -910,6 +953,7 @@ impl Pinned {
             self.panel.resize(c);
             self.panel.redraw();
         }
+        self.sync_keyboard();
         frame
     }
 }

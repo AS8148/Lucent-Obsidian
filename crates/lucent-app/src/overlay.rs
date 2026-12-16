@@ -683,7 +683,7 @@ pub fn start_float_keeper() {
 const FLOAT_CLASSES: &[&str] = &["LucentObsidianIsland", "LucentObsidianPinned", "LucentObsidianToast"];
 
 /// The screen of the game or fullscreen app in front (the rule the docks hide by), if any; true = a game.
-fn game_screen() -> Option<(RECT, bool)> {
+pub fn game_screen() -> Option<(RECT, bool)> {
     use lucent_core::win32::dock::{foreground_info, should_hide_for};
     let f = foreground_info(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() })?;
     let shell = matches!(f.class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");

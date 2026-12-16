@@ -2953,6 +2953,11 @@ impl App {
 
     fn pinned_event(&mut self, event_loop: &ActiveEventLoop, k: usize, event: WindowEvent) {
         let redraw = matches!(event, WindowEvent::RedrawRequested);
+        match &event {
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => return self.pinned[k].key(key_in(key, self.mods)),
+            _ => {}
+        }
         if let pinned::Out::Close = self.pinned[k].event(&event) {
             // A card with several pages: only the page on screen goes back.
             if let Some(item) = self.pinned[k].take_page() {
