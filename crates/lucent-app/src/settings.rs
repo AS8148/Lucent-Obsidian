@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use lucent_core::graphics;
 use lucent_core::i18n::{Lang, Text, tr as native, ui as tr, ui_dyn, ui_fill};
 use lucent_core::providers::prayer_times;
-use lucent_core::storage::settings::{MAX_BAR_EXTRA, MAX_BAR_HEIGHT, MIN_BAR_HEIGHT, Settings, WorldClock};
+use lucent_core::storage::settings::{MAX_BAR_EXTRA, MAX_BAR_HEIGHT, MAX_TRAY_ICON_SIZE, MIN_BAR_HEIGHT, MIN_TRAY_ICON_SIZE, Settings, WorldClock};
 use lucent_render::{Gpu, Quad, Rgba};
 use windows::Win32::Foundation::RECT;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -189,6 +189,8 @@ enum Label {
     /// The per-screen bars section and its switch (`screens_text`).
     Screens,
     PerScreen,
+    /// Hidden icons panel size (`tray_size_text`).
+    TrayIconSize,
     /// The control takes the whole row.
     None,
 }
@@ -203,9 +205,33 @@ impl Label {
             Label::Discord => discord_label(lang).to_string(),
             Label::Screens => screens_text(lang, 0).to_string(),
             Label::PerScreen => screens_text(lang, 1).to_string(),
+            Label::TrayIconSize => tray_size_text(lang, 0).to_string(),
             Label::None => String::new(),
         }
     }
+}
+
+/// Hidden icons panel size: 0 label, 1 small, 2 medium, 3 large.
+fn tray_size_text(lang: Lang, which: usize) -> &'static str {
+    let t: [&str; 4] = match lang {
+        Lang::Fr => ["Taille des icônes cachées", "Petit", "Moyen", "Grand"],
+        Lang::Es => ["Tamaño de iconos ocultos", "Pequeño", "Mediano", "Grande"],
+        Lang::De => ["Größe versteckter Symbole", "Klein", "Mittel", "Groß"],
+        Lang::Tr => ["Gizli simge boyutu", "Küçük", "Orta", "Büyük"],
+        Lang::Ar => ["حجم الأيقونات المخفية", "صغير", "متوسط", "كبير"],
+        Lang::Ja => ["隠れたアイコンのサイズ", "小", "中", "大"],
+        Lang::Pt => ["Tamanho dos ícones ocultos", "Pequeno", "Médio", "Grande"],
+        Lang::It => ["Dimensione icone nascoste", "Piccolo", "Medio", "Grande"],
+        Lang::Ru => ["Размер скрытых иконок", "Маленький", "Средний", "Большой"],
+        Lang::Uk => ["Розмір прихованих іконок", "Малий", "Середній", "Великий"],
+        Lang::Ko => ["숨겨진 아이콘 크기", "작게", "보통", "크게"],
+        Lang::Zh => ["隐藏图标大小", "小", "中", "大"],
+        Lang::Nl => ["Grootte verborgen pictogrammen", "Klein", "Normaal", "Groot"],
+        Lang::Fa => ["اندازهٔ آیکون‌های مخفی", "کوچک", "متوسط", "بزرگ"],
+        Lang::Pl => ["Rozmiar ukrytych ikon", "Mały", "Średni", "Duży"],
+        _ => ["Hidden icons size", "Small", "Medium", "Large"],
+    };
+    t[which]
 }
 
 /// Per-screen bars: 0 the section, 1 the switch, 2 « All bars », 3 « Screen » (followed by its number).
@@ -301,6 +327,8 @@ enum Custom {
     Launcher,
     /// « All bars · Screen 1 · Screen 2 »: which bar Appearance edits.
     Screens,
+    /// Continuous pixel slider for Hidden Icons size (opens the live flyout on the dock).
+    TraySize,
 }
 
 #[derive(Clone, Copy)]
@@ -442,6 +470,22 @@ fn set_dock_height_from_dial(settings: &mut Settings, height: f64) {
     } else {
         settings.set_dock_content_height(height);
     }
+}
+
+/// Write a Hidden Icons icon size in logical pixels: snaps to `"small"`, `"medium"` (the bar's default) or `"large"`
+/// when it lands on one of those presets, otherwise stores the rounded integer pixel value.
+fn set_tray_icon_px(settings: &mut Settings, size: &theme::Size, px: f32) {
+    let px = px.round().clamp(MIN_TRAY_ICON_SIZE as f32, MAX_TRAY_ICON_SIZE as f32);
+    let default_px = crate::widgets::tray::default_icon_px(size).round();
+    settings.tray_icon_size = if (px - default_px).abs() < 0.5 {
+        "medium".into()
+    } else if (px - crate::widgets::tray::TRAY_SMALL_PX).abs() < 0.5 {
+        "small".into()
+    } else if (px - crate::widgets::tray::TRAY_LARGE_PX).abs() < 0.5 {
+        "large".into()
+    } else {
+        (px as u32).to_string()
+    };
 }
 
 /// A key's text, or `fallback` when the dictionaries have no such key.
@@ -1199,6 +1243,27 @@ fn build() -> Table {
         Some("settings.appVolumeStepHint"),
         seg(&["1", "2", "5"], |s| s.app_volume_step.to_string(), |s, v| s.app_volume_step = v.parse().unwrap_or(2), |l, v| format::percent(l, v.parse().unwrap_or(0.0))),
     );
+    b.row(
+        Label::TrayIconSize,
+        None,
+        seg(
+            &["small", "medium", "large"],
+            |s| s.tray_icon_size.clone(),
+            |s, v| s.tray_icon_size = v.into(),
+            |l, v| {
+                tray_size_text(
+                    l,
+                    match v {
+                        "small" => 1,
+                        "large" => 3,
+                        _ => 2,
+                    },
+                )
+                .into()
+            },
+        ),
+    );
+    b.row(Label::None, None, Ctl::Custom(Custom::TraySize));
     b.sec(K("settings.weather"), Some("settings.weatherDesc"));
     b.row(K("weather.searchCity"), None, Ctl::Custom(Custom::Weather));
     b.row(K("settings.cityLabel"), None, text!("Paris", providers.weather_city));
@@ -1493,6 +1558,8 @@ pub enum Do {
     Layout(Vec<Item>),
     /// « Install and restart »: the verified installer.
     Install(std::path::PathBuf),
+    /// Open (and keep open) the real Hidden Icons flyout on the dock while adjusting its icon size.
+    PreviewTray,
 }
 
 pub struct Out {
@@ -1633,6 +1700,11 @@ impl SettingsPanel {
             (self.st.screens, self.st.target) = (screens, target);
             self.panel.redraw();
         }
+    }
+
+    /// Whether Settings is currently showing the Widgets tab.
+    pub fn on_widgets_tab(&self) -> bool {
+        self.st.tab == Tab::Widgets
     }
 
     pub fn show_tab(&mut self, tab: Option<Tab>) {
@@ -2239,6 +2311,7 @@ impl State {
             }
             Custom::Diagnostics => crate::diag::summary(s, c.lang).len() as f32 * 22.0 + 10.0 + PILL_H,
             Custom::Screens => if s.bars_per_screen && self.screens > 1 { PILL_H } else { 0.0 },
+            Custom::TraySize => 28.0,
             Custom::Weather | Custom::Prayer => {
                 let mut h = 22.0 + FIELD_H;
                 if self.focus == Some(Focus::Place(k)) {
@@ -2678,6 +2751,58 @@ impl State {
         }
     }
 
+    /// Settings › Widgets › Hidden icons size: − / slider / + in logical px; opens the real flyout on the dock.
+    fn tray_size_block(&mut self, ui: &mut Ui, r: [f32; 4], s: &mut Settings, p: &mut Pending) {
+        let t = ui.t().clone();
+        let rtl = ui.rtl();
+        let dock_size = theme::size(&s.size);
+        let min_px = MIN_TRAY_ICON_SIZE as f32;
+        let max_px = MAX_TRAY_ICON_SIZE as f32;
+        let cur_px = crate::widgets::tray::tray_icon_px(&dock_size, &s.tray_icon_size);
+
+        let bar = [r[0], r[1], r[2], 28.0];
+        let cy = (bar[1] + bar[3] / 2.0).round();
+        let btn_s = 26.0;
+        let readout_w = 50.0;
+        let minus = [ui.at(bar, 0.0, btn_s), cy - btn_s / 2.0, btn_s, btn_s];
+        let plus_off = bar[2] - readout_w - 8.0 - btn_s;
+        let plus = [ui.at(bar, plus_off, btn_s), cy - btn_s / 2.0, btn_s, btn_s];
+        let track_off = btn_s + 12.0;
+        let track_w = (plus_off - track_off - 12.0).max(40.0);
+        let track = [ui.at(bar, track_off, track_w), cy - 2.0, track_w, 4.0];
+
+        let mut next_px = None;
+        let mut interacted = false;
+        for (rect, label, delta) in [(minus, "−", -1.0f32), (plus, "+", 1.0f32)] {
+            ui.quad(Quad::new(rect[0], rect[1], rect[2], rect[3], if ui.hovered(rect) { t.card_hover } else { t.track }).radius(btn_s / 2.0));
+            ui.label_ltr(label, 14.0, 600, rect[0], rect[2], cy, Align::Center, t.text);
+            if ui.clicked(rect) {
+                interacted = true;
+                next_px = Some((cur_px + delta).clamp(min_px, max_px));
+            }
+        }
+        let frac = ((cur_px - min_px) / (max_px - min_px)).clamp(0.0, 1.0);
+        if let Some(f) = ui.slider(980, track, frac, t.accent, rtl, 1.0 / (max_px - min_px)) {
+            interacted = true;
+            next_px = Some((min_px + f * (max_px - min_px)).round().clamp(min_px, max_px));
+        }
+        if ui.input.active == Some(ui.id(980)) {
+            interacted = true;
+        }
+        if interacted {
+            p.cmds.push(Do::PreviewTray);
+        }
+        if let Some(px) = next_px {
+            if (px - cur_px).abs() >= 0.5 {
+                set_tray_icon_px(s, &dock_size, px);
+                p.changed = true;
+            }
+        }
+        let live_px = crate::widgets::tray::tray_icon_px(&dock_size, &s.tray_icon_size);
+        let readout = format!("{} px", live_px.round() as i32);
+        ui.label_ltr(&readout, 12.0, 600, ui.at(bar, bar[2] - readout_w, readout_w), readout_w, cy, if rtl { Align::Start } else { Align::End }, t.muted);
+    }
+
     /// Settings › About › Updates: the version, the state of the last check / download (`update` topic), the release
     /// notes, the download bar and the one action that fits the state.
     fn update_block(&mut self, ui: &mut Ui, r: [f32; 4], c: &Ctx, p: &mut Pending) {
@@ -2777,6 +2902,7 @@ impl State {
             }
             Custom::Update => self.update_block(ui, r, c, p),
             Custom::Launcher => self.launcher_block(ui, r, s, c, p),
+            Custom::TraySize => self.tray_size_block(ui, r, s, p),
             Custom::Screens => {
                 if !s.bars_per_screen || self.screens < 2 {
                     return;
@@ -3112,6 +3238,33 @@ mod tests {
         assert_eq!((get(&s), s.dock_height()), (12.0, 65.0));
         set(&mut s, 0.0);
         assert_eq!((get(&s), s.dock_height()), (0.0, 53.0));
+    }
+
+    #[test]
+    fn tray_icon_size_presets_and_slider_share_the_pixel_size() {
+        let dock_size = theme::size("medium");
+        let default_px = crate::widgets::tray::default_icon_px(&dock_size);
+        let mut s = Settings::default();
+
+        set_tray_icon_px(&mut s, &dock_size, crate::widgets::tray::TRAY_SMALL_PX);
+        assert_eq!(s.tray_icon_size, "small");
+        set_tray_icon_px(&mut s, &dock_size, default_px);
+        assert_eq!(s.tray_icon_size, "medium");
+        set_tray_icon_px(&mut s, &dock_size, crate::widgets::tray::TRAY_LARGE_PX);
+        assert_eq!(s.tray_icon_size, "large");
+
+        // Custom pixel value outside presets round-trips through Settings::parse.
+        set_tray_icon_px(&mut s, &dock_size, 20.0);
+        assert_eq!(s.tray_icon_size, "20");
+        let (back, _) = Settings::parse(&serde_json::to_string(&s).unwrap());
+        assert_eq!(back.tray_icon_size, "20");
+        assert_eq!(crate::widgets::tray::tray_icon_px(&dock_size, &back.tray_icon_size), 20.0);
+
+        // Out-of-range inputs clamp cleanly to [MIN_TRAY_ICON_SIZE, MAX_TRAY_ICON_SIZE].
+        set_tray_icon_px(&mut s, &dock_size, 4.0);
+        assert_eq!(s.tray_icon_size, "14");
+        set_tray_icon_px(&mut s, &dock_size, 99.0);
+        assert_eq!(s.tray_icon_size, "36");
     }
 
     #[test]

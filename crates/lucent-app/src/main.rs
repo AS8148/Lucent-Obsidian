@@ -1158,6 +1158,8 @@ struct App {
     /// Settings while it is open; when its last change is written to lucent.db (a slider drag is one write).
     settings_panel: Option<settings::SettingsPanel>,
     settings_save: Option<Instant>,
+    /// True while Settings › Widgets is live-previewing the real Hidden Icons flyout on the dock.
+    tray_preview: bool,
     /// The Setup Wizard while it is open.
     wizard: Option<wizard::Wizard>,
     /// Alerts already fired, AI burn samples, last revenue; when the next prayer alert and calendar window are due.
@@ -2912,10 +2914,14 @@ impl App {
     /// The same, landing on a known row of the table (`settings::setup_row`).
     fn open_settings_row(&mut self, event_loop: &ActiveEventLoop, tab: Option<settings::Tab>, row: Option<usize>) {
         if let Some(p) = &mut self.settings_panel {
-            return match row {
+            match row {
                 Some(i) => p.show_row(i),
                 None => p.show_tab(tab),
-            };
+            }
+            if !p.on_widgets_tab() {
+                self.close_tray_preview();
+            }
+            return;
         }
         let Some(bar) = self.bars.first() else { return };
         let Some((work, _)) = overlay::areas(hmonitor(&bar.monitor)) else { return };
@@ -2935,11 +2941,72 @@ impl App {
         }
     }
 
+    /// Open (or keep open) the real Hidden Icons flyout on the dock so the user sees icon size changes live.
+    fn open_tray_preview(&mut self) {
+        let mut order: Vec<usize> = Vec::with_capacity(self.bars.len());
+        if self.settings_target > 0 && self.settings_target <= self.bars.len() {
+            order.push(self.settings_target - 1);
+        }
+        for i in 0..self.bars.len() {
+            if !order.contains(&i) {
+                order.push(i);
+            }
+        }
+        for i in order {
+            // Never over a fullscreen app or a game on that screen.
+            if self.bars[i].full {
+                continue;
+            }
+            let (found, opened_now, acts) = self.bars[i].dock.widgets.ensure_widget_open("hidden-tray");
+            if !found {
+                continue;
+            }
+            for a in acts {
+                self.runner.send(a);
+            }
+            let was_preview = self.tray_preview;
+            self.tray_preview = true;
+            let bar = &mut self.bars[i];
+            if bar.auto_hidden {
+                bar.auto_hidden = false;
+                bar.dock.set_hidden(false);
+                bar.show();
+            }
+            if opened_now || !was_preview {
+                overlay::show_no_activate(bar.hwnd);
+                bar.sync_hit(i, &self.watch);
+                bar.redraw();
+                self.sync_demand();
+            }
+            return;
+        }
+    }
+
+    /// Close the live Hidden Icons preview flyout when leaving Widgets or closing Settings.
+    fn close_tray_preview(&mut self) {
+        if !self.tray_preview {
+            return;
+        }
+        self.tray_preview = false;
+        let mut changed = false;
+        for (i, bar) in self.bars.iter_mut().enumerate() {
+            if bar.dock.widgets.open_widget_id() == Some("hidden-tray") && bar.dock.widgets.close() {
+                bar.sync_hit(i, &self.watch);
+                bar.redraw();
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_demand();
+        }
+    }
+
     fn settings_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         let Some(p) = self.settings_panel.as_mut() else { return };
         match &event {
             WindowEvent::CloseRequested => {
                 self.settings_panel = None;
+                self.close_tray_preview();
                 return;
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -2972,6 +3039,7 @@ impl App {
         };
         let style = panel::Style { settings: &edited, theme: &bar.dock.theme, size: &bar.dock.size, lang: self.lang };
         let out = p.draw(&style, &bar.dock.widgets.data);
+        let on_widgets = p.on_widgets_tab();
         // Its Lucide icons: rasterized once by the icon thread, shared through the cache.
         for key in &out.frame.icons {
             match self.icon_cache.get(key) {
@@ -2986,14 +3054,21 @@ impl App {
         for a in out.frame.acts {
             self.runner.send(a);
         }
+        let tray_size_changed = out.changed.as_ref().is_some_and(|s| s.tray_icon_size != edited.tray_icon_size);
         if let Some(s) = out.changed {
             self.apply_for(event_loop, self.settings_target, s);
+        }
+        if tray_size_changed {
+            self.open_tray_preview();
         }
         for cmd in out.cmds {
             self.settings_do(event_loop, cmd);
         }
         if out.close {
             self.settings_panel = None;
+            self.close_tray_preview();
+        } else if !on_widgets {
+            self.close_tray_preview();
         }
     }
 
@@ -3012,6 +3087,7 @@ impl App {
             }
             settings::Do::Wizard => {
                 self.settings_panel = None;
+                self.close_tray_preview();
                 self.open_wizard(event_loop);
             }
             settings::Do::RestoreTaskbar => {
@@ -3044,6 +3120,7 @@ impl App {
                 }
             }
             settings::Do::Layout(items) => self.apply_layout(&items),
+            settings::Do::PreviewTray => self.open_tray_preview(),
         }
     }
 
@@ -3664,7 +3741,19 @@ impl ApplicationHandler<UserEvent> for App {
                 bar.redraw();
             }
             UserEvent::Dismiss(i) => {
+                let on_widgets = self.settings_panel.as_ref().is_some_and(|p| p.on_widgets_tab());
+                let in_settings = self.settings_panel.as_ref().zip(overlay::cursor()).is_some_and(|(p, (x, y))| {
+                    let r = p.panel.card_screen();
+                    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+                });
                 let Some(bar) = self.bars.get_mut(i) else { return };
+                if (self.tray_preview || on_widgets) && bar.dock.widgets.open_widget_id() == Some("hidden-tray") && in_settings && !key_down(VK_ESCAPE.0) {
+                    overlay::show_no_activate(bar.hwnd);
+                    return;
+                }
+                if self.tray_preview && bar.dock.widgets.open_widget_id() == Some("hidden-tray") {
+                    self.tray_preview = false;
+                }
                 if bar.dock.dismiss() {
                     bar.sync_hit(i, &self.watch);
                     bar.redraw();
@@ -4745,6 +4834,7 @@ fn main() {
         picker: None,
         settings_panel: None,
         settings_save: None,
+        tray_preview: false,
         wizard: None,
         automations,
         prayer_due: None,
