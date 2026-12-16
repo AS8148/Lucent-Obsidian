@@ -1804,7 +1804,10 @@ impl App {
             genie_gpu::install(&gpu);
         }
         let size = window.inner_size();
-        let renderer = GlassRenderer::new(&gpu, surface, size.width, size.height, self.lang.code())?;
+        let hdr = if self.settings.hdr_glass { lucent_core::win32::hdr::monitor_hdr(monitor.hmonitor()) } else { Default::default() };
+        let hdr_white = hdr.enabled.then_some(hdr.sdr_white_scale);
+        lucent_core::perf::log(&format!("dock {label} hdr={} sdr_white={:.3}", hdr.enabled, hdr.sdr_white_scale));
+        let renderer = GlassRenderer::new_with_hdr(&gpu, surface, size.width, size.height, self.lang.code(), hdr_white)?;
         let shared = Arc::new(Shared::default());
         let mut bar = Bar {
             label,
@@ -1885,9 +1888,18 @@ impl App {
             return Ok(());
         }
         let same = wanted.len() == self.bars.len()
-            && wanted.iter().zip(&self.bars).all(|(m, b)| m.hmonitor() == b.monitor.hmonitor() && self.base(m).map(|x| x.1) == Some(b.monitor_rect));
+            && wanted.iter().zip(&self.bars).all(|(m, b)| {
+                let want_hdr = self.settings.hdr_glass && lucent_core::win32::hdr::monitor_hdr(m.hmonitor()).enabled;
+                m.hmonitor() == b.monitor.hmonitor() && self.base(m).map(|x| x.1) == Some(b.monitor_rect) && want_hdr == b.renderer.is_hdr()
+            });
         if same {
             for i in 0..self.bars.len() {
+                if self.settings.hdr_glass {
+                    let hdr = lucent_core::win32::hdr::monitor_hdr(self.bars[i].monitor.hmonitor());
+                    if hdr.enabled {
+                        self.bars[i].renderer.set_hdr_white(hdr.sdr_white_scale);
+                    }
+                }
                 if let Some((base, _)) = self.base(&self.bars[i].monitor.clone()) {
                     self.bars[i].layout(base);
                 }
@@ -3496,12 +3508,13 @@ impl App {
         // and the processor drew every frame of it (#160).
         let body = if body == Body::Live && !gpu_changed && self.software() { Body::Solid } else { body };
         let style_changed = new.theme != old.theme;
-        let rebuild = body != self.body || gpu_changed || new.capture_visible != old.capture_visible || new.dock_all_monitors != old.dock_all_monitors || new.glass_all_monitors != old.glass_all_monitors;
+        let hdr_changed = new.hdr_glass != old.hdr_glass;
+        let rebuild = body != self.body || gpu_changed || hdr_changed || new.capture_visible != old.capture_visible || new.dock_all_monitors != old.dock_all_monitors || new.glass_all_monitors != old.glass_all_monitors;
         // « Visible dans les captures » / « Mode clair » with the same docks: switch the glass in place. Rebuilding the
         // windows flashed the bar and dropped the open Start menu.
-        let same_docks = new.dock_all_monitors == old.dock_all_monitors && new.glass_all_monitors == old.glass_all_monitors;
+        let same_docks = new.dock_all_monitors == old.dock_all_monitors && new.glass_all_monitors == old.glass_all_monitors && !hdr_changed;
         let swappable = |b: Body| matches!(b, Body::Live | Body::Solid);
-        let rebuild = rebuild && (gpu_changed || !(same_docks && swappable(body) && swappable(self.body) && !self.bars.is_empty()));
+        let rebuild = rebuild && (gpu_changed || hdr_changed || !(same_docks && swappable(body) && swappable(self.body) && !self.bars.is_empty()));
         if !rebuild && (body != self.body || new.capture_visible != old.capture_visible) {
             self.swap_glass(body);
         }

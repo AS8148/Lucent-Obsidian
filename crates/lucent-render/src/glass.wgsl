@@ -121,6 +121,7 @@ fn u_hoverRadius() -> f32 { return cu.p2.w; }
 fn u_edgeDir() -> f32 { return cu.p3.x; }
 fn u_ambientMix() -> f32 { return cu.p3.y; }
 fn u_tintFill() -> f32 { return cu.p3.z; }
+fn u_hdr() -> f32 { return cu.amb0.w; }
 
 // GLSL pow(0, y) is 0 in practice; WGSL leaves it to exp2(y * log2(x)), so keep the base positive.
 fn pw(x: f32, y: f32) -> f32 {
@@ -337,6 +338,14 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
     let glintCol = mix(vec3f(1.0), amb, 0.55 * u_ambientMix());
     col = mix(col, glintCol, glint * u_rim() * (0.38 * centreSide + 0.10));
 
+    // HDR specular headroom (> 1.0 in extended gamma space): whisper-subtle on dark scenes so the rim never
+    // reads as a bright wire, ramping up on bright/white windows where > 1.0 nits gleams above #FFFFFF.
+    let hdrBright = smoothstep(0.45, 0.95, u_lum());
+    let n2 = vec2f(n.x * n.x - n.y * n.y, 2.0 * n.x * n.y);
+    let glareAng = pw(clamp(0.5 + 0.5 * dot(n2, vec2f(-0.45, -0.89)), 0.0, 1.0), 1.6);
+    let hdrSpec = (pw(rimF, 2.6) * glareAng * (0.05 + 0.34 * hdrBright) + fresnel * max(u_rim(), dropW) * ((0.03 + 0.05 * top) + (0.10 + 0.12 * top) * hdrBright) + glint * u_rim() * 0.18) * u_hdr();
+    col += hl * hdrSpec;
+
     // Music tint over the whole glass.
     col = mix(col, cu.amb2.rgb, ambLayer(puv, 0.92, 0.34) * u_ambientMix());
     col = mix(col, cu.amb1.rgb, ambLayer(puv, 0.52, 0.30) * u_ambientMix());
@@ -350,10 +359,33 @@ fn fs_composite(v: VsOut) -> @location(0) vec4f {
         let a = line * (0.18 + 0.12 * top) * op;
         return vec4f(vec3f(a), a);
     }
-    let bodyCol = clamp(col, vec3f(0.0), vec3f(1.0));
+    let bodyCol = clamp(col, vec3f(0.0), vec3f(1.0 + 0.55 * u_hdr()));
     // Strictly inside the opaque capsule (alpha == 1): skip the two shadow SDF evaluations.
     if (d <= -1.0 * dpr) {
         return op * vec4f(bodyCol, 1.0);
     }
     return op * vec4f(bodyCol * alpha + (1.0 - alpha) * musicGlow(d) * amb, alpha + (1.0 - alpha) * outside(p, hp, r, d, steep));
+}
+
+// ------------------------------------------------------------------ HDR scRGB present pass
+
+fn srgb_to_linear_ext(c: vec3f) -> vec3f {
+    let a = max(c, vec3f(0.0));
+    let lo = a / 12.92;
+    let hi = pow((a + 0.055) / 1.055, vec3f(2.4));
+    return select(hi, lo, a <= vec3f(0.04045));
+}
+
+// Converts the gamma-space offscreen scene (which may hold extended > 1.0 speculars) into linear scRGB
+// scaled by `bu.offset` (`SDRWhiteLevel / 1000.0`, where 1.0 = 80 nits) for DirectComposition HDR.
+@fragment
+fn fs_scrgb_present(v: VsOut) -> @location(0) vec4f {
+    let c = textureSampleLevel(t_in, s_lin, v.uv, 0.0);
+    let a = clamp(c.a, 0.0, 1.0);
+    if (a <= 1e-5) {
+        return vec4f(0.0);
+    }
+    let straight = c.rgb / a;
+    let lin = srgb_to_linear_ext(straight) * bu.offset;
+    return vec4f(lin * a, a);
 }

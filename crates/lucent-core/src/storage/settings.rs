@@ -278,6 +278,9 @@ pub struct Settings {
     /// « Verre liquide sur tous les écrans »: extra docks get their own live capture (one more desktop
     /// duplication and thread per extra screen, so more CPU / RAM). Off by default: they paint the theme surface.
     pub glass_all_monitors: bool,
+    /// Opt-in HDR (`Rgba16Float` scRGB) swapchain on HDR-enabled displays so glass speculars can gleam
+    /// above SDR white. Off by default because `Rgba16Float` doubles swapchain memory per bar.
+    pub hdr_glass: bool,
     /// macOS genie on dock minimize / restore; off = Windows' own window animation.
     pub macos_window_animation: bool,
     /// Motion used while `macos_window_animation` is on: "genie" | "pop" | "glide" | "windows" | "none" (old "warp" = genie).
@@ -472,6 +475,7 @@ impl Default for Settings {
             auto_hide_dock: true,
             dock_all_monitors: true,
             glass_all_monitors: false,
+            hdr_glass: false,
             macos_window_animation: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),

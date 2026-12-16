@@ -185,6 +185,12 @@ pub struct GlassRenderer {
     ui: ui::UiPipeline,
     text_cache: glyphon::Cache,
     text: Text,
+    /// Active on HDR displays (`Rgba16Float` scRGB swapchain): SDR white level in scRGB units (1.0 = 80 nits).
+    hdr_sdr_white: Option<f32>,
+    hdr_present: Option<wgpu::RenderPipeline>,
+    hdr_uniforms: Option<wgpu::Buffer>,
+    hdr_scene: Option<Target>,
+    hdr_group: Option<wgpu::BindGroup>,
 }
 
 /// A DX12 instance whose swapchains are made for a DirectComposition visual (`CreateSwapChainForComposition`):
@@ -282,7 +288,7 @@ pub struct Gpu {
     /// The integrated GPU this device stands in for (see `new`).
     avoided: Option<(u32, u32)>,
     text_cache: glyphon::Cache,
-    ui_cache: std::sync::Arc<[std::sync::OnceLock<ui::Shared>; 2]>,
+    ui_cache: std::sync::Arc<[std::sync::OnceLock<ui::Shared>; 3]>,
 }
 
 fn watch_errors(device: &wgpu::Device) {
@@ -411,7 +417,7 @@ impl Gpu {
         let info = adapter.get_info();
         let is_software = info.device_type == wgpu::DeviceType::Cpu;
         let text_cache = glyphon::Cache::new(&device);
-        let ui_cache = std::sync::Arc::new([std::sync::OnceLock::from(ui), std::sync::OnceLock::new()]);
+        let ui_cache = std::sync::Arc::new([std::sync::OnceLock::from(ui), std::sync::OnceLock::new(), std::sync::OnceLock::new()]);
         Ok(Gpu { text_cache, ui_cache, instance: instance.clone(), ids: (info.vendor, info.device), choice, avoided, adapter, device, queue, is_software })
     }
 
@@ -428,14 +434,27 @@ impl GlassRenderer {
     /// `surface` must come from `gpu.instance`. `width` / `height`: the window's client size in physical px.
     /// `locale`: the UI language's BCP 47 tag (CJK font fallback).
     pub fn new(gpu: &Gpu, surface: wgpu::Surface<'static>, width: u32, height: u32, locale: &str) -> Result<GlassRenderer, String> {
+        Self::new_with_hdr(gpu, surface, width, height, locale, None)
+    }
+
+    /// Like `new`, opting into an `Rgba16Float` scRGB swapchain when `hdr_sdr_white` is `Some(scale)`
+    /// (`SDRWhiteLevel / 1000.0`, where `1.0` = 80 nits) and the surface supports `Rgba16Float`.
+    pub fn new_with_hdr(gpu: &Gpu, surface: wgpu::Surface<'static>, width: u32, height: u32, locale: &str, hdr_sdr_white: Option<f32>) -> Result<GlassRenderer, String> {
         let (adapter, device, queue) = (&gpu.adapter, gpu.device.clone(), gpu.queue.clone());
 
         let caps = surface.get_capabilities(adapter);
+        let hdr_sdr_white = hdr_sdr_white.filter(|_| caps.formats.contains(&wgpu::TextureFormat::Rgba16Float));
         // Non-sRGB on purpose: the WebGL canvas never linearised, the glass maths is tuned on gamma values.
-        let format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm]
-            .into_iter()
-            .find(|f| caps.formats.contains(f))
-            .ok_or_else(|| format!("no 8-bit UNORM surface format in {:?}", caps.formats))?;
+        // On HDR displays, we still composite in extended gamma into an `Rgba16Float` offscreen target (so speculars
+        // can exceed 1.0 while UI/text antialiasing stays identical), then convert to linear scRGB in `fs_scrgb_present`.
+        let format = if hdr_sdr_white.is_some() {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm]
+                .into_iter()
+                .find(|f| caps.formats.contains(f))
+                .ok_or_else(|| format!("no 8-bit UNORM surface format in {:?}", caps.formats))?
+        };
         if !caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
             return Err(format!("no premultiplied alpha on this surface ({:?}): DirectComposition presentation unavailable", caps.alpha_modes));
         }
@@ -518,11 +537,28 @@ impl GlassRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let slot = usize::from(format == wgpu::TextureFormat::Rgba8Unorm);
+        let slot = match format {
+            wgpu::TextureFormat::Rgba8Unorm => 1,
+            wgpu::TextureFormat::Rgba16Float => 2,
+            _ => 0,
+        };
         let shared = gpu.ui_cache[slot].get_or_init(|| ui::Shared::new(&device, format));
         let ui = ui::UiPipeline::new(&device, &queue, shared);
         let text_cache = gpu.text_cache.clone();
         let text = Text::with_cache(&device, &queue, format, locale, &text_cache);
+        let (hdr_present, hdr_uniforms) = if let Some(white) = hdr_sdr_white {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("hdr present uniforms"),
+                size: SLOT,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let u = BlurU { halfpixel: [0.0; 2], offset: white, sigma: 0.0, dir: [0.0; 2], _pad: [0.0; 2] };
+            queue.write_buffer(&buf, 0, bytemuck::bytes_of(&u));
+            (Some(pipeline(&blur_layout, "fs_scrgb_present", format, None)), Some(buf))
+        } else {
+            (None, None)
+        };
         Ok(GlassRenderer {
             ui,
             text_cache,
@@ -543,7 +579,57 @@ impl GlassRenderer {
             blurs,
             frame_seq: 0,
             staged: 0,
+            hdr_sdr_white,
+            hdr_present,
+            hdr_uniforms,
+            hdr_scene: None,
+            hdr_group: None,
         })
+    }
+
+    pub fn is_hdr(&self) -> bool {
+        self.hdr_sdr_white.is_some()
+    }
+
+    /// Update the SDR white level scale (`SDRWhiteLevel / 1000.0`) on an active HDR surface.
+    pub fn set_hdr_white(&mut self, sdr_white_scale: f32) {
+        if let (Some(cur), Some(buf)) = (&mut self.hdr_sdr_white, &self.hdr_uniforms) {
+            if (*cur - sdr_white_scale).abs() > 1e-4 {
+                *cur = sdr_white_scale;
+                let u = BlurU { halfpixel: [0.0; 2], offset: sdr_white_scale, sigma: 0.0, dir: [0.0; 2], _pad: [0.0; 2] };
+                self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&u));
+            }
+        }
+    }
+
+    fn ensure_hdr_scene(&mut self) {
+        let (w, h) = (self.config.width, self.config.height);
+        if self.hdr_scene.as_ref().is_some_and(|s| (s.w, s.h) == (w, h)) && self.hdr_group.is_some() {
+            return;
+        }
+        let Some(buf) = self.hdr_uniforms.as_ref() else { return };
+        let scene = target(
+            &self.device,
+            w,
+            h,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            "hdr scene",
+        );
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hdr present"),
+            layout: &self.blur_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<BlurU>() as u64) }),
+                },
+            ],
+        });
+        self.hdr_scene = Some(scene);
+        self.hdr_group = Some(group);
     }
 
     /// New window size (physical px): resize, DPI change, other monitor.
@@ -553,6 +639,8 @@ impl GlassRenderer {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
+            self.hdr_scene = None;
+            self.hdr_group = None;
         }
     }
 
@@ -767,7 +855,7 @@ impl GlassRenderer {
             inner: [ix / sw, (iy + ih) / sh, iw / sw, -ih / sh],
             tint: [f.tint_rgb[0], f.tint_rgb[1], f.tint_rgb[2], f.tint],
             body: [look.body[0], look.body[1], look.body[2], f.pure],
-            amb: [[a[0][0], a[0][1], a[0][2], 0.0], [a[1][0], a[1][1], a[1][2], 0.0], [a[2][0], a[2][1], a[2][2], 0.0]],
+            amb: [[a[0][0], a[0][1], a[0][2], if self.hdr_sdr_white.is_some() { 1.0 } else { 0.0 }], [a[1][0], a[1][1], a[1][2], 0.0], [a[2][0], a[2][1], a[2][2], 0.0]],
             p0: [look.radius * dpr, dpr, f.refraction * dpr, f.clarity],
             p1: [f.rim, f.vibrancy, look.lum.max(0.0), hover.active * look.bulge],
             p2: [(hover.x + look.pad) * dpr, hover.y, hover.vel, hover.radius * dpr],
@@ -827,11 +915,15 @@ impl GlassRenderer {
         self.queue.write_buffer(&self.comp_uniforms, 0, &slots);
         self.ui.prepare(&self.device, &self.queue, [tw, th], quads);
         self.text.prepare(&self.device, &self.queue, [self.config.width, self.config.height], texts, over.1);
+        if self.hdr_present.is_some() {
+            self.ensure_hdr_scene();
+        }
+        let scene_view = self.hdr_scene.as_ref().map_or(&view, |s| &s.view);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: scene_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
@@ -850,6 +942,21 @@ impl GlassRenderer {
                 self.ui.draw(&mut pass, range);
                 self.text.draw(&mut pass, layer);
             }
+        }
+        if let (Some(present), Some(group)) = (self.hdr_present.as_ref(), self.hdr_group.as_ref()) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scrgb present"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(present);
+            pass.set_bind_group(0, Some(group), &[0]);
+            pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
         self.staged = 0;

@@ -20,6 +20,7 @@ pub mod dpapi;
 pub mod genie;
 pub mod genie_funnel;
 pub mod guardian;
+pub mod hdr;
 pub mod liner;
 pub mod media_smtc;
 pub mod hidpp;
