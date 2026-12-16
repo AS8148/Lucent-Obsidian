@@ -84,7 +84,7 @@ use lucent_core::win32::apps_enum::{self, AppEntry};
 use lucent_core::win32::dock::{AutoHideEffect, DockEdge, MonitorRect, monitor_rect_of, set_overlays_hidden};
 use lucent_core::win32::taskbar::TaskbarMode;
 use lucent_core::win32::file_drag::{self, Dropped};
-use lucent_core::win32::{genie, sentinel, set_last_external_foreground, win_key, window_previews};
+use lucent_core::win32::{genie, jump_list, sentinel, set_last_external_foreground, win_key, window_previews};
 use lucent_render::{GlassDraw, GlassRenderer, Gpu, Look, bright_diffusion, frost_preset};
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -162,6 +162,8 @@ enum UserEvent {
     DragHover(isize, Option<(i32, i32)>, bool),
     /// Explorer items resolved off the UI thread, in drop order.
     PinsDropped(usize, Vec<apps_enum::Pin>),
+    /// The jump list of the app whose menu opened on this bar (its window, the app's id).
+    JumpList(isize, String, Vec<jump_list::Group>),
     /// A lone Windows key press the helper process took (its number, answered through `win_key::answered`).
     WinKey(u64),
     /// Win + a digit: that app of the bar, from 1.
@@ -590,6 +592,7 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
             // Quoted, as Explorer's own « Copy as path » gives it.
             Command::CopyPath(target) => clipboard::copy_text(&format!("\"{target}\"")),
             Command::Properties(target) => apps_enum::show_properties(target),
+            Command::Jump(target, item) => jump_list::open(target, item),
             Command::Tool(i) => ui::menu::TOOLS.get(*i).map_or(Ok(()), |&(_, _, verb, target, args)| {
                 let open = |target| apps_enum::shell_exec_sta(verb, target, args, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
                 // A PC without Windows Terminal (Windows 10): PowerShell.
@@ -4460,6 +4463,12 @@ impl ApplicationHandler<UserEvent> for App {
                     eprintln!("lucent-obsidian: pin drop: {e}");
                 }
             }
+            UserEvent::JumpList(hwnd, id, groups) => {
+                let Some(bar) = self.bars.iter_mut().find(|b| b.hwnd.0 as isize == hwnd) else { return };
+                let s = bar.scale as f32;
+                bar.dock.show_jump_list(&id, &groups, bar.renderer.text(), s);
+                bar.redraw();
+            }
             UserEvent::Drop(hwnd, x, y, what) => {
                 let Some(bar) = self.bars.iter().find(|b| b.hwnd.0 as isize == hwnd) else { return };
                 let p = (x as f32 / bar.scale as f32, y as f32 / bar.scale as f32);
@@ -4691,6 +4700,13 @@ impl ApplicationHandler<UserEvent> for App {
                             bar.dock.dismiss();
                         }
                         let cmd = bar.dock.pointer_up(button, p, bar.renderer.text(), s);
+                        if let Some((id, target, exe, window)) = bar.dock.jump_request().filter(|_| button == Button::Right) {
+                            let (proxy, hwnd) = (self.proxy.clone(), bar.hwnd.0 as isize);
+                            let _ = std::thread::Builder::new().name("lucent-jumplist".into()).spawn(move || {
+                                let groups = jump_list::read(&target, exe.as_deref(), window.map(|h| h as isize));
+                                let _ = proxy.send_event(UserEvent::JumpList(hwnd, id, groups));
+                            });
+                        }
                         self.command(i, cmd, event_loop);
                     }
                 }

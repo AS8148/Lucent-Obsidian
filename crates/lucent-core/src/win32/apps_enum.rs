@@ -1473,7 +1473,7 @@ pub fn launch_new_window(target: &str) -> Result<(), String> {
             if let Some(exe) = known_folder_exe(aumid) {
                 return shell_open(&exe, new_window_flag(&exe));
             }
-            return activate_packaged(aumid).map(drop).or_else(|_| shell_open("explorer.exe", Some(&target)));
+            return activate_packaged(aumid, "").map(drop).or_else(|_| shell_open("explorer.exe", Some(&target)));
         }
         if is_shortcut(&target) {
             if let Some((exe, args)) = shortcut_target_and_args(Path::new(&target)) {
@@ -1656,6 +1656,22 @@ pub fn open_files_with(target: &str, files: Vec<String>) -> Result<(), String> {
     })
 }
 
+/// A task of an app's jump list: `file` with `args`. A packaged app is activated with them, its file cannot be run.
+pub fn launch_with(target: &str, file: &str, args: &str) -> Result<(), String> {
+    let (target, file, args) = (target.to_string(), file.to_string(), args.to_string());
+    on_launch_thread(move || {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+        if let Some(aumid) = file.strip_prefix(APPS_FOLDER_PREFIX).or_else(|| target.strip_prefix(APPS_FOLDER_PREFIX).filter(|_| package_family(&file).is_some())) {
+            if activate_packaged(aumid, &args).is_ok() {
+                return Ok(());
+            }
+        }
+        shell_open(&file, Some(args.as_str()).filter(|a| !a.is_empty()))
+    })
+}
+
 /// Paths are validated (existing, local) so they never contain `"`; quoting keeps spaces intact.
 fn quote_args(files: &[String]) -> String {
     files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ")
@@ -1717,7 +1733,7 @@ fn launch_on_sta(target: &str, focus_existing: bool) -> Result<(), String> {
         if let Some(exe) = known_folder_exe(aumid) {
             return if focus_existing && surface_existing(&exe) { Ok(()) } else { shell_open(&exe, None) };
         }
-        if activate_packaged(aumid).is_ok() {
+        if activate_packaged(aumid, "").is_ok() {
             return Ok(());
         }
         return shell_open("explorer.exe", Some(target));
@@ -1754,13 +1770,13 @@ fn known_folder_exe(aumid: &str) -> Option<String> {
 }
 
 /// MSIX / Store app by AUMID (also brings a running instance to the front).
-fn activate_packaged(aumid: &str) -> windows::core::Result<u32> {
+fn activate_packaged(aumid: &str, args: &str) -> windows::core::Result<u32> {
     use windows::Win32::System::Com::CLSCTX_LOCAL_SERVER;
     use windows::Win32::UI::Shell::{AO_NONE, ApplicationActivationManager, IApplicationActivationManager};
-    let id = wide(aumid);
+    let (id, wargs) = (wide(aumid), wide(args));
     unsafe {
         let manager: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
-        manager.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR::null(), AO_NONE)
+        manager.ActivateApplication(PCWSTR(id.as_ptr()), if args.is_empty() { PCWSTR::null() } else { PCWSTR(wargs.as_ptr()) }, AO_NONE)
     }
 }
 
@@ -1779,7 +1795,7 @@ pub fn show_player(source: &str) -> Result<(), String> {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
         if source.contains('!') {
-            return activate_packaged(&source).map(drop).map_err(|e| e.to_string());
+            return activate_packaged(&source, "").map(drop).map_err(|e| e.to_string());
         }
         let key = exe_key(&source);
         if key.is_empty() {

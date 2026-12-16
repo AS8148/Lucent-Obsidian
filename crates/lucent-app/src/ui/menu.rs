@@ -3,6 +3,7 @@
 //! above the cursor (bottom dock) toward the reading end and stays inside the window.
 
 use lucent_core::i18n::{self, Dock, Lang};
+use lucent_core::win32::jump_list::{Group, Item, Kind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -72,6 +73,44 @@ pub enum Action {
     /// Start button: the Win+X tools, opened in place of its menu, and one of them (`TOOLS`).
     Tools,
     Tool(usize),
+    /// A row of the app's own jump list, by its place in `Dock::jump`, and the name above a list (not a button).
+    Jump(usize),
+    JumpHead,
+}
+
+/// The app's jump list over its other rows: its lists (with their names), then its tasks, in at most `room` rows. The
+/// tasks come first when there is not room for all.
+pub fn jump_entries(lang: Lang, groups: &[Group], room: usize) -> (Vec<Entry>, Vec<Item>) {
+    const TASKS: usize = 6;
+    const LIST: usize = 5;
+    let tasks: Vec<&Item> = groups.iter().filter(|g| g.kind == Kind::Tasks).flat_map(|g| &g.items).take(TASKS.min(room)).collect();
+    let mut left = room - tasks.len();
+    let (mut entries, mut items) = (Vec::new(), Vec::new());
+    let row = |e: &mut Vec<Entry>, items: &mut Vec<Item>, item: &Item, sep: bool| {
+        // Page titles can be very long. shortcut: labels are never freed (a few KB a day of browsing), give Entry an
+        // owned label if that ever shows.
+        let short: String = item.title.chars().filter(|c| !c.is_control()).take(44).collect();
+        let label = if short.chars().count() == 44 { format!("{}…", short.trim_end()) } else { short };
+        e.push(entry(Action::Jump(items.len()), intern(label), ' ', true, sep));
+        items.push(item.clone());
+    };
+    for g in groups {
+        let name = match &g.kind {
+            Kind::Tasks => continue,
+            Kind::Recent => i18n::ui(lang, "apps.recentFiles"),
+            Kind::Named(n) => intern(n.clone()),
+        };
+        let n = g.items.len().min(LIST).min(left.saturating_sub(1));
+        if n == 0 {
+            continue;
+        }
+        left -= n + 1;
+        entries.push(entry(Action::JumpHead, name, ' ', false, !entries.is_empty()));
+        g.items[..n].iter().for_each(|i| row(&mut entries, &mut items, i, false));
+    }
+    let listed = !entries.is_empty();
+    tasks.iter().enumerate().for_each(|(k, i)| row(&mut entries, &mut items, i, k == 0 && listed));
+    (entries, items)
 }
 
 /// What Windows' own Win+X menu opens: label, icon, shell verb, target, arguments.
@@ -175,7 +214,7 @@ impl Action {
             Action::Reveal => "external-link",
             Action::CopyPath => return None,
             Action::Properties => "settings-2",
-            Action::Tools | Action::Tool(_) => return None,
+            Action::Tools | Action::Tool(_) | Action::Jump(_) | Action::JumpHead => return None,
             Action::Shutdown | Action::ShutdownConfirm => "power",
             Action::PosBottom | Action::PosTop | Action::PosLeft | Action::PosRight | Action::StartSquare | Action::StartCircle | Action::StartOval => return None,
         })

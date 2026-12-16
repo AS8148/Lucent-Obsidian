@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use lucent_core::i18n::{self, Dock as Str, Lang};
 use lucent_core::storage::settings::{DockAnchor, Settings};
 use lucent_core::win32::apps_enum::AppEntry;
+use lucent_core::win32::jump_list;
 use lucent_render::{Hover, Quad, Text, TextDraw, TextStyle};
 use windows::Win32::Foundation::RECT;
 
@@ -118,6 +119,8 @@ pub enum Command {
     Close(Vec<i64>),
     /// One of the Win+X tools (`menu::TOOLS`).
     Tool(usize),
+    /// A row of an app's jump list: what its icon launches, and the row.
+    Jump(String, jump_list::Item),
     /// Middle click on an app: end its processes (Task Manager's Â« End task Â»).
     Kill(Vec<i64>),
     Pin { target: String, name: String, icon_key: String },
@@ -460,6 +463,8 @@ pub struct Dock {
     hover_app: Option<(String, f32)>,
     preview_press: Option<PreviewPress>,
     preview_stale: bool,
+    /// The jump list rows of the open app menu.
+    jump: Vec<jump_list::Item>,
     /// The widgets on this dock, and the whole stored strip (apps included) for their order.
     pub widgets: Widgets,
     pub layout_items: Vec<Item>,
@@ -652,6 +657,7 @@ impl Dock {
             preview_alpha: 0.0,
             hover_app: None,
             preview_press: None,
+            jump: Vec::new(),
             preview_stale: false,
             widgets: Widgets::new(Vec::new()),
             layout_items: vec![Item { instance: "apps-default".into(), widget: "apps".into(), span: Span::Auto }],
@@ -3321,6 +3327,44 @@ impl Dock {
         self.menu = Some(Menu::placed(target, entries, label_w, at, self.window, self.rtl(), self.top(), Some(title)));
     }
 
+    /// The app whose menu just opened, to read its jump list off the UI thread: its id, what its icon launches, its exe
+    /// and one of its windows.
+    pub fn jump_request(&self) -> Option<(String, String, Option<String>, Option<i64>)> {
+        let menu = self.menu.as_ref().filter(|m| m.entries.iter().any(|e| e.action == Action::AppIcon))?;
+        let Target::App(id) = &menu.target else { return None };
+        let app = self.apps.iter().find(|a| &a.id == id)?;
+        Some((id.clone(), Self::shell_target(app)?, app.exe_path.clone(), app.windows.first().map(|w| w.hwnd)))
+    }
+
+    /// The jump list of `id` was read: it joins its menu, if that is still open, on the side away from the bar (no row
+    /// moves under the pointer).
+    pub fn show_jump_list(&mut self, id: &str, groups: &[jump_list::Group], m: &mut dyn Measure, s: f32) {
+        let Some(menu) = self.menu.as_ref().filter(|m| m.target == Target::App(id.into()) && m.entries.iter().any(|e| e.action == Action::AppIcon)) else { return };
+        if menu.entries.iter().any(|e| matches!(e.action, Action::Jump(_))) {
+            return;
+        }
+        let height = if self.side() { self.window.1 } else { self.max_room + COMPACT_ROOM };
+        // Its own margins, and up to four rules between the lists.
+        let room = ((height - menu.rect[3] - 16.0 - 4.0 * menu::SEP_H) / menu::ROW_H).max(0.0) as usize;
+        let (mut entries, items) = menu::jump_entries(self.lang, groups, room.min(14));
+        if entries.is_empty() {
+            return;
+        }
+        if self.top() {
+            entries[0].separator_before = true;
+            entries.splice(0..0, menu.entries.iter().copied());
+        } else {
+            let first = entries.len();
+            entries.extend(menu.entries.iter().copied());
+            entries[first].separator_before = true;
+        }
+        let style = TextStyle { size: MENU_FONT * s, weight: 400, icons: false };
+        let label_w = entries.iter().map(|e| m.measure(e.label, style)[0] / s).fold(0.0, f32::max);
+        let (target, at, title) = (menu.target.clone(), menu.anchor(), menu.title.clone());
+        self.jump = items;
+        self.menu = Some(Menu::placed(target, entries, label_w, at, self.window, self.rtl(), self.top(), title));
+    }
+
     /// What the shell rows of the extended menu work on: the pin, the exe, or a web app's Start entry.
     fn shell_target(app: &AppEntry) -> Option<String> {
         app.launch_path.clone().or_else(|| app.exe_path.clone())
@@ -3500,6 +3544,7 @@ impl Dock {
             (Action::NewWindow, Some(a)) => a.launch_path.clone().map(Command::NewWindow),
             (Action::RunAsAdmin, Some(a)) => a.launch_path.clone().map(Command::RunAsAdmin),
             (Action::Close, Some(a)) => Some(Command::Close(a.windows.iter().map(|w| w.hwnd).collect())),
+            (Action::Jump(i), Some(a)) => Self::shell_target(a).zip(self.jump.get(i).cloned()).map(|(target, item)| Command::Jump(target, item)),
             (Action::EndTask, Some(a)) => (!a.windows.is_empty()).then(|| Command::Kill(a.windows.iter().map(|w| w.hwnd).collect())),
             (Action::Pin, Some(a)) => a.launch_path.clone().map(|target| Command::Pin { target, name: a.name.clone(), icon_key: a.icon_key.clone() }),
             (Action::Unpin, Some(a)) => a.pinned_path.clone().map(Command::Unpin),
@@ -4084,6 +4129,46 @@ mod tests {
         d.settings.position = "right".into();
         assert_eq!(d.window_height(), SIDE_ACROSS);
         assert!(!d.compact_if_idle(now + POPUP_GRACE));
+    }
+
+    #[test]
+    fn an_apps_jump_list_joins_its_open_menu() {
+        use jump_list::{Group, Item, Kind};
+        let item = |title: &str, recent: bool| Item { title: title.into(), file: "c.exe".into(), args: title.into(), recent };
+        let groups = [
+            Group { kind: Kind::Named("Most visited".into()), items: (0..9).map(|i| item(&format!("Page {i}"), false)).collect() },
+            Group { kind: Kind::Recent, items: vec![item("notes.txt", true)] },
+            Group { kind: Kind::Tasks, items: vec![item("New window", false), item("Private", false)] },
+        ];
+        let mut d = dock(Lang::En);
+        d.max_room = 900.0;
+        { let p = centre(&d, "c"); click(&mut d, Button::Right, p) };
+        let (id, target, _, window) = d.jump_request().expect("an app menu asks for its jump list");
+        assert_eq!((id.as_str(), window), ("c", Some(8)));
+        d.frame(0.016, &mut Fixed, 1.0);
+        d.set_window(1920.0, d.window_height());
+        let before = d.menu.clone().unwrap();
+        // Another app's list never lands in this menu.
+        d.show_jump_list("a", &groups, &mut Fixed, 1.0);
+        assert_eq!(d.menu.as_ref().unwrap().entries.len(), before.entries.len());
+        d.show_jump_list(&id, &groups, &mut Fixed, 1.0);
+        d.frame(0.016, &mut Fixed, 1.0);
+        d.set_window(1920.0, d.window_height());
+        let menu = d.menu.clone().unwrap();
+        let labels: Vec<&str> = menu.entries.iter().map(|e| e.label).collect();
+        assert_eq!(labels[..10], ["Most visited", "Page 0", "Page 1", "Page 2", "Page 3", "Page 4", "Recent files", "notes.txt", "New window", "Private"]);
+        assert_eq!(menu.entries.len(), before.entries.len() + 10);
+        assert!(menu.rect[1] >= 8.0, "the whole list fits");
+        // A name is not a button; a row runs its own command, once.
+        d.show_jump_list(&id, &groups, &mut Fixed, 1.0);
+        assert_eq!(d.menu.as_ref().unwrap().entries.len(), menu.entries.len());
+        assert_eq!(menu.row_at((menu.rows[0][0] + 10.0, menu.rows[0][1] + 10.0)), None);
+        let row = menu.rows[9];
+        assert_eq!(click(&mut d, Button::Left, (row[0] + 10.0, row[1] + 10.0)), Some(Command::Jump(target, item("Private", false))));
+        assert!(d.menu.is_none() && d.jump_request().is_none());
+        // Little room: the tasks stay, the lists go.
+        assert_eq!(menu::jump_entries(Lang::En, &groups, 2).1, [item("New window", false), item("Private", false)]);
+        assert!(menu::jump_entries(Lang::En, &groups, 0).0.is_empty());
     }
 
     #[test]
