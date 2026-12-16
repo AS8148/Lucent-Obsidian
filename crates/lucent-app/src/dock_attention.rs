@@ -259,7 +259,7 @@ pub fn app_ids(list: &[AppEntry]) -> HashSet<String> {
                         && key[APPS_FOLDER.len()..].eq_ignore_ascii_case(id)
                 });
             }
-            app.exe_path.as_deref().zip(path.as_deref()).is_some_and(|(exe, window)| exe_matches(exe, window))
+            app.exe_path.as_deref().zip(path.as_deref()).is_some_and(|(exe, window)| apps_enum::exe_matches(exe, window))
         }) else { continue };
         matched.insert(app.id.clone());
     }
@@ -284,15 +284,6 @@ fn window_app_id(hwnd: HWND) -> Option<String> {
     }
 }
 
-fn exe_matches(pin: &str, window: &str) -> bool {
-    let pin = pin.to_ascii_lowercase().replace('/', "\\");
-    let window = window.to_ascii_lowercase().replace('/', "\\");
-    pin == window || matches!(
-        (pin.rsplit_once('\\'), window.rsplit_once('\\')),
-        (Some((folder, file)), Some((_, name))) if file == name && window.starts_with(&format!("{folder}\\"))
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,11 +297,5 @@ mod tests {
         assert!(discard_dead(&mut pending, 9, Some(Identity { pid: 1, thread: 3 })));
         pending.insert(9, id);
         assert!(discard_dead(&mut pending, 9, None));
-    }
-
-    #[test]
-    fn versioned_window_exes_resolve_to_their_pins() {
-        assert!(exe_matches(r"C:\Chat\chat.exe", r"c:\chat\app-1.0\Chat.exe"));
-        assert!(!exe_matches(r"C:\Chat\chat.exe", r"c:\chat-other\Chat.exe"));
     }
 }

@@ -159,9 +159,57 @@ pub fn save_pins(db: &crate::storage::db::Db, pins: Vec<Pin>) -> Result<(), Stri
 
 /// The saved pin list, if any (else `pins()` seeds from the Windows taskbar on first use).
 pub fn load_pins(db: &crate::storage::db::Db) {
-    if let Some(pins) = db.kv_get("pinned_apps").and_then(|j| serde_json::from_str(&j).ok()) {
+    if let Some(mut pins) = db.kv_get("pinned_apps").and_then(|j| serde_json::from_str::<Vec<Pin>>(&j).ok()) {
+        for pin in &mut pins {
+            let stable = stable_target(&pin.target);
+            if stable != pin.target {
+                if pin.icon_key == pin.target {
+                    pin.icon_key = stable.clone();
+                }
+                pin.target = stable;
+            }
+        }
         set_pins(pins);
     }
+}
+
+/// What to pin for an app that keeps each version in a folder of its own (Discord, Slack: `Discord\app-1.0.9\Discord.exe`):
+/// the launcher above it, which starts the newest one. A pin on the versioned file went away with that version.
+/// A file inside a Store package cannot be started by its path (and moves with every update): its Start entry.
+pub fn stable_target(target: &str) -> String {
+    if let Some(aumid) = package_family(target).and_then(store_aumid) {
+        return format!("{APPS_FOLDER_PREFIX}{aumid}");
+    }
+    let launcher = target.rsplit_once('\\').and_then(|(dir, file)| Some(format!(r"{}\{file}", version_root(dir)?)));
+    launcher.filter(|l| Path::new(l).is_file()).unwrap_or_else(|| target.to_string())
+}
+
+/// `C:\Program Files\WindowsApps\Name_1.0.0.0_x64__hash\App.exe` -> `Name_hash`.
+fn package_family(path: &str) -> Option<String> {
+    const FOLDER: &str = r"\program files\windowsapps\";
+    let at = path.to_ascii_lowercase().find(FOLDER)? + FOLDER.len();
+    let full = path.get(at..)?.split('\\').next()?;
+    let (name, hash) = (full.split('_').next()?, full.rsplit('_').next()?);
+    (name != full).then(|| format!("{name}_{hash}"))
+}
+
+/// The app of an installed package, when it has only one.
+fn store_aumid(family: String) -> Option<String> {
+    use windows::Management::Deployment::PackageManager;
+    use windows::core::HSTRING;
+    with_com(move || {
+        let found = PackageManager::new().ok()?.FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(family)).ok()?;
+        let apps = found.into_iter().next()?.GetAppListEntries().ok()?;
+        (apps.Size().ok()? == 1).then(|| apps.GetAt(0).ok()?.AppUserModelId().ok()).flatten().map(|id| id.to_string())
+    })
+    .flatten()
+}
+
+/// `…\Discord\app-1.0.9` -> `…\Discord`.
+fn version_root(dir: &str) -> Option<&str> {
+    let (root, last) = dir.rsplit_once('\\')?;
+    let version = last.get(..4).filter(|p| p.eq_ignore_ascii_case("app-")).map(|_| &last[4..])?;
+    version.starts_with(|c: char| c.is_ascii_digit()).then_some(root)
 }
 
 pub fn pins() -> Vec<Pin> {
@@ -781,12 +829,23 @@ pub fn list_apps() -> Vec<AppEntry> {
                     (None, true) => format!("hwnd:{}", first.hwnd.0 as i64),
                     (None, false) => first.exe.clone(),
                 },
-                exe_path.clone(),
+                match &first.aumid {
+                    // A packaged exe does not start from its path: pinned that way, the click did nothing (#181).
+                    Some(aumid) if is_packaged_exe(&first.exe) => Some(format!("{}{aumid}", APPS_FOLDER_PREFIX)),
+                    _ => exe_path.clone(),
+                },
             ),
         };
         out.push(AppEntry { id: key, name, exe_path, icon_key, pinned_path: None, launch_path, windows, is_active });
     }
     out
+}
+
+/// An exe that belongs to a package (Store apps, Windows' own Settings…). A program started by a packaged app also
+/// carries that app's AUMID: only the folder tells them apart.
+fn is_packaged_exe(exe: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    [r"\windowsapps\", r"\systemapps\", r"\immersivecontrolpanel\"].iter().any(|dir| exe.contains(dir))
 }
 
 /// A pin collects the windows of its executable, or of its AUMID for a `shell:AppsFolder` pin (Store apps, web apps).
@@ -801,15 +860,16 @@ fn pin_claims(pin_exe: Option<&str>, pin_aumid: Option<&str>, w: &RawWindow) -> 
 
 /// A pin's executable claims a window's: the same file, or the same file name somewhere under the pin's folder
 /// (Squirrel apps such as Discord: the shortcut runs `Discord\Discord.exe`, the window is `Discord\app-1.0.x\Discord.exe`).
-fn exe_matches(pin: &str, win: &str) -> bool {
+/// The pin may also be an older version of the window's, or the `Update.exe --processStart` their older shortcuts run:
+/// taken for another app, the window got a second icon next to the pin (#182).
+pub fn exe_matches(pin: &str, win: &str) -> bool {
     if pin.eq_ignore_ascii_case(win) {
         return true;
     }
     let (p, w) = (pin.to_ascii_lowercase().replace('/', "\\"), win.to_ascii_lowercase().replace('/', "\\"));
-    match (p.rsplit_once('\\'), w.rsplit_once('\\')) {
-        (Some((pd, pf)), Some((_, wf))) => pf == wf && w.starts_with(&format!("{pd}\\")),
-        _ => false,
-    }
+    let (Some((pd, pf)), Some((wd, wf))) = (p.rsplit_once('\\'), w.rsplit_once('\\')) else { return false };
+    let root = version_root(pd).unwrap_or(pd);
+    (pf == wf && w.starts_with(&format!("{root}\\"))) || (pf == "update.exe" && version_root(wd) == Some(root))
 }
 
 /// The executable a pin stands for. File Explorer's taskbar shortcut points at a shell folder, not an exe.
@@ -826,7 +886,7 @@ fn pin_exe(pin: &Pin) -> Option<String> {
 
 #[cfg(test)]
 mod claim_tests {
-    use super::{exe_matches, hidden_by_cloak};
+    use super::{exe_matches, hidden_by_cloak, is_packaged_exe, package_family, stable_target};
 
     #[test]
     fn only_shell_or_inherited_cloaking_hides_a_window() {
@@ -843,6 +903,30 @@ mod claim_tests {
         assert!(exe_matches(pin, r"c:\u\appdata\local\discord\DISCORD.EXE"));
         assert!(!exe_matches(pin, r"C:\U\AppData\Local\Discord\app-1.0.9\Update.exe"));
         assert!(!exe_matches(pin, r"C:\Other\Discord.exe"));
+        // Pinned from the version that ran then, or from the shortcut an older installer made.
+        let current = r"C:\U\AppData\Local\Discord\app-1.0.10\Discord.exe";
+        assert!(exe_matches(r"C:\U\AppData\Local\Discord\app-1.0.9\Discord.exe", current));
+        assert!(exe_matches(r"C:\U\AppData\Local\Discord\Update.exe", current));
+        assert!(!exe_matches(r"C:\U\AppData\Local\Slack\Update.exe", current));
+        assert!(!exe_matches(r"C:\Tools\Update.exe", r"C:\Tools\Other\Discord.exe"));
+    }
+
+    #[test]
+    fn a_pin_of_a_versioned_app_goes_to_its_launcher() {
+        let dir = std::env::temp_dir().join(format!("lucent-stable-{}", std::process::id()));
+        let old = dir.join("app-1.0.9");
+        std::fs::create_dir_all(&old).unwrap();
+        let target = old.join("Chat.exe").to_string_lossy().into_owned();
+        assert_eq!(stable_target(&target), target, "no launcher: the file itself");
+        std::fs::write(dir.join("Chat.exe"), b"").unwrap();
+        assert_eq!(stable_target(&target), dir.join("Chat.exe").to_string_lossy());
+        assert_eq!(stable_target(r"shell:AppsFolder\A!App"), r"shell:AppsFolder\A!App");
+        let store = r"C:\Program Files\WindowsApps\Contoso.Chat_1.2.0.0_x64__8wekyb3d8bbwe\app\Chat.exe";
+        assert_eq!(package_family(store).as_deref(), Some("Contoso.Chat_8wekyb3d8bbwe"));
+        assert_eq!(package_family(&target), None);
+        assert_eq!(stable_target(store), store, "not installed: left as it is");
+        assert!(is_packaged_exe(store) && !is_packaged_exe(&target));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -588,10 +588,12 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
             Command::CopyPath(target) => clipboard::copy_text(&format!("\"{target}\"")),
             Command::Properties(target) => apps_enum::show_properties(target),
             Command::Pin { target, name, icon_key } => {
-                let exe = apps_enum::target_exe(target);
+                let stable = apps_enum::stable_target(target);
+                let icon_key = if icon_key == target { stable.clone() } else { icon_key.clone() };
+                let exe = apps_enum::target_exe(&stable);
                 Db::open()
                     .map_err(|e| e.to_string())
-                    .and_then(|db| apps_enum::save_pins(&db, apps_enum::with_pin(apps_enum::pins(), target.clone(), name.clone(), icon_key.clone(), exe)))
+                    .and_then(|db| apps_enum::save_pins(&db, apps_enum::with_pin(apps_enum::pins(), stable, name.clone(), icon_key, exe)))
             }
             Command::Uninstall(target, name) => {
                 widgets::act::uninstall(target.clone(), name.clone());
