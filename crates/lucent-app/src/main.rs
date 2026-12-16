@@ -140,7 +140,7 @@ enum UserEvent {
     Cursor(usize, i32, i32),
     /// Escape or a click in another window while a menu of dock `0` is open.
     Dismiss(usize),
-    Apps(Vec<AppEntry>),
+    Apps(Vec<AppEntry>, HashSet<String>),
     /// An icon decoded (None: no icon for that key).
     Icon(String, Option<Vec<Vec<u8>>>),
     /// A widget picture decoded: mips and the box its image covers.
@@ -394,13 +394,14 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
 fn start_apps_thread(proxy: EventLoopProxy<UserEvent>, wake: Receiver<()>) {
     let _ = std::thread::Builder::new().name("lucent-apps".into()).spawn(move || {
         let own = unsafe { GetCurrentProcessId() };
-        let mut last: Option<Vec<AppEntry>> = None;
+        let mut last: Option<(Vec<AppEntry>, HashSet<String>)> = None;
         loop {
             note_foreground(own);
             let list = apps_enum::list_apps();
-            if last.as_ref() != Some(&list) {
-                last = Some(list.clone());
-                if proxy.send_event(UserEvent::Apps(list)).is_err() {
+            let attention = dock::attention::app_ids(&list);
+            if last.as_ref().is_none_or(|(l, a)| *l != list || *a != attention) {
+                last = Some((list.clone(), attention.clone()));
+                if proxy.send_event(UserEvent::Apps(list, attention)).is_err() {
                     return;
                 }
             }
@@ -1131,6 +1132,8 @@ struct App {
     bars: Vec<Bar>,
     gpus: Vec<Gpu>,
     apps: Vec<AppEntry>,
+    flashing_apps: HashSet<String>,
+    attention: Option<dock::attention::Hook>,
     /// Decoded icons, uploaded to every dock (one decode per icon whatever the number of monitors).
     icon_cache: lru::LruCache<String, Vec<Vec<u8>>>,
     requested: HashSet<String>,
@@ -1793,6 +1796,7 @@ impl App {
         if let Some(m) = &bar.dock.media {
             bar.renderer.set_media(m.w, m.h, &m.frames[self.media_due.map_or(0, |_| bar.dock.media_frame)].0);
         }
+        bar.dock.set_attention_apps(self.flashing_apps.clone());
         // Only upload icons used on this monitor. Widgets request their own pictures when painted.
         for key in bar.dock.set_apps(self.apps.clone()) {
             if let Some(mips) = self.icon_cache.get(&key) {
@@ -3293,6 +3297,11 @@ impl App {
         if new.desktop_double_click_icons != old.desktop_double_click_icons {
             lucent_core::win32::desktop_icons::set_double_click_enabled(new.desktop_double_click_icons);
         }
+        if new.app_attention_flash != old.app_attention_flash {
+            if let Some(hook) = &self.attention {
+                hook.set_enabled(new.app_attention_flash);
+            }
+        }
         if new.launch_at_login != old.launch_at_login {
             set_autostart(new.launch_at_login);
         }
@@ -3957,13 +3966,15 @@ impl ApplicationHandler<UserEvent> for App {
                     bar.redraw();
                 }
             }
-            UserEvent::Apps(list) => {
+            UserEvent::Apps(list, attention) => {
                 self.apps = list;
                 self.sync_media_monitor();
                 if dock::tray_pins::enabled(&self.settings.app_order) {
                     self.sync_tray_entries();
                 }
+                self.flashing_apps = attention;
                 for bar in &mut self.bars {
+                    bar.dock.set_attention_apps(self.flashing_apps.clone());
                     for key in bar.dock.set_apps(self.apps.clone()) {
                         match self.icon_cache.get(&key) {
                             Some(mips) => {
@@ -5017,6 +5028,11 @@ fn main() {
     shell::start_sentinel(proxy.clone());
     let watch = watch::start(proxy.clone());
     let (wake, wake_rx) = mpsc::channel();
+    let attention_wake = wake.clone();
+    let attention = dock::attention::Hook::new(move || { let _ = attention_wake.send(()); }).map_err(|err| lucent_core::win32::exit_log(&err)).ok();
+    if let Some(hook) = &attention {
+        hook.set_enabled(settings.app_attention_flash);
+    }
     start_apps_thread(proxy.clone(), wake_rx);
     let icons = start_icon_thread(proxy.clone());
     let pictures = start_picture_thread(proxy.clone());
@@ -5075,6 +5091,8 @@ fn main() {
         bars: Vec::new(),
         gpus: Vec::new(),
         apps: Vec::new(),
+        flashing_apps: HashSet::new(),
+        attention,
         icon_cache: lru::LruCache::new(std::num::NonZeroUsize::new(256).unwrap()),
         picture_cache: lru::LruCache::new(std::num::NonZeroUsize::new(lucent_render::PICTURE_LAYERS as usize).unwrap()),
         anims: HashMap::new(),

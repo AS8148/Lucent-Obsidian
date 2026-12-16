@@ -3,6 +3,7 @@ import type { Dictionary } from "../translations";
 export const ko: Dictionary = {
   "settings.desktopDoubleClickIcons": "바탕 화면의 빈 곳을 두 번 클릭하여 아이콘 표시 전환",
   "settings.dockSnap": "독을 화면 가장자리에 맞추기",
+  "settings.appAttentionFlash": "앱에서 주의를 요청하면 아이콘 깜박이기",
   "widget.day-timeline.name": "하루 타임라인",
   "widget.day-timeline.desc": "오늘 일정을 한 줄에, 지금 시각 표시와 함께",
   "widget.mic.name": "마이크",

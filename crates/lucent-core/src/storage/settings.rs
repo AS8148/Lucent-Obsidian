@@ -241,6 +241,7 @@ pub struct Settings {
     pub desktop_double_click_icons: bool,
     pub dock_snap: bool,
     pub floating_dock_anchor: Option<DockAnchor>,
+    pub app_attention_flash: bool,
     pub monitor: Option<String>,
     /// The screen was picked in Settings › Dock: the dock stays there instead of following the cursor to another
     /// screen's edge (auto-hide then reacts on that screen only). Off: it follows, as before.
@@ -443,6 +444,7 @@ impl Default for Settings {
             desktop_double_click_icons: false,
             dock_snap: true,
             floating_dock_anchor: None,
+            app_attention_flash: false,
             monitor: None,
             monitor_pinned: false,
             taskbar_mode: "completely_hidden".into(),

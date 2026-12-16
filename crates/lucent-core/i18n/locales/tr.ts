@@ -3,6 +3,7 @@ import type { Dictionary } from "../translations";
 export const tr: Dictionary = {
   "settings.desktopDoubleClickIcons": "Simgeleri göstermek veya gizlemek için masaüstünde boş bir yere çift tıkla",
   "settings.dockSnap": "Çubuğu ekran kenarına yasla",
+  "settings.appAttentionFlash": "Uygulamalar dikkat istediğinde simgeleri yanıp söndür",
   "widget.day-timeline.name": "Gün Çizelgesi",
   "widget.day-timeline.desc": "Bugünün etkinlikleri tek bir çizgide, şu anı gösteren işaretle",
   "widget.mic.name": "Mikrofon",

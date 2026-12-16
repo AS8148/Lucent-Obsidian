@@ -566,6 +566,7 @@ export const zh: Dictionary = {
   "settings.keysNotice": "密钥使用 Windows DPAPI 针对你的用户账户加密，除发送给你配置的服务商外，绝不会离开本机。",
   "settings.desktopDoubleClickIcons": "双击桌面空白处隐藏或显示图标",
   "settings.dockSnap": "程序坞自动吸附到屏幕边缘",
+  "settings.appAttentionFlash": "应用请求注意时闪动程序坞图标",
   "settings.aiLimits": "AI 用量上限",
   "settings.localCli": "使用本地 CLI 凭据",
   "settings.localCliHint": "未设置密钥时，读取 Claude Code (~/.claude)、Codex (~/.codex) 和 Gemini CLI (~/.gemini) 的登录信息",
