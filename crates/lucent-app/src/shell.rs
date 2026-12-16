@@ -25,6 +25,8 @@ pub enum Event {
     Quit,
     /// Explorer came back: hide its new taskbar again, register the bands again.
     TaskbarRecreated,
+    /// The screens changed or the session came back from Remote Desktop: place the docks and their bands again.
+    DisplayReturned,
     /// Another window took the foreground: the fullscreen check runs now.
     Foreground,
     /// A window changed size/zoom/minimize state: the dock watcher checks now.
@@ -163,6 +165,7 @@ pub fn start_sentinel<E: From<Event> + 'static + Send + std::fmt::Debug>(proxy: 
                 Event::Quit
             }
             SentinelEvent::TaskbarRecreated => Event::TaskbarRecreated,
+            SentinelEvent::DisplayReturned => Event::DisplayReturned,
             SentinelEvent::ForegroundChanged(_) => Event::Foreground,
             SentinelEvent::WindowStateChanged => Event::WindowState,
             SentinelEvent::Resumed => {
