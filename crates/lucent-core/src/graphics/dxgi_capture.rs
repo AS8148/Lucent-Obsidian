@@ -53,7 +53,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTPUT_DESC,
+    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTPUT_DESC,
     IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::Win32::Foundation::POINT;
@@ -61,6 +61,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowDisplayAffi
 use windows::core::Interface;
 
 use super::FrameBuffer;
+use crate::win32::{exit_log, from_wide, wide};
 
 /// Last logged AcquireNextFrame failure code (0 = none), so a failing loop logs once.
 static LAST_ERROR: AtomicI32 = AtomicI32::new(0);
@@ -907,6 +908,24 @@ impl Capture {
     }
 }
 
+/// A PC with two graphics cards only lets the one that drives the screen capture it, and Windows picks the card per
+/// program: ask for that one (« power saving », as in Windows' own graphics settings), from the next start on. A choice
+/// the user already made stays.
+fn prefer_the_screens_gpu() {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW};
+    use windows::core::{PCWSTR, w};
+    let Ok(exe) = std::env::current_exe() else { return };
+    let key = w!(r"Software\Microsoft\DirectX\UserGpuPreferences");
+    let (exe, value) = (wide(&exe.to_string_lossy()), wide("GpuPreference=1;"));
+    let asked = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key, PCWSTR(exe.as_ptr()), RRF_RT_REG_SZ, None, None, None).is_err()
+            && RegSetKeyValueW(HKEY_CURRENT_USER, key, PCWSTR(exe.as_ptr()), REG_SZ.0, Some(value.as_ptr() as *const _), (value.len() * 2) as u32).is_ok()
+    };
+    if asked {
+        exit_log("live glass: this graphics card cannot capture the screen, Lucent uses the screen's own card from the next start");
+    }
+}
+
 impl Screen {
     fn new(adapter: IDXGIAdapter1, output: IDXGIOutput1, desc: &DXGI_OUTPUT_DESC) -> Result<Screen, String> {
         if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
@@ -929,7 +948,12 @@ impl Screen {
             .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
             let device = device.ok_or("no D3D11 device")?;
             let context = context.ok_or("no D3D11 context")?;
-            let duplication = output.DuplicateOutput(&device).map_err(|e| format!("DuplicateOutput: {e}"))?;
+            let duplication = output.DuplicateOutput(&device).map_err(|e| {
+                if e.code() == DXGI_ERROR_UNSUPPORTED {
+                    prefer_the_screens_gpu();
+                }
+                format!("DuplicateOutput: {e} ({})", adapter.GetDesc1().map(|d| from_wide(&d.Description)).unwrap_or_default())
+            })?;
             let state = ScreenState { duplication: Some(duplication), fresh: true, dead: false, seq: 0, log: VecDeque::new(), latest: None, metadata: Vec::new() };
             Ok(Screen { device, context, output, desktop: desc.DesktopCoordinates, users: AtomicUsize::new(0), state: Mutex::new(state) })
         }

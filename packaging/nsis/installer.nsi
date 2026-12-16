@@ -246,6 +246,8 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINSTKEY}"
   ; The name Windows shows on the app's notifications (notify.rs).
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\com.ayoubyone.lucent-obsidian"
+  ; The graphics card asked for this exe (dxgi_capture.rs).
+  DeleteRegValue HKCU "Software\Microsoft\DirectX\UserGpuPreferences" "$INSTDIR\${BIN}"
 
   ; Settings, widgets and the taskbar state stay unless asked: an uninstall is not a reset. The shared « lucent » folder is the Tauri
   ; Lucent's too, so it is kept while that one is installed.

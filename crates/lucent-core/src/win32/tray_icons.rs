@@ -1254,8 +1254,9 @@ mod tests {
             eprintln!("tray: {} | overflow={} | self={} | icon={} | {}", t.name, t.is_hidden_overflow, t.is_self, t.icon_png.is_some(), t.exe);
         }
         // Listing must never reveal the tray or open an overflow. (The user may open the native
-        // flyout or move the mouse meanwhile: only transitions listing could cause are checked.)
-        assert_eq!(before.0, after.0, "Shell_TrayWnd visibility changed while listing");
+        // flyout or move the mouse, and a running dock may hide the taskbar again meanwhile: only
+        // transitions listing could cause are checked.)
+        assert!(before.0 || !after.0, "listing showed Shell_TrayWnd");
         assert!(before.1 || !after.1, "listing opened the hidden-icons flyout");
         assert!(before.2 || !after.2, "listing opened the legacy overflow window");
         let procs: HashSet<String> = processes().into_iter().map(|(_, p)| p).collect();
