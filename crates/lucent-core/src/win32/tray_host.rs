@@ -15,7 +15,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -422,25 +422,38 @@ fn ask_for_icons(real: HWND) {
     }
 }
 
-/// Last time each process was asked again (`ask_again`).
-static ASKED: Lazy<Mutex<std::collections::HashMap<u32, Instant>>> = Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
+/// When each process may be asked (again) (`ask_again`).
+static ASK_AT: Lazy<Mutex<std::collections::HashMap<u32, Instant>>> = Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
 
-/// A running app whose icon the host never heard (it missed the first ask, or was busy starting): its own windows are
-/// asked again, at most once a minute per process, so its right-click menu becomes reachable.
+/// Left alone this long first: a program that is still starting adds its icon by itself, and « the taskbar is new »
+/// in the middle of that can break its start.
+const ASK_AFTER: Duration = Duration::from_secs(15);
+const ASK_EVERY: Duration = Duration::from_secs(60);
+
+/// The processes to ask now.
+fn due(ask_at: &mut std::collections::HashMap<u32, Instant>, pids: &std::collections::HashSet<u32>, now: Instant) -> Vec<u32> {
+    // Forgotten a while after their last turn: the process ended or got its icon.
+    ask_at.retain(|_, at| now.duration_since(*at) < 5 * ASK_EVERY);
+    pids.iter()
+        .copied()
+        .filter(|pid| {
+            let at = ask_at.entry(*pid).or_insert(now + ASK_AFTER);
+            let due = now >= *at;
+            if due {
+                *at = now + ASK_EVERY;
+            }
+            due
+        })
+        .collect()
+}
+
+/// A running app whose icon the host never heard (it missed the first ask): its own windows are asked again, at most
+/// once a minute per process, so its right-click menu becomes reachable.
 pub fn ask_again(pids: &std::collections::HashSet<u32>) {
     if HOST.load(Ordering::SeqCst) == 0 || pids.is_empty() {
         return;
     }
-    let now = Instant::now();
-    let due: Vec<u32> = {
-        let mut asked = ASKED.lock();
-        asked.retain(|_, at| now.duration_since(*at).as_secs() < 60);
-        let due: Vec<u32> = pids.iter().copied().filter(|p| !asked.contains_key(p)).collect();
-        for p in &due {
-            asked.insert(*p, now);
-        }
-        due
-    };
+    let due = due(&mut ASK_AT.lock(), pids, Instant::now());
     if due.is_empty() {
         return;
     }
@@ -613,6 +626,13 @@ pub fn start(app: HostRef) {
 mod tests {
     use super::*;
     use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+
+    #[test]
+    fn a_starting_program_is_not_asked_for_its_icon() {
+        let (mut at, pids, t0) = (Default::default(), [7].into(), Instant::now());
+        let mut asked = |s: u64| due(&mut at, &pids, t0 + Duration::from_secs(s)) == [7];
+        assert_eq!([0, 5, 14, 15, 20, 74, 75].map(|s| asked(s)), [false, false, false, true, false, false, true]);
+    }
 
     fn blob(message: u32, flags: u32) -> Vec<u8> {
         let mut b = vec![0u8; 964];
