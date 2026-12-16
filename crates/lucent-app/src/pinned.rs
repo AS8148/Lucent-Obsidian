@@ -219,6 +219,66 @@ pub struct Pinned {
 /// The notch's battery chip (glyph + percent), CSS px wide.
 const BATT_W: f32 = 52.0;
 
+/// Keep a valid drop exactly as placed. Otherwise try the edges of the work area
+/// and of each occupied card, including a flush fit when the gutter won't fit.
+fn desk_position(work: RECT, card: RECT, occupied: &[RECT], gap: i32) -> (i32, i32) {
+    let (w, h) = (card.right - card.left, card.bottom - card.top);
+    let xmax = (work.right - w).max(work.left);
+    let ymax = (work.bottom - h).max(work.top);
+    let x = card.left.clamp(work.left, xmax);
+    let y = card.top.clamp(work.top, ymax);
+    let overlap = |x: i32, y: i32, pad: i32| -> i64 {
+        occupied.iter().map(|r| {
+            let dx = (x + w).min(r.right + pad) - x.max(r.left - pad);
+            let dy = (y + h).min(r.bottom + pad) - y.max(r.top - pad);
+            i64::from(dx.max(0)) * i64::from(dy.max(0))
+        }).sum()
+    };
+    if overlap(x, y, 0) == 0 {
+        return (x, y);
+    }
+    let mut xs = vec![x, work.left, xmax];
+    let mut ys = vec![y, work.top, ymax];
+    for r in occupied {
+        for pad in [gap, 0] {
+            xs.extend([r.left - w - pad, r.right + pad]);
+            ys.extend([r.top - h - pad, r.bottom + pad]);
+        }
+    }
+    // If the screen is full, minimize the covered area before travel distance.
+    xs.into_iter().filter(|&a| (work.left..=xmax).contains(&a))
+        .flat_map(|a| ys.iter().copied().map(move |b| (a, b)))
+        .filter(|&(_, b)| (work.top..=ymax).contains(&b))
+        .min_by_key(|&(a, b)| {
+            let distance = i64::from(a - x).pow(2) + i64::from(b - y).pow(2);
+            (overlap(a, b, 0), overlap(a, b, gap), distance)
+        })
+        .unwrap_or((x, y))
+}
+
+/// Run once after movement has settled, never during the native drag loop.
+pub fn settle_desktop(pins: &mut [Pinned]) {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    let mut occupied: Vec<_> = pins.iter().filter(|p| p.desk && p.save_at.is_none())
+        .map(|p| p.panel.card_screen()).collect();
+    for pin in pins.iter_mut().filter(|p| p.desk && p.save_at.is_some()) {
+        let panel = &mut pin.panel;
+        let card = panel.card_screen();
+        // On a screen that is off or unplugged: its place is kept for when it comes back.
+        let monitor = unsafe { MonitorFromRect(&card, MONITOR_DEFAULTTONULL) };
+        if monitor.is_invalid() {
+            continue;
+        }
+        if let Some((work, _)) = crate::overlay::areas(monitor) {
+            let pos = desk_position(work, card, &occupied, (12.0 * panel.scale).round() as i32);
+            if pos != panel.pos {
+                panel.place(pos);
+            }
+        }
+        occupied.push(panel.card_screen());
+    }
+}
+
 impl Pinned {
     pub fn new(event_loop: &ActiveEventLoop, gpus: &mut Vec<Gpu>, saved: &Saved, size: &Size, lang: Lang, exclude: bool) -> Result<Pinned, String> {
         let widget = widgets::make(&saved.item.widget).ok_or_else(|| format!("unknown widget {}", saved.item.widget))?;
@@ -241,6 +301,9 @@ impl Pinned {
         let pages = saved.pages.iter().filter_map(|it| Some((it.clone(), widgets::make(&it.widget)?))).collect();
         let pc_battery = lucent_core::win32::power::has_battery();
         let mut p = Pinned { panel, item: saved.item.clone(), widget, press: None, save_at: None, wake: None, cover: None, big: false, notch: false, desk: saved.desk, hover: false, grow: 0.0, step_at: Instant::now(), rest: (0.0, 0.0), pages, pc_battery, locked: saved.locked, tab: 0, shelf: widgets::make("shelf").expect("the shelf widget exists"), slots: Vec::new(), tile: (0.0, 0.0), slot_ws: Vec::new(), slot_h: SLOT_H, drag_page: None, keys: [0.0; 4], lyrics_asked: String::new(), sings: false, lyric_on: String::new(), lyric_prev: String::new(), lyric_at: None };
+        if saved.desk {
+            p.save_at = Some(Instant::now() + Duration::from_millis(80));
+        }
         if saved.notch {
             p.set_notch(true, size);
         }
@@ -843,6 +906,7 @@ impl Pinned {
             ui.close_flyout = false;
         });
         if let Some(c) = want.filter(|c| (c.0 - self.panel.card.0).abs() > 0.5 || (c.1 - self.panel.card.1).abs() > 0.5) {
+            self.save_at = Some(Instant::now() + Duration::from_millis(80));
             self.panel.resize(c);
             self.panel.redraw();
         }
@@ -952,5 +1016,36 @@ mod tests {
         assert_eq!(slot_at(&slots, 400.0), Some(1));
         assert_eq!(slot_at(&slots, 2000.0), Some(2));
         assert_eq!(slot_at(&[], 10.0), None);
+    }
+
+    fn rect(left: i32, top: i32, w: i32, h: i32) -> RECT {
+        RECT { left, top, right: left + w, bottom: top + h }
+    }
+
+    #[test]
+    fn calendar_restores_inside_the_screen_clear_of_the_photo() {
+        let work = rect(0, 0, 2560, 1440);
+        let photo = rect(2180, 40, 240, 240);
+        let calendar = rect(2180, 88, 668, 364);
+        let pos = desk_position(work, calendar, &[photo], 12);
+        assert_eq!(pos, (1892, 292));
+        assert_eq!(desk_position(work, rect(pos.0, pos.1, 668, 364), &[photo], 12), pos);
+    }
+
+    #[test]
+    fn desktop_drop_respects_secondary_work_area_and_manual_positions() {
+        let work = rect(-1920, 30, 1920, 1000);
+        assert_eq!(desk_position(work, rect(-2100, 0, 360, 360), &[], 18), (-1920, 30));
+        assert_eq!(desk_position(work, rect(-50, 900, 360, 360), &[], 18), (-360, 670));
+        assert_eq!(desk_position(work, rect(-650, 95, 360, 360), &[rect(-289, 95, 150, 150)], 18), (-650, 95));
+    }
+
+    #[test]
+    fn desktop_finds_tight_spaces_and_handles_oversized_cards() {
+        let work = rect(0, 0, 600, 400);
+        let taken = [rect(0, 0, 300, 400), rect(300, 0, 300, 200)];
+        assert_eq!(desk_position(work, rect(30, 20, 300, 200), &taken, 12), (300, 200));
+        assert_eq!(desk_position(work, rect(125, 125, 668, 450), &taken, 12), (0, 0));
+        assert_eq!(desk_position(work, rect(0, 0, 400, 400), &taken[..1], 12), (200, 0));
     }
 }
