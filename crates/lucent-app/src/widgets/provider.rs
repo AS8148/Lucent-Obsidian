@@ -40,7 +40,7 @@ impl View<'_> {
 /// the row that configures the provider.
 pub fn state_tile(ui: &mut Ui, r: [f32; 4], span: Span, id: &str, mark: Mark, name: &str, v: &View) {
     let cx = ui.cx;
-    let loading = v.status == "loading";
+    let loading = matches!(v.status, "loading" | "refreshing");
     if ui.card(r, !loading) {
         if v.status == "unconfigured" {
             ui.act(Act::Setup(id.to_string()));

@@ -109,15 +109,9 @@ impl Automations {
                 continue;
             }
             if !self.fired.once(&format!("restored:{id}:{key}:{at}"), now) { continue; }
-            let zh = lang == Lang::Zh;
-            let label = match (zh, text(t, "label")) {
-                (true, "Weekly") => "每周",
-                (true, "Session" | "5h") => "5 小时",
-                (_, label) => label,
-            };
-            let available = ((100.0 - used) * 10.0).floor() / 10.0;
-            let line = if zh { format!("{name} · {label} 可用 {available}%") }
-                       else { format!("{name} · {label} · {available}% left") };
+            let label = ui_dyn(lang, &format!("tier.{key}")).unwrap_or(text(t, "label"));
+            let left = ui_fill(lang, "ai.left", &[("amount", &format::percent(lang, 100.0 - used))]);
+            let line = format!("{name} · {label} · {left}");
             self.pending.push((id, name, line));
             self.reset_due.get_or_insert_with(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
         }
@@ -132,15 +126,8 @@ impl Automations {
             if !names.contains(&name) { names.push(name); }
             lines.push(line);
         }
-        let zh = lang == Lang::Zh;
-        let title = if zh { "AI 额度已恢复" } else { "AI quota restored" };
-        let detail = match lines.len() {
-            0 => return None,
-            1 => lines.pop()?,
-            n if zh => format!("{} · 共 {n} 项", names.join("、")),
-            n => format!("{} · {n} limits", names.join(", ")),
-        };
-        Some(Toast::new("ai-restored", "success", title, Some(detail)).lasting(5_000))
+        let detail = if lines.len() > 1 { names.join(", ") } else { lines.pop()? };
+        Some(Toast::new("ai-restored", "success", ui(lang, "settings.aiQuotaRestored"), Some(detail)).lasting(5_000))
     }
 
     /// AI quota warnings for one provider's usage data (`onAiUsage`): one toast per level per reset window, or one
@@ -339,13 +326,13 @@ mod tests {
 
     #[test]
     fn quota_reset_defaults_and_saved_preferences() {
-        assert!(Settings::default().automations.ai_reset.sound);
+        assert!(!Settings::default().automations.ai_reset.sound, "silent until asked for");
         let (mut old, _) = Settings::parse(r#"{"altTab":true}"#);
         assert!(old.alt_tab && old.automations.ai_reset.enabled);
         old.automations.ai_reset.glm = false;
-        old.automations.ai_reset.sound = false;
+        old.automations.ai_reset.sound = true;
         let (saved, _) = Settings::parse(&serde_json::to_string(&old).unwrap());
-        assert!(saved.alt_tab && !saved.automations.ai_reset.glm && !saved.automations.ai_reset.sound);
+        assert!(saved.alt_tab && !saved.automations.ai_reset.glm && saved.automations.ai_reset.sound);
     }
 
     fn usage(id: &str, p: f64, end: i64) -> Value {
@@ -386,7 +373,7 @@ mod tests {
         }
         let t = a.take_reset(&s, Lang::Zh).unwrap();
         assert_eq!(t.duration_ms, Some(5000));
-        assert_eq!(t.subtitle.unwrap(), "Claude、Codex、Gemini、GLM、Antigravity · 共 5 项");
+        assert_eq!(t.subtitle.unwrap(), "Claude, Codex, Gemini, GLM, Antigravity");
         assert!(a.take_reset(&s, Lang::Zh).is_none() && a.reset_due.is_none());
     }
 

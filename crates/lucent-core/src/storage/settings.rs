@@ -31,7 +31,7 @@ pub struct AiResetRule {
 
 impl Default for AiResetRule {
     fn default() -> Self {
-        Self { enabled: true, sound: true, claude: true, chatgpt: true, gemini: true, antigravity: true, glm: true }
+        Self { enabled: true, sound: false, claude: true, chatgpt: true, gemini: true, antigravity: true, glm: true }
     }
 }
 
