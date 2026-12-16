@@ -4098,23 +4098,13 @@ impl ApplicationHandler<UserEvent> for App {
                     t.explorer_restarted();
                 }
             }
-            UserEvent::Shell(shell::Event::DisplayReturned) => {
-                lucent_core::win32::exit_log("lucent-obsidian: screens changed or session back, docks placed again");
-                // As after an Explorer restart: the taskbar hidden again and every band registered again.
-                if let Some(t) = &self.taskbar {
+            UserEvent::Shell(shell::Event::SessionReturned) => {
+                // The screens as after waking up, and the taskbar and the reserved bands as after an Explorer restart.
+                self.rebuild_at = Some(Instant::now() + Duration::from_secs(2));
+                if let Some(t) = &mut self.taskbar {
                     t.explorer_restarted();
+                    t.screens_changed(true);
                 }
-                if let Err(e) = self.sync_bars(event_loop) {
-                    self.error = Some(e);
-                    self.quit(event_loop, concat!("main.rs:", line!()));
-                    return;
-                }
-                for bar in &mut self.bars {
-                    if !bar.full && !bar.auto_hidden && !bar.visible() {
-                        bar.show();
-                    }
-                }
-                self.watch.poke();
             }
             UserEvent::Shell(shell::Event::Foreground) => {
                 switcher::note_foreground();

@@ -27,9 +27,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
     SetLayeredWindowAttributes, ShowWindow, SW_SHOWNOACTIVATE, DestroyWindow, PostThreadMessageW,
     WM_QUIT, WM_DEVICECHANGE, DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE,
-    WM_POWERBROADCAST, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APP,
+    WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APP,
 };
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification};
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification, UnregisterPowerSettingNotification};
 
 use super::brightness;
@@ -56,9 +57,8 @@ pub enum SentinelEvent {
     /// WM_CLOSE (e.g. a graceful `taskkill`): restore and quit the whole app.
     CloseRequested,
     TaskbarRecreated,
-    /// The screens changed (WM_DISPLAYCHANGE) or the session came back to this PC after Remote Desktop or a lock: the
-    /// docks are placed again and their bands registered again.
-    DisplayReturned,
+    /// The session moved to a Remote Desktop screen, or back to this PC.
+    SessionReturned,
     /// A volume arrived or left (WM_DEVICECHANGE): the USB widget re-lists its drives.
     DevicesChanged,
     /// The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent.
@@ -190,13 +190,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(1)
         }
-        // WM_DISPLAYCHANGE, and WM_WTSSESSION_CHANGE for console connect (1), remote connect (3) and unlock (8).
-        0x007E => {
-            dispatch(SentinelEvent::DisplayReturned);
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-        }
-        0x02B1 if matches!(wparam.0, 1 | 3 | 8) => {
-            dispatch(SentinelEvent::DisplayReturned);
+        // Console connect (1) and remote connect (3): the watcher already follows the screens themselves.
+        WM_WTSSESSION_CHANGE if matches!(wparam.0, 1 | 3) => {
+            dispatch(SentinelEvent::SessionReturned);
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -322,8 +318,8 @@ pub fn start(callback: Callback) {
             };
 
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
-            // Remote Desktop and lock/unlock: without it a dock that lost its band while the session was away stays off.
-            let _ = windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(hwnd, windows::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION);
+            // Remote Desktop: without it a dock that lost its band while the session was away stays off.
+            let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
             if let Err(err) = RegisterHotKey(
@@ -402,6 +398,7 @@ pub fn start(callback: Callback) {
                 }
             }
             HWND_SENTINEL.store(0, Ordering::SeqCst);
+            let _ = WTSUnRegisterSessionNotification(hwnd);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_RESTORE_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SEARCH_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_REPORT_ID);
