@@ -382,9 +382,79 @@ impl UiPipeline {
     }
 }
 
+/// Does this device draw? One white rectangle on a small off-screen target (`shared`: its BGRA pipeline), read back.
+/// None: no answer in time, or the read failed.
+pub(crate) fn draws(device: &wgpu::Device, queue: &wgpu::Queue, shared: &Shared) -> Option<bool> {
+    const W: u32 = 64; // 256 bytes a row, as a copy to a buffer wants it
+    const H: u32 = 8;
+    let mut ui = UiPipeline::new(device, queue, shared);
+    ui.prepare(device, queue, [W as f32, H as f32], &[Quad::new(0.0, 0.0, W as f32, H as f32, [1.0; 4])]);
+    let size = wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 };
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("draw check"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let read = device.create_buffer(&wgpu::BufferDescriptor { label: Some("draw check"), size: (W * H * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("draw check"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        ui.draw(&mut pass, 0..1);
+    }
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: None } },
+        size,
+    );
+    let index = queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    read.map_async(wgpu::MapMode::Read, .., move |r| {
+        let _ = tx.send(r.is_ok());
+    });
+    device.poll(wgpu::PollType::Wait { submission_index: index, timeout: Some(std::time::Duration::from_secs(2)) }).ok()?;
+    if !rx.try_recv().ok()? {
+        return None;
+    }
+    let drawn = read.get_mapped_range(..).ok()?.iter().any(|&b| b != 0);
+    read.unmap();
+    Some(drawn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a Windows DX12 adapter"]
+    fn every_adapter_of_this_pc_passes_the_draw_check() {
+        let instance = crate::instance();
+        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+        assert!(!adapters.is_empty());
+        for adapter in adapters {
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+            let shared = Shared::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+            let at = std::time::Instant::now();
+            let drawn = draws(&device, &queue, &shared);
+            println!("{}: {drawn:?} in {:?}", adapter.get_info().name, at.elapsed());
+            assert_eq!(drawn, Some(true), "{}", adapter.get_info().name);
+        }
+    }
 
     #[test]
     #[ignore = "requires a Windows DX12 adapter"]

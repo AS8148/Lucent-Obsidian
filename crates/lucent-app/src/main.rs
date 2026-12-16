@@ -1781,8 +1781,11 @@ impl App {
         } else {
             body
         };
-        if gpu.is_software && self.body == Body::Live {
-            self.body = Body::Solid;
+        if gpu.is_software {
+            if self.body == Body::Live {
+                self.body = Body::Solid;
+            }
+            lucent_core::win32::os::set_eco_setting(true);
         }
         if !self.genie_installed && !self.options.cpu_genie && !gpu.is_software {
             self.genie_installed = true;
@@ -2094,6 +2097,11 @@ impl App {
             bar.sync_hit(i, &self.watch);
             bar.redraw();
         }
+    }
+
+    /// The bars are drawn by the processor: no graphics card here can.
+    fn software(&self) -> bool {
+        self.gpus.iter().any(|g| g.is_software)
     }
 
     /// Live glass <-> theme surface, or snapshot mode on / off, on the docks as they are (no new windows).
@@ -3442,6 +3450,9 @@ impl App {
 
         let body = if self.options.test_pill { Body::Pure } else { shared_body(&new, &self.screen_settings, dxgi_capture::live_supported()) };
         let gpu_changed = new.gpu_preference != old.gpu_preference;
+        // No live glass on Windows' software renderer (`create_bar` turns it off): any setting changed brought it back,
+        // and the processor drew every frame of it (#160).
+        let body = if body == Body::Live && !gpu_changed && self.software() { Body::Solid } else { body };
         let style_changed = new.theme != old.theme;
         let rebuild = body != self.body || gpu_changed || new.capture_visible != old.capture_visible || new.dock_all_monitors != old.dock_all_monitors || new.glass_all_monitors != old.glass_all_monitors;
         // « Visible dans les captures » / « Mode clair » with the same docks: switch the glass in place. Rebuilding the
@@ -3557,7 +3568,7 @@ impl App {
             }
         }
         if new.eco_mode != old.eco_mode {
-            lucent_core::win32::os::set_eco_setting(new.eco_mode);
+            lucent_core::win32::os::set_eco_setting(new.eco_mode || self.software());
         }
         if new.search_hotkey != old.search_hotkey {
             lucent_core::win32::sentinel::set_search_hotkey(new.search_hotkey);

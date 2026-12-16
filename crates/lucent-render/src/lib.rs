@@ -285,6 +285,28 @@ pub struct Gpu {
     ui_cache: std::sync::Arc<[std::sync::OnceLock<ui::Shared>; 2]>,
 }
 
+fn watch_errors(device: &wgpu::Device) {
+    // wgpu's default answer to an error is a panic, which took the whole bar down (« Out of Memory » behind a game):
+    // the error is written down and the next frame tries again.
+    device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| {
+        let line = format!("lucent-obsidian: GPU error: {e}");
+        eprintln!("{line}");
+        static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if let Some(log) = ERROR_LOG.get().filter(|_| LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20) {
+            log(&line);
+        }
+    }));
+    // A lost device draws nothing forever: the bar stayed invisible after sleep while Lucent kept the Win key.
+    device.set_device_lost_callback(|reason, msg| {
+        if reason == wgpu::DeviceLostReason::Unknown {
+            DEVICE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(log) = ERROR_LOG.get() {
+                log(&format!("lucent-obsidian: GPU device lost: {msg}"));
+            }
+        }
+    });
+}
+
 impl Gpu {
     /// The GPU for `surface` (from `instance()`): `scanout`, the PCI (vendor, device) of the GPU driving the window's
     /// monitor, when that adapter can present to it, else the low-power default.
@@ -350,6 +372,7 @@ impl Gpu {
         }
         let mut errors = Vec::new();
         let mut found = None;
+        let mut blank = None;
         'adapters: for adapter in candidates {
             // DX12 sizes its shader-visible view heap from max_non_sampler_bindings (default 1 000 000 descriptors,
             // tens of MB of committed memory); the docks bind a few dozen each. Some drivers refuse that reduced
@@ -358,42 +381,37 @@ impl Gpu {
             for limits in [reduced, adapter.limits()] {
                 match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("lucent"), required_limits: limits, memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() })) {
                     Ok((device, queue)) => {
-                        found = Some((adapter, device, queue));
+                        watch_errors(&device);
+                        let ui = ui::Shared::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+                        let software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+                        // Some old cards take every command and draw nothing: a bar with no icon on it, or no bar at all
+                        // (#133, #141). Tried on one rectangle, off screen; kept only if nothing else draws either.
+                        if !software && ui::draws(&device, &queue, &ui) == Some(false) {
+                            let line = format!("{}: accepts Direct3D 12 and draws nothing", adapter.get_info().name);
+                            if let Some(log) = ERROR_LOG.get() {
+                                log(&format!("lucent-obsidian: {line}"));
+                            }
+                            errors.push(line);
+                            blank.get_or_insert((adapter, device, queue, ui));
+                            continue 'adapters;
+                        }
+                        found = Some((adapter, device, queue, ui));
                         break 'adapters;
                     }
                     Err(e) => errors.push(format!("{}: {e}", adapter.get_info().name)),
                 }
             }
         }
-        let Some((adapter, device, queue)) = found else {
+        let Some((adapter, device, queue, ui)) = found.or(blank) else {
             return Err(if errors.is_empty() { "no DX12 adapter can draw on this screen".into() } else { format!("request_device: {}", errors.join("; ")) });
         };
-        // wgpu's default answer to an error is a panic, which took the whole bar down (« Out of Memory » behind a game):
-        // the error is written down and the next frame tries again.
-        device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| {
-            let line = format!("lucent-obsidian: GPU error: {e}");
-            eprintln!("{line}");
-            static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if let Some(log) = ERROR_LOG.get().filter(|_| LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20) {
-                log(&line);
-            }
-        }));
-        // A lost device draws nothing forever: the bar stayed invisible after sleep while Lucent kept the Win key.
-        device.set_device_lost_callback(|reason, msg| {
-            if reason == wgpu::DeviceLostReason::Unknown {
-                DEVICE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
-                if let Some(log) = ERROR_LOG.get() {
-                    log(&format!("lucent-obsidian: GPU device lost: {msg}"));
-                }
-            }
-        });
         if !errors.is_empty() {
             eprintln!("lucent-obsidian: GPU fallback to {} after: {}", adapter.get_info().name, errors.join("; "));
         }
         let info = adapter.get_info();
         let is_software = info.device_type == wgpu::DeviceType::Cpu;
         let text_cache = glyphon::Cache::new(&device);
-        let ui_cache = Default::default();
+        let ui_cache = std::sync::Arc::new([std::sync::OnceLock::from(ui), std::sync::OnceLock::new()]);
         Ok(Gpu { text_cache, ui_cache, instance: instance.clone(), ids: (info.vendor, info.device), choice, avoided, adapter, device, queue, is_software })
     }
 
