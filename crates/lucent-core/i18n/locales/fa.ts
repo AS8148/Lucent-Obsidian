@@ -5,6 +5,8 @@ export const fa: Dictionary = {
   "widget.day-timeline.name": "خط زمانی روز",
   "widget.day-timeline.desc": "رویدادهای امروز روی یک خط، با نشانگر زمان حال",
   "widget.mic.name": "میکروفون",
+  "settings.aiQuotaRestored": "سهمیهٔ هوش مصنوعی بازیابی شد",
+  "settings.aiQuotaSound": "صدای اعلان",
   "widget.mic.desc": "قطع صدا، سطح زنده و برنامه‌ای که گوش می‌دهد",
   "widget.top-cpu.name": "بیشترین پردازنده",
   "widget.top-cpu.desc": "برنامه‌هایی که الان بیشترین پردازنده را مصرف می‌کنند",

@@ -5,6 +5,8 @@ export const es: Dictionary = {
   "widget.day-timeline.name": "Línea del día",
   "widget.day-timeline.desc": "Los eventos de hoy en una línea, con un marcador del momento actual",
   "widget.mic.name": "Micrófono",
+  "settings.aiQuotaRestored": "Cuota de IA restablecida",
+  "settings.aiQuotaSound": "Sonido de notificación",
   "widget.mic.desc": "Silenciar, nivel en vivo y qué app está escuchando",
   "widget.top-cpu.name": "Top CPU",
   "widget.top-cpu.desc": "Las apps que más procesador usan ahora mismo",

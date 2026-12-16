@@ -5,6 +5,8 @@ export const nl: Dictionary = {
   "widget.day-timeline.name": "Dagtijdlijn",
   "widget.day-timeline.desc": "De afspraken van vandaag op een lijn, met een markering voor nu",
   "widget.mic.name": "Microfoon",
+  "settings.aiQuotaRestored": "AI-tegoed hersteld",
+  "settings.aiQuotaSound": "Meldingsgeluid",
   "widget.mic.desc": "Dempknop, live niveau en welke app meeluistert",
   "widget.top-cpu.name": "Top-CPU",
   "widget.top-cpu.desc": "De apps die nu de meeste processorkracht gebruiken",

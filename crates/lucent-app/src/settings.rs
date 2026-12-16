@@ -1404,6 +1404,14 @@ fn build() -> Table {
     b.sec(K("settings.rule1"), Some("settings.rule1Desc"));
     b.row(K("common.enabled"), None, Ctl::Rule("preMeetingPause", |s| s.automations.pre_meeting_pause.enabled, |s, v| s.automations.pre_meeting_pause.enabled = v));
     b.row(K("settings.minutesBefore"), None, Ctl::Text(number!("2", 0, 120, u32, automations.pre_meeting_pause.minutes)));
+    b.sec(K("settings.aiQuotaRestored"), None);
+    b.row(K("common.enabled"), None, toggle!(automations.ai_reset.enabled));
+    b.row(K("settings.aiQuotaSound"), None, toggle!(automations.ai_reset.sound));
+    b.row(Raw("Claude"), None, toggle!(automations.ai_reset.claude));
+    b.row(Raw("ChatGPT"), None, toggle!(automations.ai_reset.chatgpt));
+    b.row(Raw("Gemini"), None, toggle!(automations.ai_reset.gemini));
+    b.row(Raw("Antigravity"), None, toggle!(automations.ai_reset.antigravity));
+    b.row(Raw("GLM (Z.ai)"), None, toggle!(automations.ai_reset.glm));
     b.sec(K("settings.rule2"), Some("settings.rule2Desc"));
     b.row(K("common.enabled"), None, Ctl::Rule("aiLimitWarning", |s| s.automations.ai_limit_warning.enabled, |s, v| s.automations.ai_limit_warning.enabled = v));
     b.row(

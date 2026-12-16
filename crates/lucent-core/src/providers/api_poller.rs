@@ -137,16 +137,25 @@ fn epoch_to_iso(secs: f64) -> Option<String> {
 // AI usage
 // ---------------------------------------------------------------------------------------------
 
+// Preserve the widget's existing fallback, but never use it as proof of a reset.
+fn usage_tier(key: &str, label: &str, used: Option<f64>, reset: Option<String>, window: Option<f64>) -> Value {
+    let mut data = tier(key, label, used.unwrap_or(0.0), reset, window);
+    if !used.is_some_and(|p| (0.0..=100.0).contains(&p)) {
+        data["usageMissing"] = json!(true);
+    }
+    data
+}
+
 fn parse_claude_usage(v: &Value) -> Value {
     let mut tiers = Vec::new();
     for (key, label) in [("five_hour", "Session"), ("seven_day", "Weekly"), ("seven_day_opus", "Opus")] {
         if let Some(t) = v.get(key).filter(|t| !t.is_null()) {
-            let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
+            let pct = t.get("utilization").and_then(num);
             let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
             let window = if key == "five_hour" { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
-            tiers.push(tier(key, label, pct, resets, Some(window)));
+            tiers.push(usage_tier(key, label, pct, resets, Some(window)));
         } else if key == "seven_day_opus" {
-            tiers.push(tier(key, label, 0.0, None, Some(7.0 * 86400.0)));
+            tiers.push(usage_tier(key, label, None, None, Some(7.0 * 86400.0)));
         }
     }
     json!({ "provider": "Claude", "plan": home_file(".claude/.credentials.json").and_then(|c| claude_plan(&c)), "tiers": tiers })
@@ -244,7 +253,7 @@ async fn fetch_chatgpt(ctx: &Ctx) -> R<Outcome> {
     let mut tiers = Vec::new();
     for key in ["primary_window", "secondary_window"] {
         let Some(w) = path(&v, &format!("rate_limit.{key}")).filter(|w| !w.is_null()) else { continue };
-        let pct = w.get("used_percent").and_then(num).unwrap_or(0.0);
+        let pct = w.get("used_percent").and_then(num);
         let window = w.get("limit_window_seconds").and_then(num);
         let reset = w
             .get("reset_at")
@@ -261,7 +270,7 @@ async fn fetch_chatgpt(ctx: &Ctx) -> R<Outcome> {
             _ if key == "primary_window" => "5h",
             _ => "Weekly",
         };
-        tiers.push(tier(key, label, pct, reset, window));
+        tiers.push(usage_tier(key, label, pct, reset, window));
     }
     if tiers.is_empty() {
         return Err("usage response contained no rate-limit windows".into());
@@ -333,6 +342,7 @@ async fn fetch_gemini(ctx: &Ctx) -> R<Outcome> {
     .map_err(gemini_error)?;
     let buckets = v.get("buckets").and_then(|b| b.as_array()).cloned().unwrap_or_default();
     let mut best: HashMap<&str, (f64, Option<String>)> = HashMap::new();
+    let mut incomplete = std::collections::HashSet::new();
     for b in &buckets {
         let model = b.get("modelId").and_then(|m| m.as_str()).unwrap_or("").to_ascii_lowercase();
         let family = if model.contains("pro") {
@@ -342,7 +352,12 @@ async fn fetch_gemini(ctx: &Ctx) -> R<Outcome> {
         } else {
             continue;
         };
-        let remaining = b.get("remainingFraction").and_then(num).unwrap_or(1.0);
+        let fraction = b.get("remainingFraction").and_then(num);
+        // A missing bucket could have been the most used model in the family.
+        if !fraction.is_some_and(|f| (0.0..=1.0).contains(&f)) {
+            incomplete.insert(family);
+        }
+        let remaining = fraction.unwrap_or(1.0);
         let used = (1.0 - remaining) * 100.0;
         let reset = b.get("resetTime").and_then(|r| r.as_str()).map(String::from);
         let entry = best.entry(family).or_insert((used, reset.clone()));
@@ -356,7 +371,11 @@ async fn fetch_gemini(ctx: &Ctx) -> R<Outcome> {
     let mut tiers = Vec::new();
     for (key, label) in [("pro", "Pro"), ("flash", "Flash")] {
         if let Some((used, reset)) = best.get(key) {
-            tiers.push(tier(key, label, *used, reset.clone(), Some(86400.0)));
+            let mut data = tier(key, label, *used, reset.clone(), Some(86400.0));
+            if incomplete.contains(key) {
+                data["usageMissing"] = json!(true);
+            }
+            tiers.push(data);
         }
     }
     Ok(Outcome::Data(json!({ "provider": "Gemini", "plan": Value::Null, "tiers": tiers })))
@@ -414,11 +433,11 @@ async fn fetch_glm(ctx: &Ctx) -> R<Outcome> {
     let mut tiers = Vec::new();
     for l in &limits {
         let kind = l.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let pct = l.get("percentage").and_then(num).unwrap_or(0.0);
+        let pct = l.get("percentage").and_then(num);
         let reset = l.get("nextResetTime").and_then(num).filter(|ms| *ms > 0.0).and_then(|ms| epoch_to_iso(ms / 1000.0));
         match kind {
-            "TOKENS_LIMIT" => tiers.push(tier("tokens", "5h", pct, reset, Some(5.0 * 3600.0))),
-            "TIME_LIMIT" => tiers.push(tier("mcp", "MCP", pct, reset, None)),
+            "TOKENS_LIMIT" => tiers.push(usage_tier("tokens", "5h", pct, reset, Some(5.0 * 3600.0))),
+            "TIME_LIMIT" => tiers.push(usage_tier("mcp", "MCP", pct, reset, None)),
             _ => {}
         }
     }
@@ -1313,7 +1332,49 @@ async fn fetch_one(ctx: &Ctx, id: &str) -> R<Outcome> {
 
 const WEATHER_CACHE_KEY: &str = "weather_cache";
 
+// Automatic and manual reads share one in-flight slot per AI provider.
+static IN_FLIGHT: Lazy<Mutex<std::collections::HashSet<String>>> = Lazy::new(Default::default);
+
+struct Flight<'a>(&'a str);
+
+impl<'a> Flight<'a> {
+    fn start(id: &'a str) -> Option<Self> {
+        IN_FLIGHT.lock().insert(id.to_owned()).then(|| Self(id))
+    }
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        IN_FLIGHT.lock().remove(self.0);
+    }
+}
+
+fn is_ai(id: &str) -> bool {
+    accounts::ai(id).is_some()
+}
+
 pub async fn refresh(app: &HostRef, id: &str) -> ProviderResult {
+    refresh_impl(app, id, false).await
+}
+
+pub async fn retry(app: &HostRef, id: &str) {
+    refresh_impl(app, id, true).await;
+}
+
+async fn refresh_impl(app: &HostRef, id: &str, manual: bool) -> ProviderResult {
+    let ai = is_ai(id);
+    let _flight = if ai {
+        let guard = Flight::start(id);
+        let previous = CACHE.lock().get(id).and_then(|p| p.data.clone());
+        if manual || previous.is_none() {
+            let progress = ProviderResult::new(id, "refreshing", previous, None);
+            app.emit("provider:update", serde_json::to_value(&progress).unwrap_or_default());
+            if guard.is_none() { return progress; }
+        } else if guard.is_none() {
+            return ProviderResult::new(id, "refreshing", previous, None);
+        }
+        guard
+    } else { None };
     let settings = app.settings();
     let result = if settings.simulation {
         match simulate(id, &settings) {
@@ -1328,7 +1389,13 @@ pub async fn refresh(app: &HostRef, id: &str) -> ProviderResult {
         }
     } else {
         let ctx = Ctx { app: app.clone(), settings };
-        match fetch_one(&ctx, id).await {
+        let fetched = if ai {
+            tokio::time::timeout(Duration::from_secs(45), fetch_one(&ctx, id))
+                .await.unwrap_or_else(|_| Err("quota timeout".into()))
+        } else {
+            fetch_one(&ctx, id).await
+        };
+        match fetched {
             Ok(Outcome::Data(data)) => ProviderResult::new(id, "ok", Some(data), None),
             Ok(Outcome::Unconfigured(hint)) => ProviderResult::new(id, "unconfigured", None, Some(hint)),
             Err(err) => {
@@ -1378,6 +1445,42 @@ pub async fn run(app: HostRef) {
             } else if minute % 30 == 0 {
                 refresh(&app, "weather").await;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod quota_reset_tests {
+    use super::*;
+
+    #[test]
+    fn retry_is_single_flight_per_product_and_releases_on_cancel() {
+        let flight = Flight::start("test-primary").unwrap();
+        assert!(Flight::start("test-primary").is_none());
+        assert!(Flight::start("test-other").is_some());
+        assert!(Flight::start("test-primary").is_none());
+        drop(flight);
+        assert!(Flight::start("test-primary").is_some());
+    }
+
+    #[test]
+    fn absent_usage_is_not_an_explicit_zero() {
+        let data = parse_claude_usage(&json!({
+            "five_hour": {"resets_at": "2026-12-14T00:00:00Z"},
+            "seven_day": {"utilization": 0}
+        }));
+        let tiers = &data["tiers"];
+        assert_eq!(tiers[0]["percent"], 0.0);
+        assert_eq!(tiers[0]["usageMissing"], true);
+        assert_eq!(tiers[1]["percent"], 0.0);
+        assert!(tiers[1].get("usageMissing").is_none());
+        assert_eq!(tiers[2]["usageMissing"], true);
+    }
+
+    #[test]
+    fn out_of_range_usage_cannot_confirm_recovery() {
+        for value in [None, Some(-1.0), Some(101.0), Some(f64::NAN)] {
+            assert_eq!(usage_tier("tokens", "5h", value, None, None)["usageMissing"], true);
         }
     }
 }

@@ -5,6 +5,8 @@ export const tr: Dictionary = {
   "widget.day-timeline.name": "Gün Çizelgesi",
   "widget.day-timeline.desc": "Bugünün etkinlikleri tek bir çizgide, şu anı gösteren işaretle",
   "widget.mic.name": "Mikrofon",
+  "settings.aiQuotaRestored": "Yapay zekâ kotası yenilendi",
+  "settings.aiQuotaSound": "Bildirim sesi",
   "widget.mic.desc": "Sessize alma, canlı seviye ve hangi uygulamanın dinlediği",
   "widget.top-cpu.name": "En Çok CPU",
   "widget.top-cpu.desc": "Şu anda en çok işlemci kullanan uygulamalar",

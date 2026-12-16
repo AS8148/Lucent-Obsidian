@@ -5,6 +5,8 @@ export const uk: Dictionary = {
   "widget.day-timeline.name": "Стрічка дня",
   "widget.day-timeline.desc": "Сьогоднішні події на одній лінії з позначкою поточного моменту",
   "widget.mic.name": "Мікрофон",
+  "settings.aiQuotaRestored": "Ліміт ШІ відновлено",
+  "settings.aiQuotaSound": "Звук сповіщення",
   "widget.mic.desc": "Вимкнення звуку, рівень сигналу й застосунок, який слухає",
   "widget.top-cpu.name": "Топ ЦП",
   "widget.top-cpu.desc": "Застосунки, які зараз найбільше навантажують процесор",

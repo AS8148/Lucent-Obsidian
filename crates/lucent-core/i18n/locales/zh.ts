@@ -568,6 +568,8 @@ export const zh: Dictionary = {
   "settings.aiLimits": "AI 用量上限",
   "settings.localCli": "使用本地 CLI 凭据",
   "settings.localCliHint": "未设置密钥时，读取 Claude Code (~/.claude)、Codex (~/.codex) 和 Gemini CLI (~/.gemini) 的登录信息",
+  "settings.aiQuotaRestored": "AI 额度恢复提醒",
+  "settings.aiQuotaSound": "提醒音效",
   "settings.otherAccounts": "收入、邮件、社交和开发",
   "settings.secret.stored": "••••••••（已加密保存）",
   "settings.secret.paste": "粘贴值",

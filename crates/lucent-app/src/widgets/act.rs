@@ -545,7 +545,7 @@ fn start_image(host: &HostRef, owner: isize, title: &str) -> Result<(), String> 
 fn refresh(host: &HostRef, rt: &tokio::runtime::Handle, id: &str) {
     let (host, id) = (host.clone(), id.to_string());
     rt.spawn(async move {
-        api_poller::refresh(&host, &id).await;
+        api_poller::retry(&host, &id).await;
     });
 }
 

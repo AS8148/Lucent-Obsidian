@@ -5,6 +5,8 @@ export const ko: Dictionary = {
   "widget.day-timeline.name": "하루 타임라인",
   "widget.day-timeline.desc": "오늘 일정을 한 줄에, 지금 시각 표시와 함께",
   "widget.mic.name": "마이크",
+  "settings.aiQuotaRestored": "AI 사용량 한도 초기화",
+  "settings.aiQuotaSound": "알림음",
   "widget.mic.desc": "음소거 스위치, 실시간 레벨, 사용 중인 앱",
   "widget.top-cpu.name": "CPU 상위 앱",
   "widget.top-cpu.desc": "지금 프로세서를 가장 많이 쓰는 앱",

@@ -5,6 +5,8 @@ export const ru: Dictionary = {
   "widget.day-timeline.name": "Лента дня",
   "widget.day-timeline.desc": "Сегодняшние события на одной линии с отметкой текущего момента",
   "widget.mic.name": "Микрофон",
+  "settings.aiQuotaRestored": "Лимит ИИ восстановлен",
+  "settings.aiQuotaSound": "Звук уведомления",
   "widget.mic.desc": "Отключение звука, уровень сигнала и приложение, которое слушает",
   "widget.top-cpu.name": "Топ ЦП",
   "widget.top-cpu.desc": "Приложения, которые сейчас сильнее всего грузят процессор",

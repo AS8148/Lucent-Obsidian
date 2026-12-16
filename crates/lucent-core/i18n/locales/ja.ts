@@ -5,6 +5,8 @@ export const ja: Dictionary = {
   "widget.day-timeline.name": "今日のタイムライン",
   "widget.day-timeline.desc": "今日の予定を1本の線に。現在時刻のマーカー付き",
   "widget.mic.name": "マイク",
+  "settings.aiQuotaRestored": "AI 利用枠の回復",
+  "settings.aiQuotaSound": "通知音",
   "widget.mic.desc": "ミュート、ライブレベル、使用中のアプリ",
   "widget.top-cpu.name": "CPU 使用率上位",
   "widget.top-cpu.desc": "今もっともプロセッサを使っているアプリ",
