@@ -263,7 +263,7 @@ fn session_status(session: &GlobalSystemMediaTransportControlsSession) -> Status
         .unwrap_or_default()
 }
 
-fn session_aumid(session: &GlobalSystemMediaTransportControlsSession) -> String {
+pub fn session_aumid(session: &GlobalSystemMediaTransportControlsSession) -> String {
     session.SourceAppUserModelId().map(|s| s.to_string()).unwrap_or_default()
 }
 
@@ -312,9 +312,7 @@ pub fn players() -> serde_json::Value {
     }
 }
 
-/// Every session plus the index of the one to present.
-fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) -> Option<(GlobalSystemMediaTransportControlsSession, String)> {
-    let current = manager.GetCurrentSession().ok().map(|s| session_aumid(&s));
+pub fn sessions(manager: &GlobalSystemMediaTransportControlsSessionManager) -> Vec<GlobalSystemMediaTransportControlsSession> {
     let mut sessions: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
     if let Ok(list) = manager.GetSessions() {
         let count = list.Size().unwrap_or(0);
@@ -328,6 +326,12 @@ fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) ->
     if sessions.is_empty() {
         sessions.extend(manager.GetCurrentSession().ok());
     }
+    sessions
+}
+
+fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) -> Option<(GlobalSystemMediaTransportControlsSession, String)> {
+    let current = manager.GetCurrentSession().ok().map(|s| session_aumid(&s));
+    let mut sessions = sessions(manager);
     let several = sessions.len() > 1;
     let candidates: Vec<Candidate> = sessions
         .iter()
@@ -564,6 +568,19 @@ pub fn seek(position_ms: i64) -> Result<(), String> {
     if accepted { Ok(()) } else { Err("the media app does not support seeking".into()) }
 }
 
+/// Send a command only to this media session.
+pub fn try_transport(session: &GlobalSystemMediaTransportControlsSession, command: MediaCommand) -> bool {
+    match command {
+        MediaCommand::TogglePlayPause => session.TryTogglePlayPauseAsync(),
+        MediaCommand::Pause => session.TryPauseAsync(),
+        MediaCommand::Play => session.TryPlayAsync(),
+        MediaCommand::Next => session.TrySkipNextAsync(),
+        MediaCommand::Previous => session.TrySkipPreviousAsync(),
+    }
+    .and_then(|op| op.join())
+    .unwrap_or(false)
+}
+
 fn execute(manager: &GlobalSystemMediaTransportControlsSessionManager, command: MediaCommand) -> Result<(), String> {
     let Some((session, aumid)) = choose_session(manager) else {
         // No session: a running Liner still answers hardware media keys.
@@ -590,16 +607,7 @@ fn execute(manager: &GlobalSystemMediaTransportControlsSessionManager, command: 
     // A capability reported as false is still attempted for other players (their flags are often
     // wrong); for Liner the media key is the more reliable path, so skip straight to it.
     let attempt = !is_liner || capable;
-    let accepted = attempt
-        && match command {
-            MediaCommand::TogglePlayPause => session.TryTogglePlayPauseAsync(),
-            MediaCommand::Pause => session.TryPauseAsync(),
-            MediaCommand::Play => session.TryPlayAsync(),
-            MediaCommand::Next => session.TrySkipNextAsync(),
-            MediaCommand::Previous => session.TrySkipPreviousAsync(),
-        }
-        .and_then(|op| op.join())
-        .unwrap_or(false);
+    let accepted = attempt && try_transport(&session, command);
 
     if !is_liner {
         return if accepted { Ok(()) } else { Err("the media app rejected the command".into()) };

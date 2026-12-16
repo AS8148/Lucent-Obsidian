@@ -38,6 +38,7 @@ mod motion;
 mod a11y;
 mod hover;
 mod island;
+mod preview_actions;
 mod pinned;
 
 /// `kv` key of the media widget floating as the LiveIsland (its layout item; empty = closed).
@@ -134,6 +135,7 @@ const MAIN: &str = "dock";
 
 #[derive(Debug)]
 enum UserEvent {
+    PreviewActions { bar: WindowId, target: preview_actions::Target, actions: Vec<preview_actions::Action>, result: Option<bool> },
     /// DXGI published a new frame behind the pill of the dock with that label.
     Frame(String),
     /// The cursor moved near dock `0` (screen physical px).
@@ -608,7 +610,8 @@ fn run(cmd: Command, icon: Option<[i32; 4]>, wake: Sender<()>) {
             Command::Quit | Command::AddWidgets | Command::Settings | Command::Undo => Ok(()),
             Command::Apply(_) | Command::RemoveWidget(_) | Command::FloatWidget(..) | Command::MoveWidget(..) | Command::PickStartPicture | Command::ResetStartPicture => Ok(()),
             Command::PinStart { .. } | Command::UnpinStart(_) => Ok(()),
-            Command::PickFramePicture(_) | Command::PickAppIcon(_) | Command::ResetAppIcon(_) | Command::FloatPicture(_) | Command::FloatNew | Command::SaveNote(..) | Command::SetSpan(..) => Ok(()),
+            Command::PickFramePicture(_) | Command::PickAppIcon(_) | Command::ResetAppIcon(_) | Command::FloatPicture(_) | Command::FloatNew | Command::SaveNote(..) | Command::SetSpan(..)
+            | Command::PreviewAction(..) => Ok(()),
         };
         if matches!(cmd, Command::RunAsAdmin(_)) {
             widgets::act::report("run as administrator", result);
@@ -634,6 +637,8 @@ struct Bar {
     monitor_rect: RECT,
     scale: f64,
     cursor: (i32, i32),
+    preview_pending: bool,
+    preview_checked: Option<(preview_actions::Target, Instant)>,
     interactive: bool,
     body: Body,
     test_pill: bool,
@@ -1154,6 +1159,7 @@ impl Bar {
 struct App {
     options: Options,
     proxy: EventLoopProxy<UserEvent>,
+    preview_actions: Sender<preview_actions::Request>,
     settings: Settings,
     lang: Lang,
     media: Option<Media>,
@@ -1792,6 +1798,8 @@ impl App {
             monitor_rect: full,
             scale: 1.0,
             cursor: (i32::MIN / 2, i32::MIN / 2),
+            preview_pending: false,
+            preview_checked: None,
             interactive: false,
             body,
             test_pill: self.options.test_pill,
@@ -2181,6 +2189,22 @@ impl App {
         event_loop.exit();
     }
 
+    fn sync_preview_actions(&mut self, i: usize) {
+        let bar = &mut self.bars[i];
+        let Some(target) = bar.dock.preview_target().filter(|_| bar.shown) else {
+            bar.preview_checked = None;
+            return;
+        };
+        if bar.preview_pending || bar.preview_checked.as_ref().is_some_and(|(last, at)| last == target && at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        let req = preview_actions::Request { bar: bar.window.id(), target: target.clone(), action: None };
+        if self.preview_actions.send(req).is_ok() {
+            bar.preview_pending = true;
+            bar.preview_checked = Some((target.clone(), Instant::now()));
+        }
+    }
+
     fn command(&mut self, i: usize, cmd: Option<Command>, event_loop: &ActiveEventLoop) {
         // A bar's own widget edits stay on that bar when each screen has its own.
         self.edit_bar = if self.settings.bars_per_screen && self.bars.len() > 1 { i + 1 } else { 0 };
@@ -2286,6 +2310,15 @@ impl App {
                 if self.settings.macos_window_animation {
                     icon = self.bars[i].icon_of(*hwnd);
                 }
+            }
+            Command::PreviewAction(target, action) => {
+                let bar = &self.bars[i];
+                if bar.dock.preview_target() == Some(target) {
+                    let _ = self.preview_actions.send(preview_actions::Request {
+                        bar: bar.window.id(), target: target.clone(), action: Some(*action),
+                    });
+                }
+                return;
             }
             Command::SaveOrder(order) => {
                 // Every dock shows the new order at once.
@@ -3979,6 +4012,24 @@ impl ApplicationHandler<UserEvent> for App {
                 bar.sync_hit(i, &self.watch);
                 bar.redraw();
             }
+            UserEvent::PreviewActions { bar, target, actions, result } => {
+                if let Some(i) = self.bar_of(bar) {
+                    let bar = &mut self.bars[i];
+                    if let Some(ok) = result {
+                        bar.preview_checked = None;
+                        self.sync_preview_actions(i);
+                        if !ok {
+                            let title = i18n::ui(self.lang, "preview.actionUnavailable");
+                            self.toast(event_loop, toast::Toast::new("preview-action", "warning", title, None));
+                        }
+                    } else {
+                        bar.preview_pending = false;
+                        if bar.dock.set_preview_controls(&target, actions) {
+                            bar.redraw();
+                        }
+                    }
+                }
+            }
             UserEvent::Dismiss(i) => {
                 let on_widgets = self.settings_panel.as_ref().is_some_and(|p| p.on_widgets_tab());
                 let in_settings = self.settings_panel.as_ref().zip(overlay::cursor()).is_some_and(|(p, (x, y))| {
@@ -4445,6 +4496,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let mut load = Vec::new();
                 let mut pics = Vec::new();
                 let settled = self.bars[i].draw(i, &self.watch, &mut acts, &mut load, &mut pics);
+                self.sync_preview_actions(i);
                 for a in acts {
                     // These change the dock's own app list: they run like its context-menu commands.
                     let cmd = match a {
@@ -5067,6 +5119,7 @@ fn main() {
     lucent_core::win32::sentinel::set_search_hotkey(settings.search_hotkey);
     shell::start_sentinel(proxy.clone());
     let watch = watch::start(proxy.clone());
+    let preview_actions = preview_actions::start(proxy.clone());
     let (wake, wake_rx) = mpsc::channel();
     let attention_wake = wake.clone();
     let attention = dock::attention::Hook::new(move || { let _ = attention_wake.send(()); }).map_err(|err| lucent_core::win32::exit_log(&err)).ok();
@@ -5117,6 +5170,7 @@ fn main() {
         proxy,
         settings,
         screen_settings,
+        preview_actions,
         rebuild_at: None,
         bars_failed: 0,
         kept_data: None,

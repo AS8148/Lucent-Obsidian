@@ -1,9 +1,9 @@
 //! Window preview card (WindowPreviewCard.tsx): one item per window of the hovered app, in a row above its icon.
 //! Each item is a title row (app icon, title, × close on hover) over a 200 x 120 thumbnail box: a live DWM thumbnail
 //! for a shown window, the app icon and « Minimized » for a minimized one. Geometry only, CSS px in the dock window.
-//! Concentric radii: card 22, padding 8 -> items 14, item padding 6 -> thumbnail 8.
 
 use lucent_core::win32::apps_enum::AppEntry;
+use crate::preview_actions::{Action, Target};
 
 pub const THUMB_W: f32 = 200.0;
 pub const THUMB_H: f32 = 120.0;
@@ -23,8 +23,9 @@ pub const LIFT: f32 = 28.0;
 pub const MARGIN: f32 = 8.0;
 /// Hover time on an icon before its card opens (s).
 pub const DELAY: f32 = 0.3;
-/// Live thumbnails sit this far inside their box, clear of its rounded corners (ceil((14 - 6) * 0.3)).
+/// Live thumbnails sit this far inside their box, clear of its rounded corners.
 pub const LIVE_INSET: f32 = 3.0;
+const CONTROLS_H: f32 = 32.0;
 
 pub const ITEM_W: f32 = THUMB_W + 2.0 * ITEM_PAD;
 pub const ITEM_H: f32 = ITEM_PAD + TITLE_H + GAP + THUMB_H + ITEM_PAD;
@@ -54,6 +55,8 @@ pub struct Preview {
     pub aim: Option<(f32, f32)>,
     pub items: Vec<Item>,
     pub hover: Option<usize>,
+    pub target: Option<Target>,
+    pub controls: Vec<Action>,
 }
 
 pub fn inside(r: [f32; 4], p: (f32, f32)) -> bool {
@@ -121,6 +124,8 @@ impl Preview {
             items,
             hover: None,
             aim: None,
+            target: Target::for_app(app),
+            controls: Vec::new(),
         })
     }
 
@@ -171,6 +176,30 @@ impl Preview {
     pub fn item_at(&self, p: (f32, f32)) -> Option<(usize, bool)> {
         let i = self.items.iter().position(|it| inside(it.rect, p))?;
         Some((i, inside(self.items[i].close, p)))
+    }
+
+    pub fn set_controls(&mut self, controls: Vec<Action>) {
+        let height = if controls.is_empty() { 0.0 } else { CONTROLS_H };
+        for item in &mut self.items {
+            item.thumb[3] = THUMB_H - height;
+            item.rect[3] = ITEM_H - height;
+        }
+        self.controls = controls;
+    }
+
+    pub fn control_buttons(&self, rtl: bool) -> impl Iterator<Item = (Action, [f32; 4])> + '_ {
+        let [x, y, w, h] = self.rect;
+        let count = self.controls.len();
+        let slot = (ITEM_W / count.max(1) as f32).min(86.0);
+        let left = x + (w - count as f32 * slot) / 2.0;
+        self.controls.iter().enumerate().map(move |(i, &action)| {
+            let i = if rtl { count - 1 - i } else { i };
+            (action, [left + i as f32 * slot + 2.0, y + h - CARD_PAD - CONTROLS_H + 3.0, slot - 4.0, CONTROLS_H - 3.0])
+        })
+    }
+
+    pub fn control_at(&self, p: (f32, f32), rtl: bool) -> Option<Action> {
+        self.control_buttons(rtl).find_map(|(action, r)| inside(r, p).then_some(action))
     }
 
     /// Live DWM thumbnail boxes (shown windows only).

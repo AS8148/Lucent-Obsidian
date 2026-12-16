@@ -1074,6 +1074,7 @@ fn build() -> Table {
     .show = |s| s.macos_window_animation;
 
     b.sec(K("settings.taskbar"), Some("settings.taskbarDesc"));
+    b.row(K("settings.appPreviewControls"), Some("settings.appPreviewControlsHint"), toggle!(app_preview_controls));
     b.row(
         K("settings.nativeTaskbar"),
         None,
