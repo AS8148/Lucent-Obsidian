@@ -233,6 +233,15 @@ pub fn text_w(m: &mut dyn Measure, text: &str, size: f32, weight: u16) -> f32 {
     m.measure(text, lucent_render::TextStyle { size, weight, icons: false })[0]
 }
 
+/// uv of the part of a picture (image on `b` of its square layer) that fills `r`, `zoom` times closer, `at` 0..1 across
+/// and down of what is left over.
+pub fn crop_picture(r: [f32; 4], b: [f32; 4], zoom: f32, at: (f32, f32)) -> [f32; 4] {
+    let (_, uv) = fit_picture(r, b, true);
+    let (w, h) = ((uv[2] - uv[0]) / zoom, (uv[3] - uv[1]) / zoom);
+    let (u, v) = (b[0] + (b[2] - b[0] - w) * at.0, b[1] + (b[3] - b[1] - h) * at.1);
+    [u, v, u + w, v + h]
+}
+
 /// Rect and uv of a picture whose image covers `b` (u0 v0 u1 v1 of a square layer) drawn in `r`: cropped to fill
 /// (`cover`) or shrunk to fit, centred.
 pub fn fit_picture(r: [f32; 4], b: [f32; 4], cover: bool) -> ([f32; 4], [f32; 4]) {
@@ -557,6 +566,17 @@ impl<'a> Ui<'a> {
         self.pictures.push((key.to_string(), String::new()));
         let (rect, uv) = fit_picture(r, b, cover);
         self.quad(Quad::new(rect[0], rect[1], rect[2], rect[3], [0.0; 4]).radius(radius).picture(layer, uv));
+        true
+    }
+
+    /// A picture always filling `r`: the part `at` (0..1 across and down), `zoom` times closer.
+    pub fn picture_part(&mut self, key: &str, src: &str, r: [f32; 4], radius: f32, zoom: f32, at: (f32, f32)) -> bool {
+        let Some((layer, b)) = self.cx.pictures.peek(key) else {
+            self.pictures.push((key.to_string(), src.to_string()));
+            return false;
+        };
+        self.pictures.push((key.to_string(), String::new()));
+        self.quad(Quad::new(r[0], r[1], r[2], r[3], [0.0; 4]).radius(radius).picture(layer, crop_picture(r, b, zoom, at)));
         true
     }
 

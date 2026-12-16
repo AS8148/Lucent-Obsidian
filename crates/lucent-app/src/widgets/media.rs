@@ -584,13 +584,20 @@ impl DockWidget for Media {
 struct FrameConfig {
     /// `file` (a frame file name), `url`, `preset` (aurora / dusk / mono) or none.
     source: Option<(String, String)>,
-    cover: bool,
+    /// `cover` (fills, but a frame far wider than the picture shows it over its blurred copy), `fill` (always fills, at the
+    /// zoom and place chosen) or `contain` (whole).
+    fit: &'static str,
     ratio: f32,
+    /// `fill`: how close (1..`MAX_ZOOM`) and which part, 0..1 across and down.
+    zoom: f32,
+    at: (f32, f32),
 }
+
+const MAX_ZOOM: f32 = 4.0;
 
 impl Default for FrameConfig {
     fn default() -> FrameConfig {
-        FrameConfig { source: Some(("preset".into(), "aurora".into())), cover: true, ratio: 1.0 }
+        FrameConfig { source: Some(("preset".into(), "aurora".into())), fit: "cover", ratio: 1.0, zoom: 1.0, at: (0.5, 0.5) }
     }
 }
 
@@ -637,7 +644,9 @@ fn parse_frame(raw: &str) -> FrameConfig {
         },
     };
     let ratio = num(&v, "ratio").map(|r| r as f32).unwrap_or_else(|| shape_ratio(text(&v, "shape"))).clamp(1.0, FRAME_MAX_RATIO);
-    FrameConfig { source, cover: text(&v, "fit") != "contain", ratio }
+    let fit = FITS.iter().find(|f| f.0 == text(&v, "fit")).map_or("cover", |f| f.0);
+    let part = |key: &str| num(&v, key).map_or(0.5, |p| (p as f32).clamp(0.0, 1.0));
+    FrameConfig { source, fit, ratio, zoom: num(&v, "zoom").map_or(1.0, |z| (z as f32).clamp(1.0, MAX_ZOOM)), at: (part("x"), part("y")) }
 }
 
 fn frame_json(c: &FrameConfig, shape: &str) -> String {
@@ -647,7 +656,7 @@ fn frame_json(c: &FrameConfig, shape: &str) -> String {
         Some((_, v)) => json!({ "kind": "preset", "id": v }),
         None => Value::Null,
     };
-    json!({ "source": source, "fit": if c.cover { "cover" } else { "contain" }, "shape": shape, "ratio": c.ratio }).to_string()
+    json!({ "source": source, "fit": c.fit, "shape": shape, "ratio": c.ratio, "zoom": c.zoom, "x": c.at.0, "y": c.at.1 }).to_string()
 }
 
 /// The three preset gradients (`.lb-frame-*`, 120deg in OKLCH).
@@ -660,6 +669,7 @@ fn preset_colors(id: &str) -> [lucent_render::Rgba; 3] {
 }
 
 const PRESETS: [(&str, &str); 3] = [("aurora", "frame.preset.aurora"), ("dusk", "frame.preset.dusk"), ("mono", "frame.preset.mono")];
+const FITS: [(&str, &str); 3] = [("cover", "settings.timeAuto"), ("fill", "frame.cover"), ("contain", "frame.contain")];
 const SHAPES: [(&str, &str); 3] = [("square", "frame.square"), ("wide", "frame.wide"), ("banner", "frame.banner")];
 
 #[derive(Default)]
@@ -668,6 +678,8 @@ struct Frame {
     config: Option<FrameConfig>,
     raw: Option<String>,
     asked: bool,
+    /// Changed by a slider still held: saved once, when it is let go.
+    unsaved: bool,
 }
 
 impl Frame {
@@ -705,7 +717,11 @@ impl DockWidget for Frame {
             }
             Some((k, name)) if k == "file" => {
                 let key = format!("frame:{name}");
-                let shown = if c.cover { ui.picture_framed(&key, name, r, radius) } else { ui.picture(&key, name, r, false, radius) };
+                let shown = match c.fit {
+                    "fill" => ui.picture_part(&key, name, r, radius, c.zoom, c.at),
+                    "contain" => ui.picture(&key, name, r, false, radius),
+                    _ => ui.picture_framed(&key, name, r, radius),
+                };
                 if !shown {
                     ui.glyph(glyph::PHOTO, 16.0, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, cx.theme.muted);
                 }
@@ -727,7 +743,7 @@ impl DockWidget for Frame {
         let (text_c, muted_c, track, hover, accent) = (cx.theme.text, cx.theme.muted, cx.theme.track, cx.theme.card_hover, cx.theme.accent);
         let small = cx.size.small;
         let mut y = r[1];
-        let mut changed = false;
+        let before = c.clone();
         // Presets: three swatches.
         ui.label(cx.t("frame.presets"), small, 600, r[0], r[2], y + 8.0, Align::Start, muted_c);
         y += 20.0;
@@ -742,7 +758,6 @@ impl DockWidget for Frame {
             ui.label(cx.t(label), small, 500, b[0], b[2], b[1] + 46.0, Align::Center, text_c);
             if ui.clicked(b) {
                 c.source = Some(("preset".into(), (*id).into()));
-                changed = true;
             }
         }
         y += 64.0;
@@ -764,22 +779,40 @@ impl DockWidget for Frame {
         let ratio = c.ratio;
         let picked_shape = segmented(ui, y, &SHAPES, &|id| (shape_ratio(id) - ratio).abs() < 0.01);
         y += 36.0;
-        let cover = c.cover;
-        let picked_fit = segmented(ui, y, &[("cover", "frame.cover"), ("contain", "frame.contain")], &|id| (id == "cover") == cover);
+        let fit = c.fit;
+        let picked_fit = segmented(ui, y, &FITS, &|id| id == fit);
         y += 28.0;
         let mut shape = SHAPES.iter().find(|(id, _)| (shape_ratio(id) - c.ratio).abs() < 0.01).map_or("square", |s| s.0).to_string();
         if let Some(s) = picked_shape {
             c.ratio = shape_ratio(&s);
             shape = s;
-            changed = true;
         }
-        if let Some(f) = picked_fit {
-            c.cover = f == "cover";
-            changed = true;
+        if let Some(f) = picked_fit.and_then(|f| FITS.iter().find(|x| x.0 == f)) {
+            c.fit = f.0;
         }
-        if changed && self.config.as_ref() != Some(&c) {
+        // The part of the picture that shows; the tile beside the card follows live.
+        if c.fit == "fill" && c.source.as_ref().is_some_and(|s| s.0 == "file") {
+            y += 8.0;
+            let rtl = cx.rtl;
+            let rows: [(&str, &mut f32, f32, f32); 3] = [("frame.zoom", &mut c.zoom, 1.0, MAX_ZOOM), ("frame.moveX", &mut c.at.0, 0.0, 1.0), ("frame.moveY", &mut c.at.1, 0.0, 1.0)];
+            for (i, (label, value, min, max)) in rows.into_iter().enumerate() {
+                let lw = 104.0;
+                ui.label(cx.t(label), small, 500, ui.at(r, 0.0, lw), lw, y + 13.0, Align::Start, text_c);
+                let w = r[2] - lw - 14.0;
+                // Across follows the picture, left to right in every language.
+                if let Some(v) = ui.slider(40 + i as u64, [ui.at(r, lw + 7.0, w), y + 11.0, w, 4.0], (*value - min) / (max - min), accent, rtl && i == 0, 0.05) {
+                    *value = min + v * (max - min);
+                }
+                y += 26.0;
+            }
+        }
+        if c != before {
+            self.config = Some(c.clone());
+            self.unsaved = true;
+        }
+        if self.unsaved && !ui.input.down {
+            self.unsaved = false;
             ui.act(Act::NoteSave(format!("media-frame:{}", cx.instance), frame_json(&c, &shape)));
-            self.config = Some(c);
         }
         y - r[1]
     }
@@ -813,12 +846,27 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_shows_the_part_of_the_picture_asked_for() {
+        use crate::widgets::ui::crop_picture;
+        // A picture twice as wide as high, on the middle band of its square layer, in a square frame.
+        let b = [0.0, 0.25, 1.0, 0.75];
+        let r = [0.0, 0.0, 60.0, 60.0];
+        assert_eq!(crop_picture(r, b, 1.0, (0.5, 0.5)), [0.25, 0.25, 0.75, 0.75], "centred, full height");
+        assert_eq!(crop_picture(r, b, 1.0, (0.0, 1.0)), [0.0, 0.25, 0.5, 0.75], "left end; nothing left over down");
+        assert_eq!(crop_picture(r, b, 2.0, (1.0, 1.0)), [0.75, 0.5, 1.0, 0.75], "twice closer, bottom right corner");
+    }
+
+    #[test]
     fn frame_notes_round_trip() {
         let c = parse_frame(r#"{"source":{"kind":"file","name":"frame-1.gif"},"fit":"contain","shape":"wide"}"#);
         assert_eq!(c.source, Some(("file".into(), "frame-1.gif".into())));
-        assert!(!c.cover && (c.ratio - 16.0 / 9.0).abs() < 1e-6);
+        assert!(c.fit == "contain" && (c.ratio - 16.0 / 9.0).abs() < 1e-6);
         assert_eq!(parse_frame(&frame_json(&c, "wide")), c);
         assert_eq!(parse_frame("{bad"), FrameConfig::default());
+        let fill = FrameConfig { fit: "fill", zoom: 2.5, at: (0.25, 1.0), ..c };
+        assert_eq!(parse_frame(&frame_json(&fill, "wide")), fill);
+        assert_eq!(parse_frame(r#"{"fit":"fill","zoom":99,"x":-3}"#), FrameConfig { fit: "fill", zoom: MAX_ZOOM, at: (0.0, 0.5), ..FrameConfig::default() });
+        assert_eq!(parse_frame(r#"{"fit":"cover"}"#).fit, "cover", "frames saved by an older version look the same");
         assert_eq!(parse_frame(r#"{"source":null,"ratio":40}"#).ratio, FRAME_MAX_RATIO);
     }
 }
