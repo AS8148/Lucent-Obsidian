@@ -21,9 +21,13 @@ use super::win_key::WINKEY_FLAG;
 /// `--lucent-admin-keys on | off`, run elevated.
 pub const SETUP_FLAG: &str = "--lucent-admin-keys";
 const TASK: &str = "Lucent Obsidian Keys";
-/// The copy in Program Files outlives updates of the app: raise this when the helper's arguments or events change, and
-/// an older copy is left alone (the normal helper takes over until the setting is turned off and on).
-const PROTOCOL: i64 = 1;
+const EXE: &str = "lucent-obsidian-keys.exe";
+/// The copy in Program Files outlives updates of the app: raise this when the helper's arguments, keys or events change,
+/// and an older copy is left alone (`outdated`: the normal helper takes over, and a toast offers the update).
+/// 2: Win + a digit.
+const PROTOCOL: i64 = 2;
+/// Beside the copy: its `PROTOCOL` (copies older than 2 have no such file).
+const PROTOCOL_FILE: &str = "protocol.txt";
 const READY_WAIT_MS: u32 = 4000;
 
 fn event_name(kind: &str, dock_pid: u32) -> HSTRING {
@@ -61,8 +65,20 @@ impl Drop for Helper {
     }
 }
 
+/// A helper is set up, but by a version of Lucent whose helper does not know today's keys.
+pub fn outdated() -> bool {
+    folder().is_ok_and(|dir| outdated_in(&dir))
+}
+
+fn outdated_in(dir: &std::path::Path) -> bool {
+    dir.join(EXE).exists() && std::fs::read_to_string(dir.join(PROTOCOL_FILE)).ok().and_then(|s| s.trim().parse().ok()) != Some(PROTOCOL)
+}
+
 /// Start the elevated helper (`args` as for `win_key::run_helper`). None: no task, an older copy, or no answer.
 pub fn start(args: [i64; 4]) -> Option<Helper> {
+    if outdated() {
+        return None;
+    }
     let pid = std::process::id();
     unsafe {
         let ready = CreateEventW(None, false, false, &event_name("ready", pid)).ok()?;
@@ -233,7 +249,7 @@ fn install() -> Result<(), String> {
     let text = |e: std::io::Error| e.to_string();
     let dir = folder()?;
     std::fs::create_dir_all(&dir).map_err(text)?;
-    let exe = dir.join("lucent-obsidian-keys.exe");
+    let exe = dir.join(EXE);
     // A copy that still runs cannot be overwritten, only renamed.
     let old = dir.join("old.exe");
     let _ = std::fs::remove_file(&old);
@@ -246,7 +262,8 @@ fn install() -> Result<(), String> {
     std::fs::write(&xml, bytes).map_err(text)?;
     let made = schtasks(&["/Create", "/F", "/TN", TASK, "/XML", &xml.to_string_lossy()]);
     let _ = std::fs::remove_file(&xml);
-    made
+    made?;
+    std::fs::write(dir.join(PROTOCOL_FILE), PROTOCOL.to_string()).map_err(text)
 }
 
 fn remove() -> Result<(), String> {
@@ -271,6 +288,20 @@ mod tests {
         let x = task_xml("PC\\Tom & <Ann>", r"C:\Program Files\Lucent Obsidian Keys\lucent-obsidian-keys.exe");
         assert!(x.contains("<UserId>PC\\Tom &amp; &lt;Ann&gt;</UserId>"));
         assert!(x.contains("<Arguments>--lucent-winkey $(Arg0)</Arguments>") && x.contains("HighestAvailable"));
+    }
+
+    #[test]
+    fn a_helper_from_an_older_lucent_is_outdated() {
+        let dir = std::env::temp_dir().join(format!("lucent-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!outdated_in(&dir), "nothing set up");
+        std::fs::write(dir.join(EXE), "x").unwrap();
+        assert!(outdated_in(&dir), "set up before the version was written down");
+        std::fs::write(dir.join(PROTOCOL_FILE), (PROTOCOL - 1).to_string()).unwrap();
+        assert!(outdated_in(&dir));
+        std::fs::write(dir.join(PROTOCOL_FILE), PROTOCOL.to_string()).unwrap();
+        assert!(!outdated_in(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

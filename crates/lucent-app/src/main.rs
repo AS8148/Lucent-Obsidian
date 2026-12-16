@@ -84,7 +84,7 @@ use lucent_core::win32::apps_enum::{self, AppEntry};
 use lucent_core::win32::dock::{AutoHideEffect, DockEdge, MonitorRect, monitor_rect_of, set_overlays_hidden};
 use lucent_core::win32::taskbar::TaskbarMode;
 use lucent_core::win32::file_drag::{self, Dropped};
-use lucent_core::win32::{genie, jump_list, sentinel, set_last_external_foreground, win_key, window_previews};
+use lucent_core::win32::{admin_keys, genie, jump_list, sentinel, set_last_external_foreground, win_key, window_previews};
 use lucent_render::{GlassDraw, GlassRenderer, Gpu, Look, bright_diffusion, frost_preset};
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -1956,6 +1956,31 @@ impl App {
         win_key::set_enabled(self.bars.first().map(|b| b.hwnd), self.settings.win_key_menu, numbers, self.settings.alt_tab, self.settings.admin_keys);
     }
 
+    /// Set up or remove the administrator key helper. Windows' prompt: off this thread; `admin:keys` carries the answer.
+    fn set_admin_keys(&self, on: bool, update: bool) {
+        let host = self.host.clone();
+        let _ = std::thread::Builder::new().name("lucent-admin-keys".into()).spawn(move || {
+            let r = admin_keys::set(on);
+            host.emit("admin:keys", serde_json::json!({ "on": on, "update": update, "error": r.err() }));
+        });
+    }
+
+    /// An app update cannot replace the helper in Program Files. Until this is accepted the keys work over normal apps only.
+    fn offer_admin_keys_update(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.settings.admin_keys || !(self.settings.win_key_menu || self.settings.alt_tab) || !admin_keys::outdated() {
+            return;
+        }
+        let text = |key: &'static str| i18n::ui(self.lang, key).to_string();
+        let t = toast::Toast {
+            action_label: Some(text("settings.adminKeysUpdate")),
+            action: Some(toast::ToastAction::Window { label: "admin-keys".into() }),
+            secondary_label: Some(text("common.dismiss")),
+            secondary_action: Some(toast::ToastAction::Dismiss),
+            ..toast::Toast::new("admin-keys", "warning", text("settings.adminKeysOld"), Some(text("settings.adminKeys")))
+        };
+        self.toast(event_loop, t.lasting(30_000));
+    }
+
     /// Hidden, ready for the next Alt+Tab (a window and its renderer take too long to build on the key press).
     fn prepare_switcher(&mut self, event_loop: &ActiveEventLoop) {
         let exclude = self.panels_excluded();
@@ -3568,15 +3593,10 @@ impl App {
             self.sync_bands();
         }
         if new.admin_keys != old.admin_keys {
-            let (on, host) = (new.admin_keys, self.host.clone());
-            if !on {
+            if !new.admin_keys {
                 self.sync_keys(); // the helper stops before its file goes
             }
-            // Windows' administrator prompt: off this thread; `admin:keys` carries the answer.
-            let _ = std::thread::Builder::new().name("lucent-admin-keys".into()).spawn(move || {
-                let r = lucent_core::win32::admin_keys::set(on);
-                host.emit("admin:keys", serde_json::json!({ "on": on, "error": r.err() }));
-            });
+            self.set_admin_keys(new.admin_keys, false);
         }
         if (new.win_key_menu, new.alt_tab) != (old.win_key_menu, old.alt_tab) {
             self.sync_keys();
@@ -3991,8 +4011,9 @@ impl App {
         t.apply();
         if let Err(e) = self.sync_bars(event_loop) {
             self.error = Some(e);
-            self.quit(event_loop, concat!("main.rs:", line!()));
+            return self.quit(event_loop, concat!("main.rs:", line!()));
         }
+        self.offer_admin_keys_update(event_loop);
     }
 }
 
@@ -4258,20 +4279,27 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Data(topic, v) if topic == "admin:keys" => {
                 let (on, failed) = (widgets::data::flag(&v, "on"), v.get("error").and_then(|e| e.as_str()));
                 match failed {
-                    None if on == self.settings.admin_keys => self.sync_keys(),
+                    None if on == self.settings.admin_keys => {
+                        // The same keys, another helper: started again.
+                        win_key::set_enabled(None, false, false, false, false);
+                        self.sync_keys();
+                    }
                     Some(e) if on => {
-                        // Refused: the switch goes back, with nothing to undo.
                         eprintln!("lucent-obsidian: administrator key helper: {e}");
-                        self.settings.admin_keys = false;
-                        self.save_settings();
-                        if let Some(p) = &self.settings_panel {
-                            p.panel.redraw();
+                        // Refused: the switch goes back, with nothing to undo. A refused update keeps it, and is offered again.
+                        if !widgets::data::flag(&v, "update") {
+                            self.settings.admin_keys = false;
+                            self.save_settings();
+                            if let Some(p) = &self.settings_panel {
+                                p.panel.redraw();
+                            }
                         }
                         self.toast(event_loop, toast::Toast::new("admin-keys", "warning", i18n::ui(self.lang, "settings.adminKeysFailed"), None));
                     }
                     _ => {}
                 }
             }
+            UserEvent::Data(topic, _) if topic == "admin:update" => self.set_admin_keys(true, true),
             UserEvent::Data(topic, _) if topic == "open:games" => self.open_settings(event_loop, Some(settings::Tab::Gaming)),
             UserEvent::Data(topic, v) if topic == "open:setup" => {
                 if let Some(id) = v.as_str() {
@@ -5110,8 +5138,8 @@ fn main() {
     }
     lucent_core::diagnostics::mark_start();
     // « Over administrator apps »: the elevated copy that installs or removes the key helper.
-    if args.first().is_some_and(|a| a == lucent_core::win32::admin_keys::SETUP_FLAG) {
-        std::process::exit(lucent_core::win32::admin_keys::run_setup(&args[1..]));
+    if args.first().is_some_and(|a| a == admin_keys::SETUP_FLAG) {
+        std::process::exit(admin_keys::run_setup(&args[1..]));
     }
     // `--restart` (a copy whose GPU device was lost): close it gracefully, then start as usual.
     if std::env::args().any(|a| a == RESTART_FLAG) {
