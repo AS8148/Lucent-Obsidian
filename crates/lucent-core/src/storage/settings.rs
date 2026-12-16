@@ -226,6 +226,12 @@ pub const MAX_BAR_EXTRA: f64 = 48.0;
 pub const MIN_TRAY_ICON_SIZE: f64 = 14.0;
 pub const MAX_TRAY_ICON_SIZE: f64 = 36.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DockAnchor {
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -233,6 +239,8 @@ pub struct Settings {
     pub size: String,
     pub position: String,
     pub desktop_double_click_icons: bool,
+    pub dock_snap: bool,
+    pub floating_dock_anchor: Option<DockAnchor>,
     pub monitor: Option<String>,
     /// The screen was picked in Settings › Dock: the dock stays there instead of following the cursor to another
     /// screen's edge (auto-hide then reacts on that screen only). Off: it follows, as before.
@@ -433,6 +441,8 @@ impl Default for Settings {
             size: "medium".into(),
             position: "bottom".into(),
             desktop_double_click_icons: false,
+            dock_snap: true,
+            floating_dock_anchor: None,
             monitor: None,
             monitor_pinned: false,
             taskbar_mode: "completely_hidden".into(),
@@ -629,6 +639,7 @@ impl Settings {
         settings.glass_refraction = if settings.glass_refraction.is_finite() { settings.glass_refraction.clamp(0.5, 2.0) } else { 1.0 };
         settings.minimized_opacity = if settings.minimized_opacity.is_finite() { settings.minimized_opacity.clamp(0.2, 1.0) } else { DEFAULT_MINIMIZED_OPACITY };
         settings.cap_custom_css();
+        settings.floating_dock_anchor = settings.floating_dock_anchor.filter(|p| p.x.is_finite() && p.y.is_finite()).map(|p| DockAnchor { x: p.x.clamp(0.0, 1.0), y: p.y.clamp(0.0, 1.0) });
         settings.dock_offset = if settings.dock_offset.is_finite() { settings.dock_offset.clamp(0.0, MAX_DRAG_OFFSET) } else { DEFAULT_DOCK_OFFSET };
         if !matches!(settings.app_volume_step, 1 | 2 | 5) {
             settings.app_volume_step = 5;

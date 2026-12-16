@@ -701,8 +701,8 @@ impl Bar {
         // Room kept from a taller screen (sleep, resolution switch) would make the window taller than this one: the bar
         // ended below the screen with only the top of Start showing.
         self.dock.room = self.dock.room.min(self.dock.max_room);
-        let r = overlay::bar_rect(base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
-        self.dock.placed = self.dock.settings.edge_offset() as f32;
+        let r = self.dock.placement(base, self.scale);
+        self.dock.set_placement(base, r, self.scale);
         self.window_rect = r;
         overlay::place(self.hwnd, r);
         self.sync_client_size();
@@ -957,7 +957,7 @@ impl Bar {
         g.smoke = 0.58 + 0.1 * smoothstep(0.3, 0.8, self.card_lum);
         let shown = g.shown;
         let frame = self.dock.frame(dt, self.renderer.text(), s);
-        let r = overlay::bar_rect(self.base, self.scale, self.dock.window_height() as f64, PAD as f64, self.dock.settings.edge_offset(), &self.dock.settings.position);
+        let r = self.dock.placement(self.base, self.scale);
         // A newly opened card needs a taller surface. Preserve its actions
         // and present the new layout without flashing a clipped first frame.
         if r.bottom - r.top > self.window_rect.bottom - self.window_rect.top {
@@ -1681,7 +1681,9 @@ impl App {
         let mut dock = Dock::new(self.settings_for(&monitor), self.lang);
         dock.media = self.media.clone();
         dock.set_start_list(self.start_list.clone());
-        let r = overlay::bar_rect(base, monitor.scale_factor(), dock.window_height() as f64, PAD as f64, dock.settings.edge_offset(), &dock.settings.position);
+        dock.set_primary(index == 0);
+        let r = dock.placement(base, monitor.scale_factor());
+        dock.set_placement(base, r, monitor.scale_factor());
         let label = if index == 0 { MAIN.to_string() } else { format!("{MAIN}-{index}") };
         let attrs = Window::default_attributes()
             .with_title("Lucent Obsidian")
@@ -2082,6 +2084,7 @@ impl App {
         let bands = if s.reserves_space() {
             self.bars
                 .iter()
+                .filter(|bar| !bar.dock.free_position())
                 .map(|b| {
                     let m = b.monitor_rect;
                     let o = &b.dock.settings;
@@ -4570,9 +4573,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ScaleFactorChanged { mut inner_size_writer, .. } => {
                 let monitor = self.bars[i].monitor.clone();
                 if let Some((base, _)) = self.base(&monitor) {
-                    let h = self.bars[i].dock.window_height() as f64;
-                    let o = &self.bars[i].dock.settings;
-                    let r = overlay::bar_rect(base, monitor.scale_factor(), h, PAD as f64, o.edge_offset(), &o.position);
+                    let r = self.bars[i].dock.placement(base, monitor.scale_factor());
                     let _ = inner_size_writer.request_inner_size(PhysicalSize::new((r.right - r.left) as u32, (r.bottom - r.top) as u32));
                     self.bars[i].layout(base);
                     self.sync_bands();

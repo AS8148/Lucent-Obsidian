@@ -634,6 +634,7 @@ const en = {
 
   "settings.keysNotice": "Keys are encrypted with Windows DPAPI for your user account and never leave this PC except to the provider you configure.",
   "settings.desktopDoubleClickIcons": "Double-click empty desktop space to toggle icons",
+  "settings.dockSnap": "Snap the dock to an edge",
   "settings.aiLimits": "AI usage limits",
   "settings.localCli": "Use local CLI credentials",
   "settings.localCliHint": "Read the sign-ins of Claude Code (~/.claude), Codex (~/.codex) and Gemini CLI (~/.gemini) when no key is set",
@@ -1687,6 +1688,7 @@ const fr: Dictionary = {
 
   "settings.keysNotice": "Les clés sont chiffrées avec Windows DPAPI pour votre compte utilisateur et ne quittent jamais ce PC, sauf vers le service que vous configurez.",
   "settings.desktopDoubleClickIcons": "Double-cliquer sur le bureau vide pour afficher ou masquer les icônes",
+  "settings.dockSnap": "Ancrer la barre au bord de l’écran",
   "settings.aiLimits": "Limites d'utilisation IA",
   "settings.localCli": "Utiliser les identifiants CLI locaux",
   "settings.localCliHint": "Lit les connexions de Claude Code (~/.claude), Codex (~/.codex) et Gemini CLI (~/.gemini) lorsqu'aucune clé n'est définie",

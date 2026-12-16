@@ -1008,6 +1008,7 @@ fn build() -> Table {
     )
     .show = |s| s.auto_hide_dock || s.desktop_only;
     b.row(K("settings.desktopDoubleClickIcons"), None, toggle!(desktop_double_click_icons));
+    b.row(K("settings.dockSnap"), None, toggle!(dock_snap));
     b.row(K("settings.desktopOnly"), Some("settings.desktopOnlyHint"), toggle!(desktop_only));
     b.row(
         K("settings.windowOverlap"),

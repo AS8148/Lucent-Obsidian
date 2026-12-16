@@ -2,6 +2,7 @@ import type { Dictionary } from "../translations";
 
 export const nl: Dictionary = {
   "settings.desktopDoubleClickIcons": "Dubbelklik op een lege plek op het bureaublad om pictogrammen te tonen of te verbergen",
+  "settings.dockSnap": "Dock aan de schermrand vastzetten",
   "widget.day-timeline.name": "Dagtijdlijn",
   "widget.day-timeline.desc": "De afspraken van vandaag op een lijn, met een markering voor nu",
   "widget.mic.name": "Microfoon",

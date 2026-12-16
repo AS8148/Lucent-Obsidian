@@ -2,6 +2,7 @@ import type { Dictionary } from "../translations";
 
 export const pt: Dictionary = {
   "settings.desktopDoubleClickIcons": "Clique duas vezes em uma área vazia da área de trabalho para mostrar ou ocultar os ícones",
+  "settings.dockSnap": "Encaixar a barra na borda da tela",
   "widget.day-timeline.name": "Linha do dia",
   "widget.day-timeline.desc": "Os eventos de hoje em uma linha, com um marcador do agora",
   "widget.mic.name": "Microfone",
