@@ -931,6 +931,8 @@ export const pl: Dictionary = {
   "settings.screenN": "Ekran {n}",
   "settings.glassAllMonitors": "Liquid glass na każdym ekranie",
   "settings.glassAllMonitorsHint": "Paski na pozostałych ekranach załamują własny pulpit na żywo. Zużywa więcej CPU i RAM (dodatkowe przechwytywanie na ekran).",
+  "settings.hdrGlass": "Refleksy HDR szkła",
+  "settings.hdrGlassHint": "Pozwala krawędzi i refleksom szkła błyszczeć jaśniej niż biel SDR na monitorach Windows HDR. Zużywa dwa razy więcej pamięci GPU na każdy pasek HDR.",
   "settings.appsScope.all": "Wszystkie ekrany",
   "settings.appsScope.monitor": "Ten ekran",
   "apps.noAudio": "{name} nie odtwarza dźwięku",

@@ -931,6 +931,8 @@ export const zh: Dictionary = {
   "settings.screenN": "屏幕 {n}",
   "settings.glassAllMonitors": "所有屏幕使用液态玻璃",
   "settings.glassAllMonitorsHint": "其他屏幕上的程序坞也会折射各自的实时桌面。会占用更多 CPU 和内存：每个屏幕多一路桌面捕获。",
+  "settings.hdrGlass": "玻璃 HDR 高光",
+  "settings.hdrGlassHint": "在 Windows HDR 显示器上让玻璃边缘与高光比 SDR 白色更亮。每个 HDR 程序坞栏会占用两倍的 GPU 显存。",
   "settings.appsScope.all": "所有屏幕",
   "settings.appsScope.monitor": "此屏幕",
   "apps.noAudio": "{name} 没有在播放声音",

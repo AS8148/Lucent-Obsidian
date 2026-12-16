@@ -931,6 +931,8 @@ export const de: Dictionary = {
   "settings.screenN": "Bildschirm {n}",
   "settings.glassAllMonitors": "Flüssigglas auf allen Bildschirmen",
   "settings.glassAllMonitorsHint": "Die Docks auf deinen anderen Bildschirmen brechen ihren eigenen Live-Desktop. Braucht mehr CPU und RAM: eine Desktop-Aufnahme mehr pro Bildschirm.",
+  "settings.hdrGlass": "HDR-Glasreflexe",
+  "settings.hdrGlassHint": "Lässt Glasrand und Glanzlichter auf Windows-HDR-Monitoren heller als SDR-Weiß leuchten. Braucht doppelt so viel GPU-Speicher pro HDR-Dock.",
   "settings.appsScope.all": "Alle Bildschirme",
   "settings.appsScope.monitor": "Dieser Bildschirm",
   "apps.noAudio": "{name} spielt keinen Ton ab",

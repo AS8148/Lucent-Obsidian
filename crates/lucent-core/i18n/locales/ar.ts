@@ -931,6 +931,8 @@ export const ar: Dictionary = {
   "settings.screenN": "الشاشة {n}",
   "settings.glassAllMonitors": "زجاج سائل على كل الشاشات",
   "settings.glassAllMonitorsHint": "تكسر الشريطات على شاشاتك الأخرى سطح مكتبها المباشر أيضًا. يستهلك مزيدًا من المعالج والذاكرة: التقاط إضافي لسطح المكتب لكل شاشة.",
+  "settings.hdrGlass": "إضاءة HDR للزجاج",
+  "settings.hdrGlassHint": "تسمح لحافة الزجاج وانعكاساته باللمعان فوق الأبيض SDR على شاشات Windows HDR. تستهلك ضعف ذاكرة GPU لكل شريط HDR.",
   "settings.appsScope.all": "كل الشاشات",
   "settings.appsScope.monitor": "هذه الشاشة",
   "apps.noAudio": "{name} لا يشغّل أي صوت",

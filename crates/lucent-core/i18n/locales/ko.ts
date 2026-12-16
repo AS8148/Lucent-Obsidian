@@ -931,6 +931,8 @@ export const ko: Dictionary = {
   "settings.screenN": "화면 {n}",
   "settings.glassAllMonitors": "모든 화면에 리퀴드 글래스",
   "settings.glassAllMonitorsHint": "다른 화면의 독도 각자의 실시간 바탕 화면을 굴절시킵니다. CPU와 RAM을 더 사용합니다: 화면마다 바탕 화면 캡처가 하나 더 늘어납니다.",
+  "settings.hdrGlass": "유리 HDR 하이라이트",
+  "settings.hdrGlassHint": "Windows HDR 모니터에서 유리 테두리와 반사가 SDR 흰색보다 더 밝게 빛나도록 합니다. HDR 바마다 GPU 메모리를 두 배로 사용합니다.",
   "settings.appsScope.all": "모든 화면",
   "settings.appsScope.monitor": "이 화면",
   "apps.noAudio": "{name}에서 소리가 재생되지 않습니다",

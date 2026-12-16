@@ -931,6 +931,8 @@ export const es: Dictionary = {
   "settings.screenN": "Pantalla {n}",
   "settings.glassAllMonitors": "Vidrio líquido en todas las pantallas",
   "settings.glassAllMonitorsHint": "Los docks de tus otras pantallas refractan su propio escritorio en vivo. Usa más CPU y RAM: una captura del escritorio más por pantalla.",
+  "settings.hdrGlass": "Reflejos HDR del vidrio",
+  "settings.hdrGlassHint": "Permite que el borde y los brillos del vidrio destaquen por encima del blanco SDR en monitores Windows HDR. Usa el doble de memoria de GPU por barra HDR.",
   "settings.appsScope.all": "Todas las pantallas",
   "settings.appsScope.monitor": "Esta pantalla",
   "apps.noAudio": "{name} no está reproduciendo sonido",

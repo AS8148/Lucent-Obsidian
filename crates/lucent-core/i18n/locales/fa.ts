@@ -931,6 +931,8 @@ export const fa: Dictionary = {
   "settings.screenN": "صفحه {n}",
   "settings.glassAllMonitors": "شیشه مایع روی همه صفحه‌ها",
   "settings.glassAllMonitorsHint": "داک‌های صفحه‌های دیگر هم دسکتاپ زنده خود را می‌شکنند. CPU و RAM بیشتری مصرف می‌کند: یک ضبط دسکتاپ اضافه برای هر صفحه.",
+  "settings.hdrGlass": "بازتاب‌های HDR شیشه",
+  "settings.hdrGlassHint": "به لبه و درخشش شیشه اجازه می‌دهد روی نمایشگرهای HDR ویندوز روشن‌تر از سفید SDR بدرخشد. حافظه GPU را برای هر نوار HDR دو برابر می‌کند.",
   "settings.appsScope.all": "همه صفحه‌ها",
   "settings.appsScope.monitor": "این صفحه",
   "apps.noAudio": "{name} صدایی پخش نمی‌کند",

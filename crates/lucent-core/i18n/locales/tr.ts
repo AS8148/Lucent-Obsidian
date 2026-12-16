@@ -931,6 +931,8 @@ export const tr: Dictionary = {
   "settings.screenN": "Ekran {n}",
   "settings.glassAllMonitors": "Tüm ekranlarda sıvı cam",
   "settings.glassAllMonitorsHint": "Diğer ekranlarındaki dock'lar kendi canlı masaüstlerini kırar. Daha fazla CPU ve RAM kullanır: ekran başına bir masaüstü yakalaması daha.",
+  "settings.hdrGlass": "HDR cam parlamaları",
+  "settings.hdrGlassHint": "Windows HDR monitörlerde cam kenarının ve yansımaların SDR beyazından daha parlak parlamasını sağlar. Her HDR çubuğu için iki kat GPU belleği kullanır.",
   "settings.appsScope.all": "Tüm ekranlar",
   "settings.appsScope.monitor": "Bu ekran",
   "apps.noAudio": "{name} ses çalmıyor",

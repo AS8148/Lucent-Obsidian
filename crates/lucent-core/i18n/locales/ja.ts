@@ -931,6 +931,8 @@ export const ja: Dictionary = {
   "settings.screenN": "画面 {n}",
   "settings.glassAllMonitors": "すべての画面でリキッドグラス",
   "settings.glassAllMonitorsHint": "他の画面のドックも、それぞれのライブデスクトップを屈折させます。CPU と RAM の使用量が増えます（画面ごとにデスクトップのキャプチャが 1 つ増えます）。",
+  "settings.hdrGlass": "ガラスの HDR ハイライト",
+  "settings.hdrGlassHint": "Windows HDR モニター上でガラスの縁や反射を SDR 白より明るく輝かせます。HDR バーごとに GPU メモリ使用量が 2 倍になります。",
   "settings.appsScope.all": "すべての画面",
   "settings.appsScope.monitor": "この画面",
   "apps.noAudio": "{name} は音を再生していません",

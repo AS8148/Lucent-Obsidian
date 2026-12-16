@@ -944,6 +944,8 @@ export const nl: Dictionary = {
   "settings.screenN": "Scherm {n}",
   "settings.glassAllMonitors": "Vloeibaar glas op elk scherm",
   "settings.glassAllMonitorsHint": "De docks op je andere schermen breken hun eigen live bureaublad. Gebruikt meer CPU en RAM: één bureaubladopname extra per scherm.",
+  "settings.hdrGlass": "HDR-glasreflecties",
+  "settings.hdrGlassHint": "Laat de glasrand en lichtreflecties feller dan SDR-wit schijnen op Windows HDR-schermen. Gebruikt twee keer zoveel GPU-geheugen per HDR-balk.",
   "settings.appsScope.all": "Alle schermen",
   "settings.appsScope.monitor": "Dit scherm",
   "apps.noAudio": "{name} speelt geen geluid af",

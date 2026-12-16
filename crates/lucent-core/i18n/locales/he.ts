@@ -914,6 +914,8 @@ export const he: Dictionary = {
   "settings.screenN": "מסך {n}",
   "settings.glassAllMonitors": "זכוכית נוזלית בכל המסכים",
   "settings.glassAllMonitorsHint": "הסרגלים במסכים האחרים שוברים גם הם את אור שולחן העבודה החי שלהם. צורך יותר מעבד וזיכרון: לכידת שולחן עבודה נוספת לכל מסך.",
+  "settings.hdrGlass": "הברקות HDR לזכוכית",
+  "settings.hdrGlassHint": "מאפשר לשולי הזכוכית ולהשתקפויות לנצוץ מעל לבן SDR במסכי Windows HDR. צורך פי שניים זיכרון GPU לכל סרגל HDR.",
   "settings.appsScope.all": "כל המסכים",
   "settings.appsScope.monitor": "מסך זה",
   "apps.noAudio": "{name} לא מנגן שמע",

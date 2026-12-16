@@ -931,6 +931,8 @@ export const ru: Dictionary = {
   "settings.screenN": "Экран {n}",
   "settings.glassAllMonitors": "Жидкое стекло на всех экранах",
   "settings.glassAllMonitorsHint": "Доки на других экранах преломляют свой живой рабочий стол. Больше нагрузка на ЦП и ОЗУ: ещё один захват рабочего стола на каждый экран.",
+  "settings.hdrGlass": "HDR-блики стекла",
+  "settings.hdrGlassHint": "Позволяет кромке и бликам стекла сиять ярче белого SDR на HDR-мониторах Windows. Потребляет вдвое больше видеопамяти на каждую HDR-панель.",
   "settings.appsScope.all": "Все экраны",
   "settings.appsScope.monitor": "Этот экран",
   "apps.noAudio": "{name} не воспроизводит звук",
