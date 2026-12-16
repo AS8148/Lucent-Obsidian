@@ -1742,7 +1742,7 @@ impl App {
         };
         let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
         // Extra docks get live glass of their own only with « Verre liquide sur tous les écrans ».
-        let shared = if index > 0 && self.body == Body::Live && (self.snapshot() || !self.settings.glass_all_monitors) { Body::Solid } else { self.body };
+        let shared = if index > 0 && self.body == Body::Live && !self.settings.glass_all_monitors { Body::Solid } else { self.body };
         let body = own_body(shared, &dock.settings);
         // The main dock is excluded right away (snapshot mode lets the core drop it once its still is taken); an
         // extra dock's capture thread sets its own exclusion before its first read.
@@ -1885,7 +1885,7 @@ impl App {
                 if !self.capture_started {
                     self.capture_started = true;
                     graphics::start(self.sink.clone());                }
-                let extras = self.bars.len() > 1 && !self.snapshot() && self.settings.glass_all_monitors;
+                let extras = self.bars.len() > 1 && self.settings.glass_all_monitors;
                 // A main bar with its own flat look (bars per screen) takes no capture and stays capturable.
                 graphics::configure(Some(self.bars[0].hwnd.0 as isize), self.bars[0].body == Body::Live, self.snapshot(), extras);
                 // Extra rects sent before `configure` enabled them were dropped.
@@ -2085,7 +2085,7 @@ impl App {
     fn swap_glass(&mut self, body: Body) {
         self.body = body;
         let snapshot = self.snapshot();
-        let extras_live = !snapshot && self.settings.glass_all_monitors;
+        let extras_live = self.settings.glass_all_monitors;
         for (i, bar) in self.bars.iter_mut().enumerate() {
             // Same rule as `create_bar`: extra docks keep live glass only with their own capture.
             let shared = if i > 0 && body == Body::Live && !extras_live { Body::Solid } else { body };
@@ -3448,12 +3448,12 @@ impl App {
                 let own = self.settings_for(&self.bars[i].monitor);
                 let bar = &mut self.bars[i];
                 // A screen with its own look may need another body (a matte theme over live glass).
-                let shared = if i > 0 && self.body == Body::Live && (self.options.snapshot || new.capture_visible || !new.glass_all_monitors) { Body::Solid } else { self.body };
+                let shared = if i > 0 && self.body == Body::Live && !new.glass_all_monitors { Body::Solid } else { self.body };
                 let was = bar.body;
                 bar.body = own_body(shared, &own);
                 // The main bar left (or came back to) live glass on its own: its capture follows.
                 if i == 0 && was != bar.body && self.body == Body::Live && self.capture_started {
-                    let extras = n_bars > 1 && !self.options.snapshot && !new.capture_visible && new.glass_all_monitors;
+                    let extras = n_bars > 1 && new.glass_all_monitors;
                     graphics::configure(Some(bar.hwnd.0 as isize), bar.body == Body::Live, self.options.snapshot || new.capture_visible, extras);
                 }
                 bar.dock.apply_settings(own, lang);
