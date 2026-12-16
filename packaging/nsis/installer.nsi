@@ -242,6 +242,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   Delete "$DESKTOP\${NAME}.lnk"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "LucentObsidian"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "LucentOptimized"
   DeleteRegKey HKCU "${UNINSTKEY}"
 
   ; Settings, widgets and the taskbar state stay unless asked: an uninstall is not a reset. The shared « lucent » folder is the Tauri
