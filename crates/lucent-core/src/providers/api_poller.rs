@@ -21,7 +21,7 @@ use crate::storage::secrets;
 use crate::storage::settings::Settings;
 
 pub const PROVIDERS: &[&str] = &[
-    "claude", "chatgpt", "gemini", "grok", "deepseek", "glm", "stripe", "polar", "dodo", "datafast", "gmail", "x",
+    "claude", "chatgpt", "gemini", "antigravity", "grok", "deepseek", "glm", "stripe", "polar", "dodo", "datafast", "gmail", "x",
     "youtube", "instagram", "tiktok", "github", "leetcode", "api_counter", "weather", "calendar", "prayer",
 ];
 
@@ -408,6 +408,26 @@ async fn fetch_glm(ctx: &Ctx) -> R<Outcome> {
     }
     let plan = path(&v, "data.level").and_then(|l| l.as_str()).map(String::from);
     Ok(Outcome::Data(json!({ "provider": "GLM", "plan": plan, "tiers": tiers })))
+}
+
+/// A CLI that prints its own quota (`Usage::CliJson`): run it signed in as the user, parse stdout. No token is read.
+async fn fetch_cli_json(ctx: &Ctx, p: &'static accounts::AiProvider, args: &'static [&'static str], parse: fn(&Value) -> R<Value>) -> R<Outcome> {
+    if !ctx.settings.providers.use_local_cli_credentials {
+        return Ok(Outcome::Unconfigured(format!("Turn on « Use local CLI credentials » in Settings › Accounts to read {}'s quota", p.name)));
+    }
+    let Some(exe) = accounts::find_cli(p.id) else {
+        return Ok(Outcome::Unconfigured(format!("Install the official {} CLI and sign in with it", p.name)));
+    };
+    let (ok, out) = tokio::task::spawn_blocking(move || accounts::run_cli(&exe, args, Duration::from_secs(90)))
+        .await
+        .map_err(|e| e.to_string())??;
+    let json: Option<Value> = serde_json::from_slice(&out).ok();
+    match json {
+        // A failed run may still print a report that says why.
+        Some(v) => parse(&v).map(Outcome::Data).map_err(|e| if ok { e } else { format!("{e} (sign in again from the CLI)") }),
+        None if ok => Err(format!("{} printed no JSON usage report (update the CLI)", p.name)),
+        None => Err(format!("{} usage failed: sign in from its CLI, or update it", p.name)),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1169,6 +1189,12 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
         ]}),
         "grok" => balance_tiers("Grok", 21.4, settings.providers.grok_budget, "USD"),
         "deepseek" => balance_tiers("DeepSeek", 37.9, settings.providers.deepseek_budget, "USD"),
+        "antigravity" => json!({ "provider": "Antigravity", "plan": Value::Null, "tiers": [
+            tier("gemini-5h", "Gemini 5h", 34.0 + 12.0 * wave(2800.0, 0.4), sim_reset(3), Some(18000.0)),
+            tier("gemini-weekly", "Gemini 7d", 58.0, Some((Utc::now() + ChronoDuration::days(3)).to_rfc3339()), Some(604800.0)),
+            tier("3p-5h", "Claude/GPT 5h", 71.0 + 9.0 * wave(3300.0, 1.1), sim_reset(2), Some(18000.0)),
+            tier("3p-weekly", "Claude/GPT 7d", 40.0, Some((Utc::now() + ChronoDuration::days(3)).to_rfc3339()), Some(604800.0)),
+        ]}),
         "glm" => json!({ "provider": "GLM", "plan": "pro", "tiers": [
             tier("tokens", "5h", 24.0 + 10.0 * wave(2000.0, 0.0), sim_reset(4), Some(18000.0)),
             tier("mcp", "MCP", 12.0, Some((Utc::now() + ChronoDuration::days(12)).to_rfc3339()), None),
@@ -1232,13 +1258,21 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
 // ---------------------------------------------------------------------------------------------
 
 async fn fetch_one(ctx: &Ctx, id: &str) -> R<Outcome> {
+    if let Some(p) = accounts::ai(id) {
+        return match p.usage {
+            accounts::Usage::CliJson { args, parse } => fetch_cli_json(ctx, p, args, parse).await,
+            accounts::Usage::Builtin => match id {
+                "claude" => fetch_claude(ctx).await,
+                "chatgpt" => fetch_chatgpt(ctx).await,
+                "gemini" => fetch_gemini(ctx).await,
+                "grok" => fetch_grok(ctx).await,
+                "deepseek" => fetch_deepseek(ctx).await,
+                "glm" => fetch_glm(ctx).await,
+                other => Err(format!("no usage flow for '{other}'")),
+            },
+        };
+    }
     match id {
-        "claude" => fetch_claude(ctx).await,
-        "chatgpt" => fetch_chatgpt(ctx).await,
-        "gemini" => fetch_gemini(ctx).await,
-        "grok" => fetch_grok(ctx).await,
-        "deepseek" => fetch_deepseek(ctx).await,
-        "glm" => fetch_glm(ctx).await,
         "stripe" => fetch_stripe(ctx).await,
         "polar" => fetch_polar(ctx).await,
         "dodo" => fetch_dodo(ctx).await,
