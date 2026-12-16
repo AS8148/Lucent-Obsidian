@@ -1039,6 +1039,7 @@ fn build() -> Table {
     b.row(K("settings.adaptiveKeepStretched"), Some("settings.adaptiveKeepStretchedHint"), toggle!(adaptive_keep_stretched)).show = |s| s.adaptive_bar;
     b.row(K("settings.hideIdleMedia"), Some("settings.hideIdleMediaHint"), toggle!(hide_idle_media));
     b.row(K("settings.autoBalanceSearch"), Some("settings.autoBalanceSearchHint"), toggle!(auto_balance_search));
+    b.row(K("settings.adaptiveSplitStretch"), Some("settings.adaptiveSplitStretchHint"), toggle!(adaptive_split_stretch)).show = |s| s.adaptive_bar;
     b.row(K("settings.dockOffset"), Some("settings.dockOffsetHint"), Ctl::Slider { get: |s| s.dock_offset.min(48.0), set: |s, v| s.dock_offset = v, min: 0.0, max: 48.0, step: 1.0, fmt: px });
     b.row(K("settings.dockHeight"), None, dock_height);
     b.row(
@@ -1218,6 +1219,7 @@ fn build() -> Table {
     b.row(K("settings.soundWave"), None, toggle!(sound_wave));
     b.row(K("settings.musicBulge"), None, Ctl::Slider { get: |s| s.music_bulge, set: |s, v| s.music_bulge = v, min: 0.2, max: 2.0, step: 0.05, fmt: |_, v| format!("{} %", (v * 100.0).round()) });
     b.row(K("sysmenu.ambiance"), Some("settings.ambianceHintUi"), toggle!(music_ambiance));
+    b.row(K("settings.perMonitorMedia"), Some("settings.perMonitorMediaHint"), toggle!(per_monitor_media));
     b.row(K("settings.showLyrics"), Some("settings.showLyricsHint"), toggle!(show_lyrics));
     b.row(K("settings.accentControls"), None, toggle!(accent_controls));
     b.row(K("settings.volumeStep"), None, Ctl::Slider { get: |s| s.volume_step, set: |s, v| s.volume_step = v, min: 1.0, max: 20.0, step: 1.0, fmt: |_, v| format!("{} %", v.round()) });

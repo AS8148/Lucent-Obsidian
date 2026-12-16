@@ -376,6 +376,10 @@ pub struct Settings {
     pub win_key_opens_search: bool,
     /// Dynamically resize the Search widget left of the divider (40..260 px) so both sides stay balanced.
     pub auto_balance_search: bool,
+    /// Keep the adaptive bar stretched when snapped split-screen windows fill the monitor.
+    pub adaptive_split_stretch: bool,
+    /// Only show sound wave and music ambiance on the monitor hosting the media app window.
+    pub per_monitor_media: bool,
     /// Auto-hide motion: "slide" | "fade" | "scale" (« Moderne »: sinks while it shrinks and fades).
     pub auto_hide_style: String,
     /// « Contour » (every theme): the bar border, its inner lip, the tile rings and the glass rim. Off = no line at all.
@@ -499,6 +503,8 @@ impl Default for Settings {
             hide_idle_media: false,
             win_key_opens_search: false,
             auto_balance_search: false,
+            adaptive_split_stretch: false,
+            per_monitor_media: false,
             auto_hide_style: "slide".into(),
             bar_outline: true,
             time_format: "auto".into(),

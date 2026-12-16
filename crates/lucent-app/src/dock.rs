@@ -397,6 +397,8 @@ pub struct Dock {
     droplet: Droplet,
     /// Â« Onde sonore Â»: the playing app's eased level, 0..1, swelling the glass bulge.
     pub beat: f32,
+    /// Whether this dock sits on the monitor currently hosting the active media source.
+    pub media_active: bool,
     /// Slow average of the music level: a beat is the level jumping above it.
     beat_avg: f32,
     /// Its loudest level lately (`beat_gain`).
@@ -559,6 +561,7 @@ impl Dock {
         let mut dock = Dock {
             droplet: Droplet::new(size.height),
             beat: 0.0,
+            media_active: true,
             beat_avg: 0.0,
             beat_top: 0.0,
             beat_phase: 0.0,
@@ -1525,16 +1528,21 @@ impl Dock {
     fn step_beat(&mut self, dt: f32) -> Option<f32> {
         let m = self.widgets.data.get("media:state");
         let text = |k: &str| m.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
-        let on = self.settings.sound_wave && self.slide <= 0.5 && text("status") == "Playing";
+        let on = self.settings.sound_wave && self.media_active && self.slide <= 0.5 && text("status") == "Playing";
         if !on && self.beat < 0.003 {
             self.beat = 0.0;
             return None;
         }
-        let source = if on { lucent_core::win32::meter::exe_key(text("sourceApp")) } else { String::new() };
         let dt = dt.clamp(0.0, 0.05);
         // Perceptual curve. The level alone only breathes: the bulge jumps on each kick (the level rising above its
         // own ~0.5 s average) on top of a body that follows the loudness, and can swell past the cursor droplet.
-        let v = lucent_core::win32::meter::level(&source).sqrt();
+        // A bar without the media, easing out, must not overwrite the shared source with "".
+        let v = if on {
+            let source = lucent_core::win32::meter::exe_key(text("sourceApp"));
+            lucent_core::win32::meter::level(&source).sqrt()
+        } else {
+            0.0
+        };
         self.beat_top = v.max(self.beat_top * (-dt / 8.0).exp());
         let v = v * beat_gain(self.beat_top);
         self.beat_avg += (v - self.beat_avg) * (1.0 - (-dt * 4.0).exp());

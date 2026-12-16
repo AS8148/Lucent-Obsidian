@@ -1825,6 +1825,7 @@ impl App {
         self.icon_rects.clear();
         self.sync_icon_rects();
         self.sync_keys();
+        self.sync_media_monitor();
         Ok(())
     }
 
@@ -2368,6 +2369,7 @@ impl App {
                 }
                 if moved {
                     self.sync_watch();
+                self.sync_media_monitor();
                     self.sync_bands();
                     self.icon_rects.clear();
                     self.sync_icon_rects();
@@ -2458,7 +2460,7 @@ impl App {
         let s = &self.settings;
         // Kept on the other screens, the covered one's bar is still a rest at the edge away.
         let keep_others = s.keep_other_screens && s.dock_all_monitors;
-        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, fullscreen_reveal: keep_others, keep_others, adaptive_keep_stretched: s.adaptive_keep_stretched };
+        let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, fullscreen_reveal: keep_others, keep_others, adaptive_keep_stretched: s.adaptive_keep_stretched, adaptive_split_stretch: s.adaptive_split_stretch };
         self.watch.set_docks(docks, rules);
     }
 
@@ -2532,6 +2534,33 @@ impl App {
         self.settings.music_ambiance && matches!(widgets::data::text(media, "status"), "Playing" | "Changing")
     }
 
+    /// Which dock (`0..bars.len()`) should animate `soundWave` and `musicAmbiance` for `source_app`:
+    /// visible window's monitor first, else minimized window's monitor, else secondary monitor (for background players).
+    fn media_target_bar(&self, source_app: &str) -> Option<usize> {
+        if !self.settings.per_monitor_media || self.bars.len() <= 1 || source_app.is_empty() {
+            return None;
+        }
+        let rects: Vec<RECT> = self.bars.iter().map(|b| b.monitor_rect).collect();
+        pick_media_bar(source_app, &self.apps, &rects, |hwnd| monitor_rect_of(HWND(hwnd as *mut _)))
+    }
+
+    fn sync_media_monitor(&mut self) {
+        let source = self.bars.first().map(|b| widgets::data::text(b.dock.widgets.data.get("media:state"), "sourceApp").to_string()).unwrap_or_default();
+        let target = self.media_target_bar(&source);
+        let mut changed = false;
+        for (i, bar) in self.bars.iter_mut().enumerate() {
+            let active = target.is_none_or(|t| t == i);
+            if bar.dock.media_active != active {
+                bar.dock.media_active = active;
+                bar.redraw();
+                changed = true;
+            }
+        }
+        if changed {
+            self.apply_ambient();
+        }
+    }
+
     /// Ask for the new cover and keep the old colors until the next decode.
     fn sync_ambient(&mut self) {
         let Some(bar) = self.bars.first() else { return };
@@ -2572,19 +2601,19 @@ impl App {
         // The docks only while « Ambiance Musique » plays; the island whenever there is a cover.
         let enabled = self.bars.first().is_some_and(|b| self.dock_ambiance_enabled(b.dock.widgets.data.get("media:state")));
         let dock_cover = cover.filter(|_| enabled);
-        let dock_pal = dock_cover.map(|cover| cover.palette);
-        let dv = serde_json::json!(dock_pal);
         let mut dock_changed = false;
         for bar in &mut self.bars {
-            if dock_cover.is_none() && bar.dock.ambient.is_none() {
+            let bar_cover = dock_cover.filter(|_| bar.dock.media_active);
+            let bar_pal = bar_cover.map(|cover| cover.palette);
+            if bar_cover.is_none() && bar.dock.ambient.is_none() {
                 continue;
             }
-            bar.dock.ambient = dock_pal;
-            bar.cover = dock_cover.map(|cover| cover.backdrop.clone());
-            if !bar.live() && (bar.dock.has_music_backdrop() || dock_cover.is_none()) {
+            bar.dock.ambient = bar_pal;
+            bar.cover = bar_cover.map(|cover| cover.backdrop.clone());
+            if !bar.live() && (bar.dock.has_music_backdrop() || bar_cover.is_none()) {
                 bar.upload_flat();
             }
-            bar.dock.widgets.data.apply("ambient:palette", dv.clone());
+            bar.dock.widgets.data.apply("ambient:palette", serde_json::json!(bar_pal));
             bar.force();
             dock_changed = true;
         }
@@ -3324,7 +3353,7 @@ impl App {
                 }
             }
             // With a bar per screen, a screen's own edge may have moved: the watcher always hears it.
-            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.adaptive_keep_stretched) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.adaptive_keep_stretched) {
+            if new.bars_per_screen || (new.auto_hide_dock, new.hide_on_fullscreen, new.hide_on_maximized, new.game_mode, new.keep_other_screens, new.desktop_only, &new.position, new.adaptive_keep_stretched, new.adaptive_split_stretch) != (old.auto_hide_dock, old.hide_on_fullscreen, old.hide_on_maximized, old.game_mode, old.keep_other_screens, old.desktop_only, &old.position, old.adaptive_keep_stretched, old.adaptive_split_stretch) {
                 // A dock slid away while auto-hide goes off comes back now (desktop-only: the watcher decides).
                 if !new.auto_hide_dock && !new.desktop_only {
                     for bar in self.bars.iter_mut().filter(|b| b.auto_hidden) {
@@ -3340,6 +3369,9 @@ impl App {
                 for (i, bar) in self.bars.iter_mut().enumerate() {
                     bar.sync_hit(i, &self.watch);
                 }
+            }
+            if new.per_monitor_media != old.per_monitor_media {
+                self.sync_media_monitor();
             }
             self.sync_bands();
         }
@@ -3844,6 +3876,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Apps(list) => {
                 self.apps = list;
+                self.sync_media_monitor();
                 for bar in &mut self.bars {
                     for key in bar.dock.set_apps(self.apps.clone()) {
                         match self.icon_cache.get(&key) {
@@ -4175,6 +4208,7 @@ impl ApplicationHandler<UserEvent> for App {
                     p.panel.redraw();
                 }
                 if topic == "media:state" {
+                    self.sync_media_monitor();
                     self.sync_ambient();
                 }
             }
@@ -5027,6 +5061,50 @@ fn main() {
     }
 }
 
+/// Which bar owns the per-monitor media wave/ambiance for `source_app`: prefers the active visible window, then
+/// any visible window, then a minimized window, and falls back to the secondary monitor (`1`) for windowless
+/// background players.
+fn pick_media_bar(
+    source_app: &str,
+    apps: &[lucent_core::win32::apps_enum::AppEntry],
+    bars: &[RECT],
+    monitor_of: impl Fn(i64) -> Option<RECT>,
+) -> Option<usize> {
+    if bars.len() <= 1 || source_app.is_empty() {
+        return None;
+    }
+    let key = lucent_core::win32::meter::exe_key(source_app);
+    if !key.is_empty() {
+        let mut visible_bar = None;
+        let mut minimized_bar = None;
+        let matches = |app: &&lucent_core::win32::apps_enum::AppEntry| {
+            app.exe_path.as_deref().is_some_and(|p| lucent_core::win32::meter::same_app(&key, &lucent_core::win32::meter::exe_key(p)))
+                || lucent_core::win32::meter::same_app(&key, &lucent_core::win32::meter::exe_key(&app.id))
+        };
+        for app in apps.iter().filter(matches) {
+            for w in &app.windows {
+                let Some(mon) = monitor_of(w.hwnd) else { continue };
+                let Some(idx) = bars.iter().position(|&b| b == mon) else { continue };
+                if w.is_active && !w.is_minimized {
+                    return Some(idx);
+                }
+                if !w.is_minimized {
+                    visible_bar.get_or_insert(idx);
+                } else {
+                    minimized_bar.get_or_insert(idx);
+                }
+            }
+        }
+        if visible_bar.is_some() {
+            return visible_bar;
+        }
+        if minimized_bar.is_some() {
+            return minimized_bar;
+        }
+    }
+    Some(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5133,6 +5211,34 @@ mod tests {
         assert_eq!(bar_index_for_point(&screens, (-500, 800)), 1);
         assert_eq!(bar_index_for_point(&screens, (-500, 100)), 0);
         assert_eq!(bar_index_for_point(&[], (100, 100)), 0);
+    }
+
+    #[test]
+    fn per_monitor_media_prefers_active_visible_window() {
+        use lucent_core::win32::apps_enum::{AppEntry, AppWindow};
+        let mon0 = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let mon1 = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let bars = [mon0, mon1];
+        let win = |hwnd, is_active, is_minimized| AppWindow { hwnd, title: String::new(), is_minimized, is_active };
+        let apps = vec![AppEntry {
+            id: r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
+            name: "Chrome".into(),
+            exe_path: Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe".into()),
+            icon_key: String::new(),
+            pinned_path: None,
+            launch_path: None,
+            windows: vec![win(2, false, false), win(1, true, false)],
+            is_active: true,
+        }];
+        let mon_of = |hwnd: i64| match hwnd {
+            1 => Some(mon0),
+            2 => Some(mon1),
+            _ => None,
+        };
+        assert_eq!(pick_media_bar("chrome.exe", &apps, &bars, mon_of), Some(0));
+        assert_eq!(pick_media_bar("com.google.chrome", &apps, &bars, mon_of), Some(0));
+        assert_eq!(pick_media_bar("Spotify.exe", &apps, &bars, mon_of), Some(1));
+        assert_eq!(pick_media_bar("", &apps, &bars, mon_of), None);
     }
 }
 
