@@ -68,7 +68,7 @@ pub struct Panel {
     /// Enter / exit motion: the glass scales about the card centre, the content fades.
     pub zoom: f32,
     pub alpha: f32,
-    last_scene: u64,
+    last_scene: Option<(GlassDraw, u64)>,
     dirty: bool,
     region: (i32, i32, i32, i32, i32),
     /// The shape actually drawn and hit inside the card (CSS px from the card's top-left); None = the whole card. The
@@ -142,7 +142,7 @@ impl Panel {
             pictures: Pictures::default(),
             zoom: 1.0,
             alpha: 1.0,
-            last_scene: 0,
+            last_scene: None,
             dirty: true,
             region: (0, 0, 0, 0, 0),
             view: None,
@@ -464,12 +464,15 @@ impl Panel {
         let (vw, vh) = (fw * self.zoom, fh * self.zoom);
         let viewport = [v[0] * s + (fw - vw) / 2.0, v[1] * s + (fh - vh) / 2.0, vw, vh];
         let glass = GlassDraw { look, hover: Hover::default(), viewport, inner: self.inner };
-        let scene = crate::scene_hash(&glass, &p.quads, &p.texts);
-        if self.shown && (self.dirty || scene != self.last_scene) {
-            self.dirty = false;
-            self.last_scene = scene;
-            self.window.pre_present_notify();
-            self.renderer.render(&glass, &[], &p.quads, &p.texts, (p.quads.len(), p.texts.len()));
+        if self.shown {
+            let scene = (glass, crate::content_hash(&p.quads, &p.texts));
+            if self.dirty || self.last_scene.as_ref() != Some(&scene) {
+                self.window.pre_present_notify();
+                self.dirty = !self.renderer.render(&glass, &[], &p.quads, &p.texts, (p.quads.len(), p.texts.len()));
+                if !self.dirty {
+                    self.last_scene = Some(scene);
+                }
+            }
         }
         out
     }

@@ -6,7 +6,8 @@
 //! YaHei and Malgun Gothic for CJK (cosmic-text's Windows fallback names), and Segoe Fluent Icons / MDL2 Assets
 //! for menu glyphs. Sizes are physical px: the caller multiplies by the DPI scale.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
+use std::hash::RandomState;
 use std::path::PathBuf;
 
 use glyphon::{Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, fontdb};
@@ -84,18 +85,53 @@ pub struct TextDraw {
     pub clip: [f32; 4],
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Key {
-    text: String,
+const TEXT_LIMIT: usize = 256;
+
+// Hash the borrowed and owned keys identically. A hit never has to copy the string.
+#[derive(PartialEq, Eq, Hash)]
+struct Key<T> {
+    text: T,
     size: u32,
     weight: u16,
     icons: bool,
 }
 
-impl Key {
-    fn of(text: &str, style: TextStyle) -> Key {
-        Key { text: text.to_string(), size: style.size.to_bits(), weight: style.weight, icons: style.icons }
+impl<'a> Key<&'a str> {
+    fn of(text: &'a str, style: TextStyle) -> Self {
+        Self { text, size: style.size.to_bits(), weight: style.weight, icons: style.icons }
     }
+
+    fn owned(&self) -> Key<String> {
+        Key { text: self.text.to_owned(), size: self.size, weight: self.weight, icons: self.icons }
+    }
+}
+
+impl Key<String> {
+    fn borrowed(&self) -> Key<&str> {
+        Key { text: &self.text, size: self.size, weight: self.weight, icons: self.icons }
+    }
+}
+
+impl hashbrown::Equivalent<Key<String>> for Key<&str> {
+    fn equivalent(&self, key: &Key<String>) -> bool {
+        *self == key.borrowed()
+    }
+}
+
+type Buffers<V> = hashbrown::HashMap<Key<String>, V, RandomState>;
+
+fn make_room<V>(buffers: &mut Buffers<V>, draws: &[TextDraw]) {
+    if buffers.len() + draws.len() <= TEXT_LIMIT {
+        return;
+    }
+    fn key(d: &TextDraw) -> Key<&str> { Key::of(&d.text, d.style) }
+    // Repeated labels and already-shaped strings consume no extra slots.
+    let available = TEXT_LIMIT.saturating_sub(buffers.len());
+    if buffers.len() <= TEXT_LIMIT && draws.iter().filter(|d| !buffers.contains_key(&key(d))).nth(available).is_none() {
+        return;
+    }
+    let needed: HashSet<_> = draws.iter().map(key).collect();
+    buffers.retain(|k, _| needed.contains(&k.borrowed()));
 }
 
 pub struct Text {
@@ -106,7 +142,7 @@ pub struct Text {
     renderers: [TextRenderer; 2],
     viewport: Viewport,
     /// Shaped buffers by string + style, with their measured `[width, line height]`.
-    buffers: HashMap<Key, (Buffer, [f32; 2])>,
+    buffers: Buffers<(Buffer, [f32; 2])>,
     /// A frame's strings are being shaped: the cache must not be cleared under them.
     preparing: bool,
     icon_family: Option<String>,
@@ -166,15 +202,18 @@ fn load_font_db() -> (fontdb::Database, Option<String>) {
 impl Text {
     /// `locale`: BCP 47 tag of the UI language ("ja", "ko", "zh-CN", ...): picks the CJK fallback for Han text.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, locale: &str) -> Text {
+        Self::with_cache(device, queue, format, locale, &Cache::new(device))
+    }
+
+    pub(crate) fn with_cache(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, locale: &str, cache: &Cache) -> Text {
         let (mut db, icon_family) = font_db();
         let family = load_family(&mut db, *FONT.lock().unwrap_or_else(|e| e.into_inner()));
         let fonts = FontSystem::new_with_locale_and_db(locale.to_string(), db);
-        let cache = Cache::new(device);
         // Web: blend in gamma space like the WebView did (the swapchain is a non-sRGB UNORM format).
-        let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, ColorMode::Web);
+        let mut atlas = TextAtlas::with_color_mode(device, queue, cache, format, ColorMode::Web);
         let renderers = std::array::from_fn(|_| TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None));
-        let viewport = Viewport::new(device, &cache);
-        Text { fonts, swash: SwashCache::new(), atlas, renderers, viewport, buffers: HashMap::new(), preparing: false, icon_family, family, han: han_family(locale), prepared: [false; 2] }
+        let viewport = Viewport::new(device, cache);
+        Text { fonts, swash: SwashCache::new(), atlas, renderers, viewport, buffers: Buffers::default(), preparing: false, icon_family, family, han: han_family(locale), prepared: [false; 2] }
     }
 
     /// Whether menu glyphs can be drawn (an icon font is installed).
@@ -187,7 +226,7 @@ impl Text {
         if !self.buffers.contains_key(&key) {
             // Bounded: the dock shows a handful of strings; a language or DPI change starts over. Never while a
             // frame is being prepared: its strings shaped a moment ago would be gone (that panicked the app).
-            if self.buffers.len() > 256 && !self.preparing {
+            if self.buffers.len() >= TEXT_LIMIT && !self.preparing {
                 self.buffers.clear();
             }
             let line = (style.size * 1.3).ceil();
@@ -213,9 +252,9 @@ impl Text {
             // Sized to the text: a right-to-left line is aligned to the buffer's right edge.
             buffer.set_size(Some(width + 1.0), Some(line));
             buffer.shape_until_scroll(&mut self.fonts, false);
-            self.buffers.insert(key.clone(), (buffer, [width, line]));
+            self.buffers.insert(key.owned(), (buffer, [width, line]));
         }
-        &self.buffers[&key]
+        self.buffers.get(&key).expect("shaped above")
     }
 
     /// `[width, line height]` of `text`, px.
@@ -225,10 +264,7 @@ impl Text {
 
     /// Shape and upload this frame's strings; those from `over` on are the top layer.
     pub(crate) fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2], draws: &[TextDraw], over: usize) {
-        // Room for this frame first, so nothing it shapes is dropped before it is drawn.
-        if self.buffers.len() + draws.len() > 256 {
-            self.buffers.clear();
-        }
+        make_room(&mut self.buffers, draws);
         self.preparing = true;
         for d in draws {
             self.shaped(&d.text, d.style);
@@ -260,6 +296,10 @@ impl Text {
         }
     }
 
+    pub(crate) fn release_layouts(&mut self) {
+        self.buffers = Buffers::default();
+    }
+
     /// After the frame: glyphs no longer used can leave the atlas.
     pub(crate) fn trim(&mut self) {
         self.atlas.trim();
@@ -279,6 +319,24 @@ fn has_han(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_unchanged_frame_reuses_its_layouts_even_when_full() {
+        let mut buffers = Buffers::default();
+        let style = TextStyle { size: 14.0, weight: 500, icons: false };
+        let mut draws: Vec<_> = (0..TEXT_LIMIT).map(|i| {
+            let text = format!("Row {i}");
+            buffers.insert(Key::of(&text, style).owned(), i);
+            TextDraw { text, style, x: 0.0, y: 0.0, color: [1.0; 4], clip: [0.0; 4] }
+        }).collect();
+        make_room(&mut buffers, &draws);
+        assert_eq!(buffers.len(), TEXT_LIMIT);
+        draws[0].style.weight = 700;
+        make_room(&mut buffers, &draws);
+        assert_eq!(buffers.len(), TEXT_LIMIT - 1);
+        assert_eq!(buffers.get(&Key::of("Row 1", style)), Some(&1));
+        assert!(!buffers.contains_key(&Key::of("Row 0", style)));
+    }
 
     #[test]
     fn han_text_is_set_in_one_face() {

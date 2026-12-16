@@ -183,9 +183,16 @@ impl Layers {
         !self.slots.contains_key(key) && self.asked.insert(key.to_string())
     }
 
+    /// Do not populate unrelated windows when a shared decode completes.
+    pub fn wants(&self, key: &str) -> bool {
+        self.asked.contains(key) || self.slots.contains_key(key)
+    }
+
     /// A layer for a freshly loaded `key`: a free one, else the least recently used one.
     pub fn assign(&mut self, key: &str) -> u32 {
-        self.tick += 1;
+        if let Some(layer) = self.get(key) {
+            return layer;
+        }
         let layer = if (self.slots.len() as u32) < self.cap {
             self.slots.len() as u32
         } else {
@@ -221,8 +228,7 @@ impl Pictures {
     pub fn assign(&mut self, key: &str, uv: [f32; 4]) -> u32 {
         let layer = self.layers.assign(key);
         // The evicted key's box goes with its layer.
-        let live: HashSet<&String> = self.layers.slots.keys().collect();
-        self.boxes.retain(|k, _| live.contains(k));
+        self.boxes.retain(|k, _| self.layers.slots.contains_key(k));
         self.boxes.insert(key.to_string(), uv);
         layer
     }
@@ -437,6 +443,22 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
         let mips = icon_mips(&bytes).expect("decoded");
         assert_eq!(mips[2], img.into_raw(), "mip 16 keeps exact 1:1 pixels of a 16x16 tray icon");
+    }
+
+    #[test]
+    fn repeated_uploads_keep_the_same_layer_and_do_not_evict_a_neighbour() {
+        let mut layers = Layers::with_cap(2);
+        assert!(layers.should_load("requested"));
+        assert!(layers.wants("requested"));
+        assert!(!layers.wants("unrelated"));
+        let a = layers.assign("requested");
+        assert_eq!(layers.assign("requested"), a);
+        let b = layers.assign("neighbour");
+        assert_ne!(a, b);
+        assert_eq!(layers.assign("requested"), a);
+        assert_eq!(layers.peek("neighbour"), Some(b));
+        assert_eq!(layers.assign("new"), b);
+        assert!(!layers.wants("neighbour"));
     }
 
     #[test]

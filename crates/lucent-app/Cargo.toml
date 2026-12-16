@@ -16,6 +16,7 @@ path = "src/main.rs"
 embed-resource = "3.0.12"
 
 [dependencies]
+lru = { version = "0.16", default-features = false }
 lucent-core = { path = "../lucent-core" }
 lucent-render = { path = "../lucent-render" }
 winit = "0.30"
