@@ -70,7 +70,7 @@ fn app_label(exe: &str) -> String {
 }
 
 pub fn start(app: HostRef) {
-    std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("lucent-screentime".into())
         .spawn(move || {
             unsafe {
@@ -132,5 +132,7 @@ pub fn start(app: HostRef) {
                 }
             }
         })
-        .expect("spawn screen time sampler");
+    {
+        super::exit_log(&format!("[lucent] spawn screen time sampler failed: {err}"));
+    }
 }

@@ -828,10 +828,12 @@ pub fn start(app: Sink) {
     let wake = Arc::new(parking_lot::Mutex::new(tx.clone()));
     let _ = SENDER.set(parking_lot::Mutex::new(tx));
     let _ = LATEST.set(parking_lot::Mutex::new(MediaState::default()));
-    std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("lucent-media".into())
         .spawn(move || run(app, rx, wake))
-        .expect("spawn media thread");
+    {
+        super::exit_log(&format!("[lucent] spawn media thread failed: {err}"));
+    }
 }
 
 #[cfg(test)]

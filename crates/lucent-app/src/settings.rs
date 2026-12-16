@@ -917,7 +917,7 @@ impl Recipe {
 }
 
 fn data_dir() -> String {
-    std::env::var("APPDATA").map(|a| format!("{a}\\lucent")).unwrap_or_default()
+    lucent_core::storage::db::data_dir().to_string_lossy().into_owned()
 }
 
 fn calendar_status(c: &Ctx) -> String {

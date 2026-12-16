@@ -282,6 +282,13 @@ impl Shape {
         let p = (p.0 as f32, p.1 as f32);
         self.popups.iter().any(|&m| ui::menu::inside(m, p)) || dock::in_capsule(self.pill, self.radius, p)
     }
+
+    /// Within `margin` px of the capsule or an open menu or card (the window itself is as wide as the screen).
+    fn near(&self, p: (i32, i32), margin: i32) -> bool {
+        let (x, y, m) = (p.0 as f32, p.1 as f32, margin as f32);
+        let hit = |r: [f32; 4]| r[2] > 0.0 && r[3] > 0.0 && x >= r[0] - m && x < r[0] + r[2] + m && y >= r[1] - m && y < r[1] + r[3] + m;
+        hit(self.pill) || self.popups.iter().any(|&r| hit(r))
+    }
 }
 
 #[derive(Default)]
@@ -348,9 +355,16 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
         let mut last = (i32::MIN, i32::MIN);
         let (mut was_near, mut was_down, mut was_esc) = (false, true, true);
         while !shared.gone.load(Ordering::Relaxed) {
-            let r = shared.window();
             let p = overlay::cursor();
-            let is_near = p.is_some_and(|p| r.right > r.left && p.0 >= r.left - NEAR_PX && p.0 < r.right + NEAR_PX && p.1 >= r.top - NEAR_PX && p.1 < r.bottom + NEAR_PX);
+            let menu = shared.menu_open.load(Ordering::Relaxed);
+            let r = shared.window();
+            let in_window = p.is_some_and(|p| r.right > r.left && p.0 >= r.left - NEAR_PX && p.0 < r.right + NEAR_PX && p.1 >= r.top - NEAR_PX && p.1 < r.bottom + NEAR_PX);
+            // Watched over the whole window (as wide as the screen), told to the bar only near what it draws: no redraw for a
+            // pointer working just above it. All of it before the first layout, and while something is dragged off the bar.
+            let is_near = in_window && p.is_some_and(|p| {
+                let shape = shared.shape.lock();
+                shape.pill[2] <= 0.0 || shape.near(p, NEAR_PX) || (was_near && key_down(VK_LBUTTON.0))
+            });
             if let Some(p) = p {
                 if p != last && (is_near || was_near) {
                     last = p;
@@ -360,14 +374,17 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
                 }
             }
             was_near = is_near;
-            let menu = shared.menu_open.load(Ordering::Relaxed);
-            let down = key_down(VK_LBUTTON.0) || key_down(VK_RBUTTON.0) || key_down(VK_MBUTTON.0);
-            let esc = key_down(VK_ESCAPE.0) && !shared.keyboard.load(Ordering::Relaxed);
-            if menu && ((esc && !was_esc) || (down && !was_down && p.is_some_and(|p| !shared.shape.lock().contains(p)))) {
-                let _ = proxy.send_event(UserEvent::Dismiss(index));
+            if menu {
+                let down = key_down(VK_LBUTTON.0) || key_down(VK_RBUTTON.0) || key_down(VK_MBUTTON.0);
+                let esc = key_down(VK_ESCAPE.0) && !shared.keyboard.load(Ordering::Relaxed);
+                if (esc && !was_esc) || (down && !was_down && p.is_some_and(|p| !shared.shape.lock().contains(p))) {
+                    let _ = proxy.send_event(UserEvent::Dismiss(index));
+                }
+                (was_down, was_esc) = (down, esc);
+            } else {
+                (was_down, was_esc) = (true, true);
             }
-            (was_down, was_esc) = (down, esc);
-            std::thread::sleep(if is_near || menu { POLL_NEAR } else { POLL_FAR });
+            std::thread::sleep(if in_window || menu { POLL_NEAR } else { POLL_FAR });
         }
     });
 }
@@ -377,13 +394,12 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
 fn start_apps_thread(proxy: EventLoopProxy<UserEvent>, wake: Receiver<()>) {
     let _ = std::thread::Builder::new().name("lucent-apps".into()).spawn(move || {
         let own = unsafe { GetCurrentProcessId() };
-        let mut last = String::new();
+        let mut last: Option<Vec<AppEntry>> = None;
         loop {
             note_foreground(own);
             let list = apps_enum::list_apps();
-            let key = serde_json::to_string(&list).unwrap_or_default();
-            if key != last {
-                last = key;
+            if last.as_ref() != Some(&list) {
+                last = Some(list.clone());
                 if proxy.send_event(UserEvent::Apps(list)).is_err() {
                     return;
                 }
@@ -5254,6 +5270,8 @@ mod tests {
     #[test]
     fn the_hit_shape_covers_the_capsule_and_the_menu() {
         let s = Shape { pill: [100.0, 500.0, 300.0, 48.0], radius: 24.0, popups: vec![[120.0, 300.0, 230.0, 77.0]] };
+        assert!(s.near((60, 520), 48) && s.near((130, 260), 48), "just beside the capsule, just above the menu");
+        assert!(!s.near((800, 520), 48) && !s.near((300, 200), 48), "elsewhere in the bar's window");
         assert!(s.contains((250, 524)) && s.contains((130, 310)));
         assert!(!s.contains((101, 501)), "rounded corner");
         assert!(!s.contains((50, 524)) && !s.contains((250, 450)));

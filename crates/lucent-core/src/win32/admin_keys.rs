@@ -66,8 +66,23 @@ pub fn start(args: [i64; 4]) -> Option<Helper> {
     let pid = std::process::id();
     unsafe {
         let ready = CreateEventW(None, false, false, &event_name("ready", pid)).ok()?;
-        let ack = CreateEventW(None, false, false, &event_name("ack", pid)).ok()?;
-        let stop = CreateEventW(None, true, false, &event_name("stop", pid)).ok()?;
+        let ack = match CreateEventW(None, false, false, &event_name("ack", pid)) {
+            Ok(h) => h,
+            Err(_) => {
+                // Close already-opened kernel event handle on partial creation failure.
+                let _ = CloseHandle(ready);
+                return None;
+            }
+        };
+        let stop = match CreateEventW(None, true, false, &event_name("stop", pid)) {
+            Ok(h) => h,
+            Err(_) => {
+                // Close both prior kernel event handles on partial creation failure.
+                let _ = CloseHandle(ready);
+                let _ = CloseHandle(ack);
+                return None;
+            }
+        };
         let _ = windows::Win32::System::Threading::ResetEvent(stop);
         let helper = Helper { ack, stop };
         let line = format!("{} {} {} {} {PROTOCOL}", args[0], args[1], args[2], args[3]);

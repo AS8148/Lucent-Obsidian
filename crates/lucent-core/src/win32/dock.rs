@@ -11,7 +11,8 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, M
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsZoomed, WS_CAPTION, WS_THICKFRAME,
+    GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsZoomed, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_THICKFRAME,
 };
 
 use super::from_wide;
@@ -166,6 +167,14 @@ pub fn foreground_info(hwnd: HWND) -> Option<ForegroundInfo> {
         return None;
     }
     unsafe {
+        // A click-through overlay (NVIDIA, Discord) covers the screen without being an app in front.
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TRANSPARENT.0 != 0)
+            && (ex_style & WS_EX_LAYERED.0 != 0)
+            && (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0)
+        {
+            return None;
+        }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
@@ -634,5 +643,8 @@ mod fullscreen_tests {
             g.rect = RECT { left: 100, top: 100, right: 1280, bottom: 820 };
             assert!(!should_hide_for(Some(&g), m, true));
         }
+        // Per-monitor isolation: fullscreen on monitor 1 never hides monitor 2.
+        let m2 = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        assert!(!should_hide_for(Some(&win(m, false, false, false)), m2, true));
     }
 }
