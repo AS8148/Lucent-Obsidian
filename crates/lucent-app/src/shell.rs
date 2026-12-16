@@ -27,6 +27,8 @@ pub enum Event {
     TaskbarRecreated,
     /// Another window took the foreground: the fullscreen check runs now.
     Foreground,
+    /// A window changed size/zoom/minimize state: the dock watcher checks now.
+    WindowState,
     /// The PC woke from sleep: the bars are made again.
     Resumed,
     /// Opt-in Alt+Space hotkey (`searchHotkey`): toggle Lucent search on the cursor's screen.
@@ -162,6 +164,7 @@ pub fn start_sentinel<E: From<Event> + 'static + Send + std::fmt::Debug>(proxy: 
             }
             SentinelEvent::TaskbarRecreated => Event::TaskbarRecreated,
             SentinelEvent::ForegroundChanged(_) => Event::Foreground,
+            SentinelEvent::WindowStateChanged => Event::WindowState,
             SentinelEvent::Resumed => {
                 exit_log("lucent-obsidian: woke from sleep");
                 Event::Resumed

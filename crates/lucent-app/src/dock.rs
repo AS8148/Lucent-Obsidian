@@ -1650,7 +1650,7 @@ impl Dock {
         if first {
             self.full = full;
         }
-        moving |= approach(&mut self.full, full, 1.0 - (-dt * 12.0).exp(), 0.002);
+        moving |= approach(&mut self.full, full, 1.0 - (-dt * 18.0).exp(), 0.002);
         if let Some(d) = &mut self.melt {
             if let Some(x) = d.key.and_then(|k| self.pos.get(&Key::Widget(k))) {
                 d.x = *x;

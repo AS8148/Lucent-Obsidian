@@ -3873,6 +3873,9 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Shell(shell::Event::SearchHotkey) => self.on_search_hotkey(),
             UserEvent::Shell(shell::Event::DevicesChanged) => self.poller.refresh_if_wanted(widgets::Need::Usb),
             UserEvent::Shell(shell::Event::BrightnessChanged) => self.poller.refresh_if_wanted(widgets::Need::Brightness),
+            UserEvent::Shell(shell::Event::WindowState) => {
+                self.watch.poke();
+            }
             UserEvent::Watch(e) => self.on_watch(e, event_loop),
             UserEvent::Data(topic, v) if topic == "settings" => {
                 // A widget changed a setting (Focus, prayer bells, the Start picture), already saved. Only the keys
