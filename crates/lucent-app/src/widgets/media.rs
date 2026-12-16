@@ -196,20 +196,21 @@ impl Media {
         ui.label_ltr(&label, small, 600, b[0], b[2], b[1] + b[3] / 2.0, Align::Center, theme.text);
     }
 
-    /// Prev / play / next, left to right whatever the language, the group at the reading end. True: one was hit.
-    fn transport(&mut self, ui: &mut Ui, r: [f32; 4], m: &Value, full: bool, on_cover: bool) -> bool {
+    /// Prev / play / next, left to right whatever the language, the group at the reading end. `reserve` is the room
+    /// kept past the group for the open-app button. True: one was hit.
+    fn transport(&mut self, ui: &mut Ui, r: [f32; 4], m: &Value, full: bool, on_cover: bool, reserve: f32) -> bool {
         let playing = text(m, "status") == "Playing";
         let cy = r[1] + r[3] / 2.0;
-        let (small_b, play_b, gap) = (24.0, 28.0, 8.0);
+        let (small_b, play_b, gap, end) = controls(r[3]);
         let w = if full { small_b * 2.0 + play_b + gap * 2.0 } else { play_b };
-        let x0 = ui.at(r, r[2] - 8.0 - w, w);
+        let x0 = ui.at(r, r[2] - end - reserve - w, w);
         let ink = if on_cover { [1.0; 4] } else { ui.t().text };
         let faint = with_alpha(ink, 0.3);
         let mut hit = false;
         let mut x = x0;
         if full {
             let can = flag(m, "canPrevious");
-            if ui.icon_button([x, cy - small_b / 2.0, small_b, small_b], glyph::PREV, 12.0, if can { ui.media_ink(ink) } else { faint }, None) && can {
+            if ui.icon_button([x, cy - small_b / 2.0, small_b, small_b], glyph::PREV, small_b * 0.5, if can { ui.media_ink(ink) } else { faint }, None) && can {
                 ui.act(Act::Media(MediaCommand::Previous));
                 hit = true;
             }
@@ -222,20 +223,30 @@ impl Media {
             ui.quad(Quad::new(x, cy - play_b / 2.0, play_b, play_b, accent).radius(play_b / 2.0));
         }
         let play_ink = if legacy { [1.0; 4] } else { ui.media_ink(ink) };
-        if ui.icon_button([x, cy - play_b / 2.0, play_b, play_b], if playing { glyph::PAUSE } else { glyph::PLAY }, if legacy { 13.0 } else { 14.0 }, play_ink, None) {
+        if ui.icon_button([x, cy - play_b / 2.0, play_b, play_b], if playing { glyph::PAUSE } else { glyph::PLAY }, play_b * if legacy { 0.46 } else { 0.5 }, play_ink, None) {
             ui.act(Act::Media(MediaCommand::TogglePlayPause));
             hit = true;
         }
         x += play_b + gap;
         if full {
             let can = flag(m, "canNext");
-            if ui.icon_button([x, cy - small_b / 2.0, small_b, small_b], glyph::NEXT, 12.0, if can { ui.media_ink(ink) } else { faint }, None) && can {
+            if ui.icon_button([x, cy - small_b / 2.0, small_b, small_b], glyph::NEXT, small_b * 0.5, if can { ui.media_ink(ink) } else { faint }, None) && can {
                 ui.act(Act::Media(MediaCommand::Next));
                 hit = true;
             }
         }
         hit
     }
+}
+
+/// Transport sizes for a tile `h` px tall: small button, play button, gap, end margin. They follow the tile so the
+/// controls stay inside a short one — a 30 px bar makes a 24 px tile, where 24/28 px buttons touched the edges.
+fn controls(h: f32) -> (f32, f32, f32, f32) {
+    let play = (h * 0.74).clamp(14.0, 28.0);
+    let small = play * 0.86;
+    let gap = play * 0.28;
+    let end = (h * 0.21).min(8.0);
+    (small, play, gap, end)
 }
 
 impl DockWidget for Media {
@@ -325,6 +336,21 @@ impl DockWidget for Media {
         let art_side = r[3] - 8.0;
         let art = [ui.at(r, 4.0, art_side), r[1] + 4.0, art_side, art_side];
         let inner_radius = (cx.card_radius - 4.0).max(6.0);
+        // The seek bar gets a band of its own at the foot and the text block sits above it, so the second line
+        // never lands on the bar; offsets follow the tile height (a 30 px bar leaves a 24 px tile).
+        let top_pad = (r[3] * 0.04).max(1.0);
+        let bar_h = (r[3] * 0.085).clamp(1.5, 3.0);
+        let bar_pad = (r[3] * 0.03).max(1.0);
+        let seek_y = r[1] + r[3] - bar_pad - bar_h;
+        let lines = |font: f32, small: f32, two: bool, bottom: f32| -> (f32, f32) {
+            let mid = (r[1] + top_pad + bottom) / 2.0;
+            if !two {
+                return (mid, mid);
+            }
+            let line_gap = (small * 0.22).max(1.0);
+            let half = (font + line_gap + small) / 2.0;
+            (mid - half + font / 2.0, mid + half - small / 2.0)
+        };
         if idle {
             if cx.settings.hide_idle_media || r[2] <= 0.0 {
                 return;
@@ -338,11 +364,12 @@ impl DockWidget for Media {
             }
             let x = art_side + 12.0;
             let w = r[2] - x - 8.0;
+            let (t1, t2) = lines(font, small, span != Span::One, r[1] + r[3]);
             if span == Span::One {
-                ui.label(cx.t("media.notPlaying"), font, 600, ui.at(r, x, w), w, cy, Align::Start, text_c);
+                ui.label(cx.t("media.notPlaying"), font, 600, ui.at(r, x, w), w, t1, Align::Start, text_c);
             } else {
-                ui.label(cx.t("media.notPlaying"), font, 600, ui.at(r, x, w), w, cy - crate::widgets::ls(7.0), Align::Start, text_c);
-                ui.label(cx.t("media.hint"), small, 400, ui.at(r, x, w), w, cy + crate::widgets::ls(8.0), Align::Start, muted_c);
+                ui.label(cx.t("media.notPlaying"), font, 600, ui.at(r, x, w), w, t1, Align::Start, text_c);
+                ui.label(cx.t("media.hint"), small, 400, ui.at(r, x, w), w, t2, Align::Start, muted_c);
             }
             return;
         }
@@ -363,21 +390,27 @@ impl DockWidget for Media {
             }
         }
         let (ink, ink2) = if on_cover { ([1.0; 4], [1.0, 1.0, 1.0, 0.72]) } else { (text_c, muted_c) };
-        let corner = [ui.at(r, r[2] - 20.0, 16.0), r[1] + 3.0, 16.0, 16.0];
-        // The corner button only shows under the pointer: always there, it was clicked by mistake.
-        let hit = self.transport(ui, r, m, full, on_cover) | ui.hovered(corner);
+        // Transport and the open-app button scale with the tile; the open button gets a slot of its own at the
+        // reading end instead of a corner box painted over the next button. It only shows under the pointer.
+        let (small_b, play_b, gap, end) = controls(r[3]);
+        let open_b = (small_b * 2.0 / 3.0).max(12.0);
+        let open_w = if text(m, "sourceApp").is_empty() { 0.0 } else { open_b + gap };
+        let corner = [ui.at(r, r[2] - end - open_b, open_b), cy - open_b / 2.0, open_b, open_b];
+        let hit = self.transport(ui, r, m, full, on_cover, open_w) | ui.hovered(corner);
         if ui.hovered(r) {
             open_source(ui, corner, m, ui.media_ink(ink));
         }
-        let lift = if seek { 3.0 } else { 0.0 };
         let x = if on_cover { 12.0 } else { art_side + 12.0 };
-        let tw = if full { 24.0 * 2.0 + 28.0 + 16.0 + 16.0 } else { 28.0 + 16.0 };
+        let controls_w = (if full { small_b * 2.0 + play_b + gap * 2.0 } else { play_b }) + open_w;
+        let tw = end + controls_w + 4.0;
         let w = (r[2] - x - tw).max(10.0);
         let second = match text(m, "artist") {
             "" => source_name(text(m, "sourceApp")),
             a => a.to_string(),
         };
-        ui.label(text(m, "title"), font, 600, ui.at(r, x, w), w, cy - crate::widgets::ls(7.0) - lift, Align::Start, ink);
+        let text_bottom = if seek { seek_y - (small * 0.18).max(1.0) } else { r[1] + r[3] };
+        let (title_cy, second_cy) = lines(font, small, true, text_bottom);
+        ui.label(text(m, "title"), font, 600, ui.at(r, x, w), w, title_cy, Align::Start, ink);
         // A wide tile shows the sung line in place of the artist (same LRCLIB lines as the floating player).
         let mut line = None;
         if full && cx.settings.show_lyrics {
@@ -420,19 +453,19 @@ impl DockWidget for Media {
                     // Too long: it slides right to left as it is sung, held still at both ends (the floating player's way).
                     let off = (full_w - w) * ((p - 0.15) / 0.7).clamp(0.0, 1.0);
                     let lx = if cx.rtl { x0 + w - full_w + off } else { x0 - off };
-                    ui.clipped([x0, r[1], w, r[3]], |ui| ui.karaoke(&l, small, 700, lx, cy + crate::widgets::ls(8.0) - lift, ink, t));
+                    ui.clipped([x0, r[1], w, r[3]], |ui| ui.karaoke(&l, small, 700, lx, second_cy, ink, t));
                     if text(m, "status") == "Playing" {
                         ui.wake_in(1.0 / 60.0);
                     }
                     0.0
                 } else {
                     let lx = if cx.rtl { x0 + w - full_w } else { x0 };
-                    ui.karaoke(&l, small, 700, lx, cy + crate::widgets::ls(8.0) - lift, ink, t)
+                    ui.karaoke(&l, small, 700, lx, second_cy, ink, t)
                 }
             }
             None if cx.settings.legacy_mode && full && flag(m, "isLiner") => {
                 // « Mode Legacy »: the 2.x « LINER » pill after the artist (accent at 30 %, its rim at 55 %).
-                let y = cy + crate::widgets::ls(8.0) - lift;
+                let y = second_cy;
                 let ps = (small - 2.0).max(7.0);
                 let pw = ui.measure("LINER", ps, 600) + 6.0;
                 let aw = ui.measure(&second, small, 400).min((w - pw - 4.0).max(0.0));
@@ -443,11 +476,11 @@ impl DockWidget for Media {
                 ui.quad(Quad::new(px, y - ph / 2.0, pw, ph, with_alpha(accent, 0.3)).radius(ph / 2.0).border(1.0, with_alpha(accent, 0.55)));
                 ui.label_ltr("LINER", ps, 600, px, pw, y, Align::Center, ink)
             }
-            None => ui.label(&second, small, 400, ui.at(r, x, w), w, cy + crate::widgets::ls(8.0) - lift, Align::Start, ink2),
+            None => ui.label(&second, small, 400, ui.at(r, x, w), w, second_cy, Align::Start, ink2),
         };
         if seek {
             let inset = cx.card_radius.min(14.0);
-            self.seek_bar(ui, [r[0] + inset, r[1] + r[3] - 6.0, r[2] - 2.0 * inset, 3.0], m);
+            self.seek_bar(ui, [r[0] + inset, seek_y, r[2] - 2.0 * inset, bar_h], m);
         }
         self.wheel(ui, r, m);
         self.badge(ui, r, m);
