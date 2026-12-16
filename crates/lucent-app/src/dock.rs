@@ -508,6 +508,8 @@ pub struct Dock {
     pub pending_cmd: Option<Command>,
     /// Widget side effects chosen in the dock's own menu (hidden icons, Start power): sent with the next frame.
     pending_acts: Vec<Act>,
+    /// Eased adaptive foreground ink over bright live glass (0 = white, 1 = dark `#111113`).
+    pub glass_ink: f32,
 }
 
 fn approach(v: &mut f32, target: f32, k: f32, eps: f32) -> bool {
@@ -673,6 +675,7 @@ impl Dock {
             widget_scroll_ids: Vec::new(),
             sbar: None,
             screen: (1.0, 1.0),
+            glass_ink: 0.0,
         };
         dock.widgets.side = side;
         dock
@@ -1589,9 +1592,15 @@ impl Dock {
     /// Advance the animations by `dt` seconds and build the frame. `s`: CSS -> physical px.
     pub fn frame(&mut self, dt: f32, m: &mut dyn Measure, s: f32) -> Frame {
         // Over the cover backdrop the tiles and the Start button turn see-through (the theme's opaque cards hid it);
-        // the theme is put back at the end of the frame (the glass look still reads the real one).
-        let saved = self.music_theme().map(|t| std::mem::replace(&mut self.theme, t));
-        let frame = self.frame_inner(dt, m, s);
+        // over bright live glass the bar foreground eases to dark ink while menus/flyouts keep the base theme.
+        // The real theme is restored at the end of the frame (and for flyouts/menus inside `frame_inner`).
+        let base_theme = self.theme.clone();
+        let bar_override = self.music_theme().or_else(|| {
+            (self.theme.body == Body::Live && !self.settings.clear_mode && self.glass_ink > 0.001)
+                .then(|| theme::adapt_glass_ink(&self.theme, self.glass_ink))
+        });
+        let saved = bar_override.map(|t| std::mem::replace(&mut self.theme, t));
+        let frame = self.frame_inner(dt, m, s, &base_theme);
         if let Some(t) = saved {
             self.theme = t;
         }
@@ -1711,7 +1720,7 @@ impl Dock {
         (self.has_music_backdrop() && !thumb.is_empty()).then(|| thumb.to_string())
     }
 
-    fn frame_inner(&mut self, dt: f32, m: &mut dyn Measure, s: f32) -> Frame {
+    fn frame_inner(&mut self, dt: f32, m: &mut dyn Measure, s: f32, base_theme: &Theme) -> Frame {
         let rtl = self.rtl();
         let first = self.pill_w == 0.0;
         let k = 1.0 - (-dt * LAYOUT_RATE).exp();
@@ -2037,7 +2046,9 @@ impl Dock {
             widgets: self.widget_scroll_ids.clone(),
         });
         let mut wf = widgets::Frame { painter: &mut p, acts: Vec::new(), moving: false, wake: None };
-        self.widgets.paint(&mut wf, &parts, m, &tiles, self.window, dt);
+        // Flyouts paint over opaque dark `menu` surfaces, so adaptive dark bar ink stays on the bar only.
+        let flyout_theme = if self.has_music_backdrop() { &self.theme } else { base_theme };
+        self.widgets.paint(&mut wf, &parts, flyout_theme, m, &tiles, self.window, dt);
         let (mut acts, wmoving, wwake) = (wf.acts, wf.moving, wf.wake);
         // A widget asked for the glass menu (a hidden icon's right click, Start's power button): opened at the cursor.
         if let Some(req) = acts.iter().position(|a| matches!(a, Act::TrayMenu(..) | Act::PowerMenu)).map(|i| acts.remove(i)) {
@@ -2059,10 +2070,17 @@ impl Dock {
             None => self.paint_icon_volume(&mut p, m, &slots),
         }
         // From here on, a layer of its own: these cards hide the texts of an open flyout under them.
+        // Tooltips, previews and context menus sit on `menu` cards, so restore `base_theme` when adaptive
+        // dark bar ink was active.
         let (mut quads, mut texts) = (std::mem::take(&mut p.quads), std::mem::take(&mut p.texts));
+        let popup_saved = (!self.has_music_backdrop() && self.theme.body == Body::Live && self.glass_ink > 0.001)
+            .then(|| std::mem::replace(&mut self.theme, base_theme.clone()));
         if !self.tray_dragging() { self.paint_label(&mut p, m, &slots); }
         self.paint_preview(&mut p, m);
         self.paint_menu(&mut p, m);
+        if let Some(t) = popup_saved {
+            self.theme = t;
+        }
         self.paint_pull(&mut p, &tiles);
         self.fold = self.make_fold(&tiles);
         if let Some(f) = &self.fold {

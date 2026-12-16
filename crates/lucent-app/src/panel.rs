@@ -212,7 +212,7 @@ impl Panel {
             let x = (inner[0].max(0.0) as u32).min(f.width);
             let y = (inner[1].max(0.0) as u32).min(f.height);
             let on = [x, y, ((inner[0] + inner[2]).max(0.0) as u32).min(f.width).saturating_sub(x), ((inner[1] + inner[3]).max(0.0) as u32).min(f.height).saturating_sub(y)];
-            (inner, crate::pill_luminance(&f.bgra, f.width, on))
+            (inner, crate::pill_luminance(&f.bgra, f.width, on).0)
         });
         let Some((inner, lum)) = got else { return };
         // Live glass is excluded from screenshots: this line is the proof a card gets its capture.
