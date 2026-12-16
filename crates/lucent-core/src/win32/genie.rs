@@ -548,7 +548,7 @@ use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow
 /// the genie snapshot starts now instead of on release.
 pub fn genie_prepare(hwnd_raw: i64) {
     let hwnd = HWND(hwnd_raw as isize as *mut core::ffi::c_void);
-    if super::last_external_foreground() == hwnd.0 as isize && unsafe { !IsIconic(hwnd).as_bool() } {
+    if activation(hwnd) == Ok(Activation::Minimize) {
         prepare(hwnd);
     }
 }

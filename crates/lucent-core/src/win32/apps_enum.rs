@@ -1236,19 +1236,25 @@ pub enum Activation {
     Focus,
 }
 
+fn activation_for_state(hwnd: HWND, foreground: HWND, minimized: bool) -> Activation {
+    if minimized {
+        Activation::Restore
+    } else if hwnd == foreground {
+        Activation::Minimize
+    } else {
+        Activation::Focus
+    }
+}
+
 /// The click's effect on `hwnd`; Err once the window is gone. Shared by the Tauri dock (genie) and lucent-obsidian.
+/// Read from the actual foreground: the last window outside Lucent stays highlighted in the dock while a Lucent window
+/// (Settings, search) has the focus, and a click on it then means « go back to it », not « minimize ».
 pub fn activation(hwnd: HWND) -> Result<Activation, String> {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return Err("window no longer exists".into());
         }
-        Ok(if IsIconic(hwnd).as_bool() {
-            Activation::Restore
-        } else if last_external_foreground() == hwnd.0 as isize {
-            Activation::Minimize
-        } else {
-            Activation::Focus
-        })
+        Ok(activation_for_state(hwnd, GetForegroundWindow(), IsIconic(hwnd).as_bool()))
     }
 }
 
@@ -1898,6 +1904,15 @@ mod tests {
         assert_eq!(tidy_name("Contoso Host.App"), "Contoso Host.App");
         assert_eq!(tidy_name("Foo.Bar"), "Foo.Bar");
         assert_eq!(tidy_name(".Root"), ".Root");
+    }
+
+    #[test]
+    fn dock_click_uses_the_actual_foreground_for_minimize() {
+        let app = HWND(std::ptr::without_provenance_mut(1));
+        let settings = HWND(std::ptr::without_provenance_mut(2));
+        assert_eq!(activation_for_state(app, settings, false), Activation::Focus);
+        assert_eq!(activation_for_state(app, app, false), Activation::Minimize);
+        assert_eq!(activation_for_state(app, settings, true), Activation::Restore);
     }
 
     #[test]

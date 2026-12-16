@@ -390,7 +390,7 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
 }
 
 /// The app list (`apps_enum::list_apps`, the same as the Tauri dock's), sent only when it changed. Also records the
-/// last foreground window outside Lucent, which decides whether a click focuses or minimizes.
+/// last foreground window outside Lucent.
 fn start_apps_thread(proxy: EventLoopProxy<UserEvent>, wake: Receiver<()>) {
     let _ = std::thread::Builder::new().name("lucent-apps".into()).spawn(move || {
         let own = unsafe { GetCurrentProcessId() };
