@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
+use pinyin::{ToPinyin, ToPinyinMulti};
 use serde::{Deserialize, Serialize};
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
@@ -67,6 +68,8 @@ struct Entry {
     name_f: String,
     folder_f: String,
     initials: String,
+    /// Every reading of each character (empty when the name has no Chinese characters).
+    py: Vec<Vec<String>>,
 }
 
 impl Entry {
@@ -74,7 +77,8 @@ impl Entry {
         let name_f = fold(&name);
         let folder_f = folder.as_deref().map(fold).unwrap_or_default();
         let initials = words(&name_f).filter_map(|w| w.chars().next()).collect();
-        Entry { hit: AppHit { name, path, kind, folder }, name_f, folder_f, initials }
+        let py = readings(&name_f);
+        Entry { hit: AppHit { name, path, kind, folder }, name_f, folder_f, initials, py }
     }
 }
 
@@ -94,6 +98,107 @@ pub fn fold(text: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+/// Usual reading of polyphonic words, for A-Z grouping and sorting only (search accepts every reading).
+const POLYPHONES: &[(&str, &[&str])] = &[
+    ("音乐", &["yin", "yue"]),
+    ("重庆", &["chong", "qing"]),
+    ("银行", &["yin", "hang"]),
+    ("长城", &["chang", "cheng"]),
+    ("行情", &["hang", "qing"]),
+];
+
+/// A syllable as typed on a keyboard: "lü" -> "lv", "ê" -> "e".
+fn typed(syllable: &str) -> String {
+    syllable.replace('ü', "v").replace('ê', "e")
+}
+
+/// The readings of each Chinese character or ASCII letter / digit: "qq长" -> [[q], [q], [zhang, chang]].
+fn readings(name_f: &str) -> Vec<Vec<String>> {
+    let mut han = false;
+    let mut out = Vec::new();
+    for c in name_f.chars() {
+        if let Some(all) = c.to_pinyin_multi() {
+            han = true;
+            let mut r: Vec<String> = all.into_iter().map(|p| typed(p.plain())).collect();
+            r.sort();
+            r.dedup();
+            out.push(r);
+        } else if c.is_ascii_alphanumeric() {
+            out.push(vec![c.to_string()]);
+        }
+    }
+    if han { out } else { Vec::new() }
+}
+
+/// Whether `q` spells the characters from the start of `py`, each by its initial or by any full reading
+/// (the last one may be cut short): "cc", "changc" and "chcheng" all spell "长城".
+fn spells(py: &[Vec<String>], q: &str) -> bool {
+    // at[i]: the characters seen so far can spell q[..i].
+    let mut at = vec![false; q.len() + 1];
+    at[0] = true;
+    for readings in py {
+        let mut next = vec![false; q.len() + 1];
+        for i in (0..q.len()).filter(|&i| at[i]) {
+            let rest = &q[i..];
+            for r in readings {
+                if r.starts_with(rest) {
+                    return true;
+                }
+                if rest.starts_with(r.as_str()) {
+                    next[i + r.len()] = true;
+                }
+                if r.chars().next().is_some_and(|first| rest.starts_with(first)) {
+                    next[i + 1] = true;
+                }
+            }
+        }
+        if next[q.len()] {
+            return true;
+        }
+        if !next.contains(&true) {
+            return false;
+        }
+        at = next;
+    }
+    false
+}
+
+/// Pinyin of the whole name for sorting; empty when it has no Chinese characters.
+fn sort_pinyin(name_f: &str) -> String {
+    let (mut out, mut han, mut rest) = (String::new(), false, name_f);
+    while let Some(c) = rest.chars().next() {
+        if let Some((word, syllables)) = POLYPHONES.iter().find(|(w, _)| rest.starts_with(w)) {
+            han = true;
+            out.extend(syllables.iter().copied());
+            rest = &rest[word.len()..];
+            continue;
+        }
+        if let Some(p) = c.to_pinyin() {
+            han = true;
+            out.push_str(&typed(p.plain()));
+        } else if c.is_ascii_alphanumeric() {
+            out.push(c);
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    if han { out } else { String::new() }
+}
+
+/// A-Z group letter: Chinese characters use their pinyin initial; digits and symbols go under '#'.
+pub fn index_letter(name: &str) -> char {
+    let name_f = fold(name.trim());
+    let Some(first) = name_f.chars().next() else { return '#' };
+    let c = if first.to_pinyin().is_some() { sort_pinyin(&name_f).chars().next().unwrap_or(first) } else { first };
+    if c.is_alphabetic() { c.to_uppercase().next().unwrap_or(c) } else { '#' }
+}
+
+/// Sort key of the All apps list: group letter first, then pinyin / name within the group.
+pub fn sort_key(name: &str) -> (char, String) {
+    let name_f = fold(name.trim());
+    let py = sort_pinyin(&name_f);
+    (index_letter(name), if py.is_empty() { name_f } else { py })
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -167,6 +272,16 @@ fn token_score(e: &Entry, q: &str) -> Option<u32> {
     }
     if words(&e.name_f).any(|w| w.starts_with(q)) {
         return Some(760);
+    }
+    // Pinyin: "wx" or "weix" -> "微信".
+    if !e.py.is_empty() {
+        if spells(&e.py, q) {
+            return Some(750 - e.py.len().min(50) as u32);
+        }
+        // From a later character: "anquan" -> "360安全卫士".
+        if q.len() >= 2 && (1..e.py.len()).any(|i| spells(&e.py[i..], q)) {
+            return Some(590);
+        }
     }
     if e.name_f.contains(q) {
         return Some(620);
@@ -621,7 +736,7 @@ pub fn search(query: &str) -> Vec<AppHit> {
 pub fn all() -> Vec<AppHit> {
     let index = index();
     let mut v: Vec<&Entry> = index.iter().collect();
-    v.sort_by(|a, b| a.name_f.cmp(&b.name_f));
+    v.sort_by_cached_key(|e| sort_key(&e.hit.name));
     v.into_iter().map(|e| e.hit.clone()).collect()
 }
 

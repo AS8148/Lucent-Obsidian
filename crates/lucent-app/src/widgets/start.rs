@@ -207,6 +207,57 @@ fn regroup(mut groups: Vec<Group>, app: &App, from: Option<usize>, to: Option<us
     groups
 }
 
+/// One continuous cursor field for the whole letter grid, not 27 unrelated hover origins.
+#[derive(Default)]
+struct LetterWater {
+    at: Option<Instant>,
+    pos: [f32; 2],
+    vel: [f32; 2],
+    a: f32,
+}
+
+impl LetterWater {
+    fn step(&mut self, cursor: (f32, f32), over: bool, reduced: bool) -> bool {
+        let now = Instant::now();
+        let dt = self.at.map_or(1.0 / 60.0, |at| now.duration_since(at).as_secs_f32().min(0.05));
+        self.at = Some(now);
+        if reduced {
+            self.a = 0.0;
+            self.pos = [cursor.0, cursor.1];
+            self.vel = [0.0; 2];
+            return false;
+        }
+        let target = if over { 1.0 } else { 0.0 };
+        if self.a < 0.015 && over {
+            self.pos = [cursor.0, cursor.1];
+            self.vel = [0.0; 2];
+        }
+        self.a += (target - self.a) * (1.0 - (-dt * 18.0).exp());
+        if (target - self.a).abs() < 0.003 { self.a = target; }
+        if over {
+            for (i, to) in [cursor.0, cursor.1].into_iter().enumerate() {
+                (self.pos[i], self.vel[i]) = crate::hover::spring_step(self.pos[i], self.vel[i], to, 45.0, dt);
+                if (self.pos[i] - to).abs() < 0.08 && self.vel[i].abs() < 1.0 {
+                    self.pos[i] = to;
+                    self.vel[i] = 0.0;
+                }
+            }
+        } else {
+            // Let the last pool of light evaporate in place, not fly out of the grid.
+            self.vel = [0.0; 2];
+        }
+        self.a != target || (over && (self.vel != [0.0; 2] || self.pos != [cursor.0, cursor.1]))
+    }
+
+    /// A compact smooth wave across neighbouring cells. At two pitches it is zero.
+    fn swell(&self, center: [f32; 2], pitch: [f32; 2]) -> f32 {
+        let dx = (center[0] - self.pos[0]) / pitch[0].max(1.0);
+        let dy = (center[1] - self.pos[1]) / pitch[1].max(1.0);
+        let t = (1.0 - (dx * dx + dy * dy) / 2.25).clamp(0.0, 1.0);
+        self.a * t * t
+    }
+}
+
 #[derive(Default)]
 struct StartMenu {
     groups: Vec<Group>,
@@ -240,6 +291,12 @@ struct StartMenu {
     selected: usize,
     picked: bool,
     all_apps: bool,
+    /// Whether the letter index panel is open, and the letter to jump to.
+    letters_open: bool,
+    letter_water: LetterWater,
+    jump: Option<char>,
+    /// Keep the list at its requested offset while the scroll animation catches up.
+    jump_snap: Option<f32>,
     /// The app a right-click picked: the header becomes its Pin / Unpin bar.
     pin_bar: Option<App>,
     /// The pin bar's « Désinstaller » was clicked once: the next click runs it.
@@ -537,6 +594,21 @@ impl StartMenu {
                 }
                 continue;
             }
+            // Letter panel open: a key jumps to that letter, Esc closes the panel.
+            if self.letters_open && self.all_apps && self.query.is_empty() {
+                match &k {
+                    KeyIn::Text(t) => {
+                        self.jump = t.chars().next().map(|c| if c.is_alphabetic() { c.to_ascii_uppercase() } else { '#' });
+                        self.letters_open = false;
+                        continue;
+                    }
+                    KeyIn::Escape => {
+                        self.letters_open = false;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             let (cmds, grid, _) = self.results(cx);
             let (m, n) = (cmds.len(), grid.len());
             let pick = self.pick(cx, &cmds, &grid);
@@ -797,6 +869,9 @@ impl StartMenu {
             let (pb, go) = ui.pill_button(end, cy, label, 12.0, !cx.rtl);
             if go {
                 self.all_apps = !back;
+                self.letters_open = false;
+                self.jump = None;
+                self.jump_snap = None;
                 ui.input.scroll.remove(&ui.id(2));
                 ui.moving = true;
             }
@@ -1141,7 +1216,7 @@ impl StartMenu {
         let mut rows: Vec<Result<&App, char>> = Vec::with_capacity(apps.len() + 30);
         let mut last = None;
         for a in &apps {
-            let c = a.name.chars().next().map(|c| if c.is_alphabetic() { c.to_uppercase().next().unwrap_or(c) } else { '#' });
+            let c = Some(lucent_core::win32::app_search::index_letter(&a.name));
             if c != last {
                 if let Some(c) = c {
                     rows.push(Err(c));
@@ -1150,9 +1225,175 @@ impl StartMenu {
             }
             rows.push(Ok(a));
         }
+        // Letter index: floating frosted-glass tiles. Width follows the menu;
+        // height is independent, so the fixed list viewport never caps grid width.
+        if self.letters_open {
+            let panel_w = r[2].max(0.0);
+            let grid_target = panel_w * 0.92;
+            let gap_x = (panel_w * 0.012).clamp(4.0, 10.0).min(grid_target / 14.0);
+            let gap_y = (panel_w * 0.016).clamp(6.0, 10.0);
+            let cell_w = ((grid_target - 6.0 * gap_x) / 7.0).max(0.0);
+            let cell_h = (cell_w / 1.20).min((LIST_H - 28.0 - 3.0 * gap_y) / 4.0);
+            if cell_w < 2.0 || cell_h < 2.0 { return LIST_H; }
+            let grid_w = 7.0 * cell_w + 6.0 * gap_x;
+            let grid_h = 4.0 * cell_h + 3.0 * gap_y;
+            let pad_x = (panel_w - grid_w) / 2.0;
+            let pad_y = (LIST_H - grid_h) / 2.0;
+            let radius = (cell_h * 0.19).clamp(5.0, 10.0).min(cell_h / 2.0);
+            let font = (cell_h * 0.40).clamp(12.0, 24.0).min(cell_h * 0.65);
+            let ink = cx.theme.text;
+            let light = 0.2126 * ink[0] + 0.7152 * ink[1] + 0.0722 * ink[2] < 0.5;
+            let white = |a: f32| [1.0, 1.0, 1.0, a];
+            let black = |a: f32| [0.0, 0.0, 0.0, a];
+            let neutral = |a: f32| if light { black(a) } else { white(a) };
+            let mix = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] {
+                std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+            };
+            // Tint the moving reflection, not the text or the base tile. Prefer the
+            // selected glass tint on glass themes and the menu colour on solid themes.
+            // Keep the accent secondary, and blend toward neutral light to avoid neon.
+            let ambient = if cx.theme.body != crate::ui::theme::Body::Pure {
+                crate::ui::theme::tint_palette(&cx.settings.glass_tint)
+                    .map(|p| [p[0][0], p[0][1], p[0][2], 1.0])
+                    .unwrap_or(cx.theme.menu)
+            } else { cx.theme.menu };
+            let tint = mix(ambient, cx.theme.accent, 0.20);
+            let reflection = mix(white(1.0), tint, if light { 0.36 } else { 0.25 });
+            let rim_light = mix(white(1.0), reflection, 0.65);
+            let rim_dark = mix(black(1.0), tint, 0.16);
+            let now = std::time::Instant::now();
+            let reduced = crate::motion::reduced();
+            let grid = [r[0] + pad_x, y + pad_y, grid_w, grid_h];
+            let over = ui.hovered(grid);
+            ui.moving |= self.letter_water.step(ui.input.cursor, over, reduced);
+            let water = &self.letter_water;
+            for (k, c) in std::iter::once('#').chain('A'..='Z').enumerate() {
+                // Keep the interaction rectangle fixed, even when the face moves.
+                let b = [ui.at(r, pad_x + (k % 7) as f32 * (cell_w + gap_x), cell_w),
+                    y + pad_y + (k / 7) as f32 * (cell_h + gap_y), cell_w, cell_h];
+                let has = rows.iter().any(|row| matches!(row, Err(h) if *h == c));
+                let hover = has && ui.hovered(b);
+                let held = has && ui.held(b);
+                // Distinct animation keys from switches and scroll offsets. Respect
+                // Windows reduced-motion preference and never animate disabled tiles.
+                let key = ui.id(0x1e77_3000 + k as u64);
+                let center = [b[0] + b[2] / 2.0, b[1] + b[3] / 2.0];
+                let wave = if has && !reduced { water.swell(center, [cell_w + gap_x, cell_h + gap_y]) } else { 0.0 };
+                let target: f32 = if held { -1.0 } else if reduced { if hover { 1.0 } else { 0.0 } } else { wave.max(if hover { 0.48 } else { 0.0 }) };
+                let mut p = if has && !reduced {
+                    match ui.input.anim.get(&key) {
+                        Some(&(v, at)) => {
+                            let dt = now.duration_since(at).as_secs_f32().clamp(0.0, 0.05);
+                            v + (target - v) * (1.0 - (-dt * 22.0).exp())
+                        }
+                        None => 0.0,
+                    }
+                } else { target };
+                if (p - target).abs() < 0.015 { p = target; }
+                else { ui.moving = true; }
+                if has { ui.input.anim.insert(key, (p, now)); }
+                else { ui.input.anim.remove(&key); }
+                let up = p.max(0.0);
+                let down = (-p).max(0.0);
+                // The same flowing field lifts and rounds the glass, with a small
+                // magnetic pull toward the smoothed cursor. The hit rect stays fixed.
+                let motion = if reduced { 0.0 } else { 1.0 };
+                let lift = (cell_h * 0.085).min(3.5).min(gap_y * 0.32) * motion;
+                let dy = lift * (down - up);
+                let swell_x = (cell_w * 0.035).min(gap_x * 0.18) * (up - 0.45 * down) * motion;
+                let swell_y = (cell_h * 0.035).min(gap_y * 0.12) * (up - 0.45 * down) * motion;
+                // A gentle directional pull along both axes makes the surface feel
+                // elastic. Cap it relative to the inter-cell gaps; never move hit targets.
+                let pull_x = ((water.pos[0] - center[0]) / cell_w).clamp(-1.0, 1.0) * gap_x * 0.14 * up * motion;
+                let pull_y = ((water.pos[1] - center[1]) / cell_h).clamp(-1.0, 1.0) * gap_y * 0.08 * up * motion;
+                let depth = (cell_h * 0.07).min(3.2) * (1.0 + 0.42 * up - 0.83 * down);
+                let [x, yy, w, h] = [b[0] + pull_x - swell_x, b[1] + dy + pull_y - swell_y, b[2] + 2.0 * swell_x, b[3] + 2.0 * swell_y];
+                let radius = (radius + 2.5 * up * motion).min(w.min(h) / 2.0);
+                use lucent_render::Quad;
+                if has {
+                    // Floating chocolate/keycap effect: diffuse shadow, a thin
+                    // shaded side wall, and a separate translucent glass face.
+                    let inset = (h * 0.045).min(2.0).min(w * 0.12);
+                    let shadow_y = (depth + 1.2 + 1.0 * up).min(gap_y * 0.58);
+                    let blur = (h * 0.05).min(2.8).min(gap_x * 0.42).min(gap_y * 0.38);
+                    let shadow_a = (if light { 0.15 + 0.045 * up } else { 0.27 + 0.07 * up }) * (1.0 - 0.76 * down);
+                    ui.quad(Quad::new(x + inset, yy + shadow_y, w - 2.0 * inset, h,
+                        black(shadow_a)).radius(radius).soft(blur));
+                    let side = if light {
+                        [black(0.015), black(0.04), black(0.14)]
+                    } else {
+                        [white(0.025), black(0.055), black(0.20)]
+                    };
+                    ui.quad(Quad::new(x, yy + depth, w, h, [0.0; 4]).radius(radius)
+                        .ramp(0.0, [0.0, 0.72, 1.0], side));
+                    let (rest_fill, rest_edge, hover_fill, hover_edge, press_fill, press_edge) = if light {
+                        ([white(0.51), white(0.26), white(0.11)], [white(0.72), black(0.065), black(0.13)],
+                         [white(0.72), white(0.44), white(0.21)], [white(0.86), black(0.05), black(0.12)],
+                         [white(0.18), white(0.06), black(0.045)], [black(0.12), black(0.08), white(0.18)])
+                    } else {
+                        ([white(0.18), white(0.09), white(0.045)], [white(0.29), white(0.115), white(0.075)],
+                         [white(0.27), white(0.145), white(0.075)], [white(0.40), white(0.18), white(0.11)],
+                         [white(0.075), white(0.035), black(0.035)], [white(0.13), white(0.07), white(0.08)])
+                    };
+                    let fill = std::array::from_fn(|i| mix(mix(rest_fill[i], hover_fill[i], up), press_fill[i], down));
+                    let edge = std::array::from_fn(|i| mix(mix(rest_edge[i], hover_edge[i], up), press_edge[i], down));
+                    ui.quad(Quad::new(x, yy, w, h, [0.0; 4]).radius(radius)
+                        .ramp(0.0, [0.0, 0.46, 1.0], fill).border_ramp(0.9, edge));
+                    // A single curved-light overlay adds a soft pool, a directional
+                    // caustic-like rim and a faint opposing edge shadow. Follow the
+                    // same spring as the geometry, including its gradual fade-out.
+                    // This is a lighting approximation, not sampling the desktop.
+                    if up > 0.005 && !reduced {
+                        let sx = ((water.pos[0] - x) / w).clamp(-1.5, 2.5);
+                        let sy = ((water.pos[1] - yy) / h).clamp(-1.5, 2.5);
+                        let face = with_alpha(reflection, (if light { 0.26 } else { 0.20 }) * up);
+                        let rim = with_alpha(rim_light, (if light { 0.30 } else { 0.29 }) * up);
+                        let shade = with_alpha(rim_dark, (if light { 0.11 } else { 0.16 }) * up);
+                        ui.quad(Quad::new(x, yy, w, h, face).radius(radius)
+                            .liquid_light([sx, sy], 1.45, rim, shade));
+                    }
+                    // A soft bevel across the upper face, not a bright neon border.
+                    let lip = (h * 0.022).min(1.2).min(w * 0.12);
+                    ui.quad(Quad::new(x + lip, yy + lip, w - 2.0 * lip, h - 2.0 * lip, [0.0; 4])
+                        .radius((radius - lip).max(0.0))
+                        .ramp(0.0, [0.0, 0.22, 1.0], [white((0.10 + 0.05 * up) * (1.0 - down)), white(0.0), white(0.0)]));
+                } else {
+                    ui.quad(Quad::new(x, yy, w, h, neutral(0.016)).radius(radius)
+                        .border(0.7, neutral(0.045)));
+                }
+                let color = if has { with_alpha(ink, 0.95) } else { with_alpha(ink, 0.36) };
+                ui.label(&c.to_string(), font, 400, x, w, yy + h / 2.0, Align::Center, color);
+                if has && ui.clicked(b) {
+                    self.jump = Some(c);
+                    self.letters_open = false;
+                    ui.moving = true;
+                }
+            }
+            return LIST_H;
+        }
+        let max_scroll = (rows.len() as f32 * LIST_ROW - LIST_H).max(0.0);
+        if let Some(c) = self.jump.take() {
+            if let Some(k) = rows.iter().position(|row| matches!(row, Err(h) if *h == c)) {
+                let target = (k as f32 * LIST_ROW).min(max_scroll);
+                ui.scroll_to(2, target);
+                self.jump_snap = Some(target);
+            }
+        }
         let mut picked = None;
+        let mut open_letters = false;
+        let scroll_id = ui.id(2);
+        let mut snap = self.jump_snap;
         let (text_c, accent) = (cx.theme.text, cx.theme.accent);
         ui.scroll(2, [r[0], y, r[2], LIST_H], rows.len() as f32 * LIST_ROW, |ui, off| {
+            // Index jumps paint at the requested offset, not the interpolated offset.
+            // Return to ordinary smooth scrolling when the underlying animation settles.
+            let off = if let Some(target) = snap {
+                let target = ui.input.scroll.get(&scroll_id).copied()
+                    .unwrap_or(target).clamp(0.0, max_scroll);
+                snap = if (off - target).abs() <= 0.5 { None } else { Some(target) };
+                if snap.is_some() { ui.moving = true; }
+                target
+            } else { off };
             for (k, row) in rows.iter().enumerate() {
                 let ry = y + k as f32 * LIST_ROW - off;
                 if ry + LIST_ROW < y || ry > y + LIST_H {
@@ -1162,6 +1403,9 @@ impl StartMenu {
                 let cy = ry + (LIST_ROW - 2.0) / 2.0;
                 match row {
                     Err(c) => {
+                        if ui.row(b) {
+                            open_letters = true;
+                        }
                         ui.label(&c.to_string(), 12.0, 600, ui.at(b, 10.0, 40.0), 40.0, cy, Align::Start, accent);
                     }
                     Ok(app) => {
@@ -1185,6 +1429,16 @@ impl StartMenu {
             }
             Some((app, false)) => self.launch(ui, &app),
             None => {}
+        }
+        self.jump_snap = snap;
+        if open_letters {
+            self.letters_open = true;
+            self.letter_water = LetterWater::default();
+            for k in 0..27 {
+                let key = ui.id(0x1e77_3000 + k);
+                ui.input.anim.remove(&key);
+            }
+            ui.moving = true;
         }
         LIST_H
     }

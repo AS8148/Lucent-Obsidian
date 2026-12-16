@@ -964,6 +964,13 @@ impl<'a> Ui<'a> {
         out
     }
 
+    /// Scroll list `n` to `offset` (clamped to the valid range on its next paint).
+    pub fn scroll_to(&mut self, n: u64, offset: f32) {
+        let id = self.id(n);
+        self.input.scroll.insert(id, offset);
+        self.moving = true;
+    }
+
     /// A one-line text field showing `text` (or the placeholder); `caret` = focused, with its caret and selection.
     pub fn text_field(&mut self, r: [f32; 4], text: &str, placeholder: &str, caret: Option<&mut Caret>, size: f32) {
         let t = self.t();
