@@ -419,6 +419,33 @@ fn raise(host: HWND, real: HWND) {
     }
 }
 
+/// Temporarily place the tray host below Explorer's `Shell_TrayWnd` so `SHAppBarMessage` inside this process
+/// reaches Explorer directly instead of hitting our own `Shell_TrayWnd` proxy.
+pub(crate) fn bypass_for_shell<T>(f: impl FnOnce() -> T) -> T {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE};
+    let host = HWND(HOST.load(Ordering::SeqCst) as *mut c_void);
+    let real = taskbar::primary();
+    let lowered = if !host.is_invalid() && unsafe { IsWindow(Some(host)) }.as_bool() {
+        if let Some(real) = real {
+            unsafe {
+                let _ = SetWindowPos(host, Some(real), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let out = f();
+    if lowered {
+        if let Some(real) = real {
+            raise(host, real);
+        }
+    }
+    out
+}
+
 fn tick() {
     let host = HWND(HOST.load(Ordering::SeqCst) as *mut c_void);
     let alive = !host.is_invalid() && unsafe { IsWindow(Some(host)) }.as_bool();

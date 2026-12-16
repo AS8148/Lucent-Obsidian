@@ -132,6 +132,23 @@ mod tests {
 
 #[cfg(test)]
 mod live {
+    /// Leak check: `cargo test -p lucent-core --lib live_meter_leak -- --ignored --nocapture`, memory watched outside.
+    #[test]
+    #[ignore]
+    fn live_meter_leak() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let t = std::time::Instant::now();
+        for i in 0..3000 {
+            let n = super::meters("liner").len();
+            if i % 500 == 0 {
+                println!("{i} {n} {:?}", t.elapsed());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+
     /// Hand check with music playing: `cargo test -p lucent-core --lib live_meter -- --ignored --nocapture`.
     #[test]
     #[ignore]

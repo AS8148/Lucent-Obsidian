@@ -233,6 +233,7 @@ impl TaskbarGuard {
     pub fn enforce(&self) {
         if self.applied {
             taskbar::enforce_hidden();
+            appbar::verify_reserved();
         }
     }
 }
