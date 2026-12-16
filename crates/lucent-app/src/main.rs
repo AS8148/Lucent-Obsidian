@@ -82,6 +82,7 @@ use lucent_core::storage::media;
 use lucent_core::storage::settings::Settings;
 use lucent_core::win32::apps_enum::{self, AppEntry};
 use lucent_core::win32::dock::{AutoHideEffect, DockEdge, MonitorRect, monitor_rect_of, set_overlays_hidden};
+use lucent_core::win32::taskbar::TaskbarMode;
 use lucent_core::win32::file_drag::{self, Dropped};
 use lucent_core::win32::{genie, sentinel, set_last_external_foreground, win_key, window_previews};
 use lucent_render::{GlassDraw, GlassRenderer, Gpu, Look, bright_diffusion, frost_preset};
@@ -163,6 +164,8 @@ enum UserEvent {
     PinsDropped(usize, Vec<apps_enum::Pin>),
     /// A lone Windows key press the helper process took (its number, answered through `win_key::answered`).
     WinKey(u64),
+    /// Win + a digit: that app of the bar, from 1.
+    WinNumber(usize),
     /// An Alt+Tab key, the windows when it opens the switcher, and when it came.
     AltTab(win_key::AltKey, Option<Vec<switcher::Win>>, Instant),
     /// User picked a destination JSON file for portable layout/config export.
@@ -1933,7 +1936,9 @@ impl App {
     /// The keyboard helper for the keys Lucent takes over: the lone Win key (it gives the primary dock the keyboard) and
     /// Alt+Tab.
     fn sync_keys(&self) {
-        win_key::set_enabled(self.bars.first().map(|b| b.hwnd), self.settings.win_key_menu, self.settings.alt_tab, self.settings.admin_keys);
+        // Win + digit opens the apps of the Windows taskbar, which is not there any more: the bar's instead.
+        let numbers = self.taskbar.is_some() && TaskbarMode::parse(&self.settings.taskbar_mode) == TaskbarMode::CompletelyHidden;
+        win_key::set_enabled(self.bars.first().map(|b| b.hwnd), self.settings.win_key_menu, numbers, self.settings.alt_tab, self.settings.admin_keys);
     }
 
     /// Hidden, ready for the next Alt+Tab (a window and its renderer take too long to build on the key press).
@@ -2171,7 +2176,7 @@ impl App {
         if self.settings_save.is_some() {
             self.save_settings();
         }
-        win_key::set_enabled(None, false, false, false);
+        win_key::set_enabled(None, false, false, false, false);
         self.switcher = None;
         self.island = None;
         self.pinned.clear();
@@ -4405,6 +4410,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::WinKey(press) => self.on_win_key(press),
+            UserEvent::WinNumber(n) => {
+                let cmd = self.bars.first_mut().and_then(|b| b.dock.click_nth(n));
+                self.command(0, cmd, event_loop);
+            }
             UserEvent::AltTab(key, wins, at) => self.on_alt_tab(event_loop, key, wins, at),
             UserEvent::DragHover(hwnd, at, pinnable) => {
                 let Some(bar) = self.bars.iter_mut().find(|b| b.hwnd.0 as isize == hwnd) else { return };
@@ -5143,6 +5152,10 @@ fn main() {
     let keys = Mutex::new(proxy.clone());
     win_key::set_handler(move |press| {
         let _ = keys.lock().send_event(UserEvent::WinKey(press));
+    });
+    let keys = Mutex::new(proxy.clone());
+    win_key::set_number_handler(move |n| {
+        let _ = keys.lock().send_event(UserEvent::WinNumber(n));
     });
     switcher::start();
     let keys = Mutex::new(proxy.clone());

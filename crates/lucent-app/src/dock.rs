@@ -3163,6 +3163,12 @@ impl Dock {
         }
     }
 
+    /// Win + `n`: a click on the `n`th icon of the strip.
+    pub fn click_nth(&mut self, n: usize) -> Option<Command> {
+        let id = self.apps.get(n.checked_sub(1)?)?.id.clone();
+        self.click(Key::App(id))
+    }
+
     /// What a left click on `id`'s icon does.
     fn click_target(&self, id: &str) -> Option<Command> {
         let app = self.apps.iter().find(|a| a.id == id)?;
