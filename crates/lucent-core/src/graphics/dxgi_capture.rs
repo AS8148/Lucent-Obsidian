@@ -752,8 +752,10 @@ impl Screen {
 
 /// The dirty and move rects of the acquired frame; None (everything) when they cannot be read.
 fn changed_rects(duplication: &IDXGIOutputDuplication, size: usize, metadata: &mut Vec<u8>) -> Option<Vec<RECT>> {
+    // A presented image without rects (an app taking the screen over directly): all of it may be new. `read_region`
+    // still drops one that is the same.
     if size == 0 {
-        return Some(Vec::new());
+        return None;
     }
     if metadata.len() < size {
         metadata.resize(size, 0);
@@ -794,7 +796,7 @@ fn contains_point(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-fn intersects(a: &RECT, b: &RECT) -> bool {
+pub fn intersects(a: &RECT, b: &RECT) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
@@ -1125,7 +1127,17 @@ pub fn start(sink: Sink) {
                             set_status(&format!("error: {err}"));
                             capture = None;
                             failures += 1;
-                            std::thread::sleep(backoff(failures).max(Duration::from_millis(1000)));
+                            // A bar placed meanwhile is tried at once, not after the whole pause (up to 5 s of flat glass).
+                            {
+                                let mut guard = WAKE.0.lock();
+                                if targets() == (dock, panel) {
+                                    WAKE.1.wait_for(&mut guard, backoff(failures).max(Duration::from_millis(1000)));
+                                }
+                            }
+                            if targets() != (dock, panel) {
+                                failures = 0;
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
                             continue;
                         }
                     }

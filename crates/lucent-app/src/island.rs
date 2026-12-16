@@ -534,8 +534,8 @@ impl Island {
                 }
                 x += BTN + 2.0;
             }
-            // Corner: open the app that plays.
-            crate::widgets::media::open_source(ui, [ui.at(r, r[2] - 17.0, 15.0), r[1] + 1.0, 15.0, 15.0], &m, muted);
+            // Corner: open the app that plays, ending where the Next button starts (#159).
+            crate::widgets::media::open_source(ui, [ui.at(r, r[2] - 17.0, 15.0), r[1] + 1.0, 15.0, 11.0], &m, muted);
             // The grip: art and text.
             let gw = r[2] - CONTROLS;
             grip = [ui.at(r, 0.0, gw), r[1], gw, r[3]];

@@ -889,6 +889,10 @@ impl Bar {
         if let Some(c) = self.card_area {
             target = RECT { left: target.left.min(c.left), top: target.top.min(c.top), right: target.right.max(c.right), bottom: target.bottom.max(c.bottom) };
         }
+        // Before the first layout the bar has no size, or sits off its screen: nothing to capture there yet.
+        if target.right <= target.left || target.bottom <= target.top || !dxgi_capture::intersects(&target, &self.monitor_rect) {
+            return;
+        }
         if self.capture_rect != Some(target) {
             self.capture_rect = Some(target);
             if self.main() {
